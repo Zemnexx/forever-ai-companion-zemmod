@@ -39,7 +39,12 @@ const RANGES = {
   execute: { pct: [0, 100] },
   resource: { n: [0, 10] },
   swing: { n: [0, 10] },
+  swings: { n: [0, 10], dur: [1, 120] },
 };
+// The ZemMod build of Forever One Button (1.1.4-zmN) that first knows a gate
+// type. An older One Button leaves such a gate out on import, so a list that
+// uses one says which build it needs (minBuild).
+const MIN_BUILD = { swings: 11 };
 const SPELL_MAX = 2147483648;
 const spellId = (v) => {
   const n = num(v);
@@ -335,6 +340,7 @@ const OPPOSITE = {
   swingTimerAbove: (v) => ({ _swingAtMost: v }),
   usedOnTarget: (v) => ({ _notUsed: v }),
   usedWithin: (v) => ({ _notWithin: v }),
+  swingsSince: (v) => ({ _fewerSwings: v }),
   timeAtLeast: (v) => ({ timeAtLeast: v, _negated: true }),
   timeRemainingBelow: (v) => ({ timeRemainingBelow: v, _negated: true }),
   any: (v) => ({ _all: (v || []).map(negate) }),
@@ -356,6 +362,8 @@ function phrase(key, v, world, negated) {
   const counted = `on the target in the last ${COUNTED_SECONDS} seconds`;
   const run = `on the target, each within ${COUNTED_SECONDS} seconds of the one before`;
   const res = world.resource === 'none' ? 'resource' : world.resource;
+  const since = v?.id ? `since ${name(v.id)}` : 'in the fight';
+  const swings = `swings ${since}${v?.within ? `, at most ${v.within} seconds apart` : ''}${v?.unless ? `, reset by ${name(v.unless)}` : ''}`;
   const words = {
     timeAtLeast: () => `${v} seconds into the fight`,
     timeRemainingBelow: () => `the last ${v} seconds of the fight`,
@@ -380,6 +388,8 @@ function phrase(key, v, world, negated) {
     _notUsed: () => (uses ? `${name(v?.id)} used fewer than ${uses} times ${run}` : `${name(v)} not used ${counted}`),
     usedWithin: () => `${name(v?.id)} used in the last ${v?.sec} seconds`,
     _notWithin: () => `${name(v?.id)} not used in the last ${v?.sec} seconds`,
+    swingsSince: () => `${v?.n} or more ${swings}`,
+    _fewerSwings: () => `fewer than ${v?.n} ${swings}`,
   }[key];
   if (negated && key === 'timeAtLeast') return `the first ${v} seconds of the fight`;
   if (negated && key === 'timeRemainingBelow') return `the fight before its last ${v} seconds`;
@@ -564,6 +574,23 @@ function notWithin(v, act) {
   return part;
 }
 
+// Main-hand swings since an ability was last used, as One Button counts them
+// itself ("swings" gate), none once "unless" was cast after it ("stop"): any
+// rank of the character's own spells for both.
+function swingsGate(v, atLeast, act, key) {
+  const { world } = act;
+  const g = { t: 'swings', op: atLeast ? '>=' : '<', n: v?.n };
+  for (const [field, ref] of [['id', v?.id], ['stop', v?.unless]]) {
+    if (ref == null) continue;
+    const spell = world.abilitySpell(world.abilities.get(ref));
+    if (!spell) return lost(phrase(key, v, world));
+    g[field] = spell.id;
+  }
+  if (v?.within != null) g.dur = v.within;
+  const cond = { swingsSince: v };
+  return gate(g, key, v, world, atLeast ? cond : not(cond));
+}
+
 // An "or": every member must be carried over, or none of it is (dropping a
 // branch would make it stricter than the model). A member that only restated
 // what One Button checks itself makes the whole "or" always true.
@@ -633,6 +660,8 @@ const TRANSLATE = {
   // Only its opposite: once the time has passed One Button has no answer.
   usedWithin: (v, d, act) => lost(phrase('usedWithin', v, act.world)),
   _notWithin: (v, d, act) => notWithin(v, act),
+  swingsSince: (v, d, act) => swingsGate(v, true, act, 'swingsSince'),
+  _fewerSwings: (v, d, act) => swingsGate(v, false, act, '_fewerSwings'),
   // One Button knows nothing of the fight's clock.
   timeAtLeast: (v, d, act, cond) => lost(phrase('timeAtLeast', v, act.world, cond._negated)),
   timeRemainingBelow: (v, d, act, cond) => lost(phrase('timeRemainingBelow', v, act.world, cond._negated)),
@@ -693,6 +722,20 @@ function occurrence(action, place, world, dropped) {
   if (both.cut.length) notes.push({ level: 1, line: `${spell.name} keeps only the first ${MAX_GATES} of its conditions.` });
   for (const a of both.approx) notes.push({ level: 2, line: `${spell.name} ${a}.` });
   return { place, ability, spell, gates: both.gates, reqConds, ifConds: unique(ifConds), notes };
+}
+
+// The highest ZemMod build of One Button that some gate of the list needs, or
+// null when any build plays it.
+function minBuildOf(list) {
+  let most = null;
+  const walk = (gates) => {
+    for (const g of gates || []) {
+      if (MIN_BUILD[g.t] && !(most >= MIN_BUILD[g.t])) most = MIN_BUILD[g.t];
+      if (g.g) walk(g.g);
+    }
+  };
+  for (const e of list) walk(e.gates);
+  return most;
 }
 
 const unique = (items) => {
@@ -788,8 +831,9 @@ export function cleanRotation(model, rotation, spells, { auras = [] } = {}) {
 
 /**
  * A rotation as a One Button priority list, without measuring it: { v,
- * context ("st" or "aoe"), rotation (its name), list, left? }, or null when
- * nothing could be translated.
+ * context ("st" or "aoe"), rotation (its name), list, left?, minBuild? (the
+ * ZemMod build of One Button its gates need) }, or null when nothing could be
+ * translated.
  */
 export function oneButtonList(model, rotation, spells, context = 'st', { auras = [] } = {}) {
   const cleaned = cleanRotation(model, rotation, spells, { auras });
@@ -801,6 +845,8 @@ export function oneButtonList(model, rotation, spells, context = 'st', { auras =
     list: cleaned.list,
   };
   if (cleaned.left.length) out.left = cleaned.left;
+  const build = minBuildOf(cleaned.list);
+  if (build) out.minBuild = build;
   return out;
 }
 
@@ -810,7 +856,7 @@ export function oneButtonList(model, rotation, spells, context = 'st', { auras =
  * over, else the best candidate of that fight (best: { name, actions }).
  * measure(actions) simulates the cleaned list in that fight and returns its
  * value, so what is exported is what was measured. Returns { list: { v,
- * context, source, rotation?, list, left?, value } or null, problems: what
+ * context, source, rotation?, list, left?, minBuild?, value } or null, problems: what
  * was wrong with the AI's list }.
  */
 export function oneButtonFor(model, { kind, best, spells, auras = [], context = 'st', measure }) {
@@ -832,6 +878,8 @@ export function oneButtonFor(model, { kind, best, spells, auras = [], context = 
   if (source === 'best') out.rotation = str(best.name, NAME_LEN) || 'Rotation';
   out.list = cleaned.list;
   if (cleaned.left.length) out.left = cleaned.left;
+  const build = minBuildOf(cleaned.list);
+  if (build) out.minBuild = build;
   out.value = measure(cleaned.actions);
   return { list: out, problems };
 }

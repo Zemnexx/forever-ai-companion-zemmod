@@ -842,3 +842,157 @@ test('the One Button lists of a model are kept apart from its candidates and its
   ]);
   assert.equal(simulate(withLists.model, { iterations: 2 }).rotations.length, 1);
 });
+
+// "swingsSince" probes: Probe (off the global cooldown, used once) fires only
+// if the condition holds at some decision in [at, at + 0.3). Main-hand swings
+// every 2 seconds from 0; Mark, Seal and Pause are used at fixed times.
+const SWING_ABILITIES = [
+  { id: 'probe', name: 'Probe', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
+  { id: 'mark', name: 'Mark', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
+  { id: 'seal', name: 'Seal', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
+  // A 3 second cast: no swings while it lasts, the next one 2 seconds after it.
+  { id: 'pause', name: 'Pause', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, castTime: 3, damage: { min: 1, max: 1 } },
+  { id: 'hs', name: 'Heroic Strike', type: 'melee', nextSwing: true, canMiss: false, cooldown: 900, damage: { weaponPct: 100 } },
+];
+const useAt = (id, sec) => ({ use: id, if: { timeAtLeast: sec } });
+const probe = (cond, at, before = []) => ({
+  name: `${JSON.stringify(cond)} at ${at}`,
+  actions: [...before, { use: 'probe', if: { timeAtLeast: at, not: { timeAtLeast: at + 0.3 }, all: [cond] } }],
+});
+// Whether each probe fired.
+function probed(rotations, weapons = { mainHand: { min: 100, max: 200, speed: 2 } }) {
+  const m = base({ fight: { duration: 20 }, weapons, abilities: SWING_ABILITIES, rotations });
+  const { model, problems } = normalizeModel(m);
+  assert.deepEqual(problems, []);
+  return simulate(model, { iterations: 1 }).rotations.map((r) => entry(r, 'probe') !== undefined);
+}
+
+test('swingsSince: main-hand swings in the fight, and since an ability was last used', () => {
+  assert.deepEqual(probed([
+    // Swings at 0, 2, 4: three by 4.5, two at 3.5.
+    probe({ swingsSince: { n: 3 } }, 3.5), probe({ swingsSince: { n: 3 } }, 4.5),
+    // Mark at 5: none of the earlier swings counts, the one at 6 does.
+    probe({ swingsSince: { id: 'mark', n: 1 } }, 5.5, [useAt('mark', 5)]),
+    probe({ swingsSince: { id: 'mark', n: 1 } }, 6.5, [useAt('mark', 5)]),
+    probe({ swingsSince: { id: 'mark', n: 2 } }, 6.5, [useAt('mark', 5)]),
+    probe({ swingsSince: { id: 'mark', n: 2 } }, 8.5, [useAt('mark', 5)]),
+    // Never used: every swing of the fight counts.
+    probe({ swingsSince: { id: 'mark', n: 3 } }, 4.5),
+    // Used at the start, at the moment of the first swing: as in One Button,
+    // only a later swing counts.
+    probe({ swingsSince: { id: 'mark', n: 1 } }, 0.5, [useAt('mark', 0)]),
+    probe({ swingsSince: { id: 'mark', n: 1 } }, 2.5, [useAt('mark', 0)]),
+  ]), [false, true, false, true, false, true, true, false, true]);
+});
+
+test('swingsSince within: the trailing run of swings close enough together, none once the last is too old', () => {
+  // Pause from 5 to 8: swings at 0, 2, 4, then 10, 12, 14 (a gap of 6).
+  const paused = [useAt('pause', 5)];
+  assert.deepEqual(probed([
+    probe({ swingsSince: { n: 3, within: 5 } }, 12.5, paused),
+    probe({ swingsSince: { n: 2, within: 5 } }, 12.5, paused),
+    probe({ swingsSince: { n: 3, within: 5 } }, 14.5, paused),
+    probe({ swingsSince: { n: 4, within: 7 } }, 10.5, paused),
+    probe({ swingsSince: { n: 5 } }, 12.5, paused),
+    // Expiry: the swing at 0 is under a second old at 0.5, not at 1.2.
+    probe({ swingsSince: { n: 1, within: 1 } }, 0.5),
+    probe({ swingsSince: { n: 1, within: 1 } }, 1.2),
+    // A gap exactly as long as "within" does not break the run.
+    probe({ swingsSince: { n: 3, within: 2 } }, 4.5),
+  ]), [false, true, true, true, true, true, false, true]);
+});
+
+test('swingsSince: an ability that replaces the next swing counts as that swing', () => {
+  // Heroic Strike queued at 0 replaces the swing at 0.
+  const queued = [{ use: 'hs', if: { not: { timeAtLeast: 1 } } }];
+  assert.deepEqual(probed([
+    probe({ swingsSince: { n: 1 } }, 0.5, queued),
+    probe({ swingsSince: { n: 2 } }, 2.5, queued),
+    probe({ swingsSince: { n: 3 } }, 2.5, queued),
+    // The swing it replaced does not follow its own use; the next one does.
+    probe({ swingsSince: { id: 'hs', n: 1 } }, 0.5, queued),
+    probe({ swingsSince: { id: 'hs', n: 1 } }, 2.5, queued),
+  ]), [true, true, false, false, true]);
+});
+
+test('swingsSince unless: none once the ability that spends the stacks was used after the one that builds them', () => {
+  // Swings every 3 seconds from 0. Mark (Seal of Righteousness) at about 0.5:
+  // the swings at 3 and 6 follow it. Seal (Seal of Command) at about 7: the
+  // swing at 9 follows it.
+  const weapons = { mainHand: { min: 100, max: 200, speed: 3 } };
+  const twist = [useAt('mark', 0.5), useAt('seal', 7)];
+  const command = (n) => ({ swingsSince: { id: 'seal', n, within: 15, unless: 'mark' } });
+  const righteousness = (n) => ({ swingsSince: { id: 'mark', n, within: 15, unless: 'seal' } });
+  assert.deepEqual(probed([
+    // Before Seal: none for it, Mark used and Seal never.
+    probe(command(1), 6.5, twist),
+    // After the swing at 9: one for Seal, not two.
+    probe(command(1), 9.5, twist), probe(command(2), 9.5, twist),
+    // Two for Mark after the swing at 6, none once Seal was used after it.
+    probe(righteousness(2), 6.5, twist), probe(righteousness(3), 6.5, twist), probe(righteousness(1), 9.5, twist),
+    // Without "unless" the count since Mark runs on through the twist: three by 9.5.
+    probe({ swingsSince: { id: 'mark', n: 3, within: 15 } }, 9.5, twist),
+    // Neither used: "unless" changes nothing.
+    probe(command(3), 6.5),
+  ], weapons), [false, true, false, true, false, false, true, true]);
+});
+
+test('swingsSince is checked: unknown abilities, numbers out of range, unless without id', () => {
+  const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', damage: { min: 100, max: 100 } }];
+  const cond = (c) => ({ name: 'r', actions: [{ use: 'hit', if: c }] });
+  const { model, problems } = normalizeModel(base({ abilities, rotations: [
+    cond({ swingsSince: { id: 'nothing', n: 2 } }), cond({ swingsSince: { id: 'hit', n: 0 } }), cond({ swingsSince: { n: 11, within: 0 } }),
+    cond({ swingsSince: { id: 'Hit', n: 2.4, within: 121 } }), cond({ swingsSince: { id: 'hit' } }), cond({ swingsSince: { n: 2, within: 'soon' } }),
+    cond({ swingsSince: { id: 'hit', n: 3, unless: 'nothing' } }), cond({ swingsSince: { n: 3, unless: 'hit' } }),
+    cond({ swingsSince: { id: 'hit', n: 3, within: 15, unless: 'Hit' } }),
+  ] }));
+  const said = problems.join(' | ');
+  for (const p of [
+    /action 1 condition swingsSince references unknown ability "nothing": ignored/,
+    /swingsSince\.n 0 is out of range: clamped to 1/,
+    /swingsSince\.n 11 is out of range: clamped to 10/,
+    /swingsSince\.within 0 is out of range: clamped to 1/,
+    /swingsSince\.within 121 is out of range: clamped to 120/,
+    /swingsSince needs a number of swings, and "within" in seconds if given: ignored/,
+    /action 1 condition swingsSince unless references unknown ability "nothing": ignored/,
+    /action 1 condition swingsSince unless needs id: ignored/,
+  ]) assert.match(said, p);
+  assert.deepEqual(model.rotations.map((r) => r.actions[0].if ?? null), [
+    null, { swingsSince: { id: 'hit', n: 1 } }, { swingsSince: { n: 10, within: 1 } },
+    { swingsSince: { id: 'hit', n: 2, within: 120 } }, null, null,
+    null, { swingsSince: { n: 3 } }, { swingsSince: { id: 'hit', n: 3, within: 15, unless: 'hit' } },
+  ]);
+});
+
+test('a model without swingsSince simulates exactly as before it existed', () => {
+  // Numbers recorded with this seed before "swingsSince" was added: auto
+  // attacks of both hands, a next-swing ability, extra attacks, charges, a
+  // DoT, an execute phase and every timing condition.
+  const m = {
+    kind: 'damage', fight: { duration: 90, targets: 2, targetLevel: 62, targetArmor: 3000, executePct: 20 },
+    player: { level: 60, stats: { attackPower: 1200, critPct: 15, hitPct: 5 },
+      weapons: { mainHand: { min: 150, max: 260, speed: 3.4 }, offHand: { min: 80, max: 140, speed: 2.0 } }, autoAttack: 'melee',
+      resource: { type: 'rage', max: 100, start: 0, perSwing: { perDamage: 0.03, perWeaponSpeed: 1, flat: 0, critMult: 2 } } },
+    abilities: [
+      { id: 'hs', name: 'Heroic Strike', type: 'melee', cost: 15, nextSwing: true, damage: { min: 157, max: 157, weaponPct: 100 } },
+      { id: 'bt', name: 'Bloodthirst', type: 'melee', cost: 30, gcd: 1.5, cooldown: 6, damage: { apCoef: 0.45 }, applies: ['bt_buff'] },
+      { id: 'rend', name: 'Rend', type: 'melee', cost: 10, gcd: 1.5, dot: { tickDamage: 30, interval: 3, duration: 21 } },
+      { id: 'ex', name: 'Execute', type: 'melee', cost: 15, gcd: 1.5, damage: { min: 600, max: 600 }, requires: { targetHealthBelow: 20 } },
+    ],
+    buffs: [{ id: 'flurry', name: 'Flurry', duration: 15, charges: 3, chargeOn: 'swing', modifiers: [{ stat: 'hastePct', value: 25 }] },
+      { id: 'bt_buff', name: 'Blood', duration: 8, maxStacks: 5, modifiers: [{ stat: 'attackPower', value: 20 }] }],
+    procs: [{ id: 'fl', name: 'Flurry', trigger: 'meleeCrit', chance: 1, effect: { buff: 'flurry' } },
+      { id: 'wf', name: 'Windfury', trigger: 'meleeHit', chance: 0.2, icd: 0.5, effect: { extraAttacks: 1 } }],
+    rotations: [
+      { name: 'a', actions: [{ use: 'ex' }, { use: 'bt' }, { use: 'rend', if: { buffDown: 'rend' } }, { use: 'hs', if: { resourceAtLeast: 40 } }] },
+      { name: 'b', actions: [{ use: 'bt', if: { usedOnTarget: { id: 'rend', times: 2 } } }, { use: 'rend', if: { not: { usedWithin: { id: 'rend', sec: 6 } } } }, { use: 'hs', if: { swingTimerAbove: 0.5 } }] },
+    ],
+  };
+  const r = simulate(normalizeModel(m).model, { iterations: 30, seed: 11 });
+  assert.deepEqual(r.rotations.map((x) => [x.value, x.breakdown.map((b) => [b.id, b.perMinute])]), [
+    [304.02810376431887, [['auto', 54.733333333333334], ['hs', 7.822222222222222], ['bt', 7.488888888888889], ['ex', 6.4222222222222225],
+      ['rend', 3.2222222222222223], ['fl', 10.355555555555556], ['wf', 10.088888888888889]]],
+    [243.38500126011, [['auto', 50.77777777777778], ['hs', 10.133333333333333], ['bt', 5.488888888888889], ['rend', 9.8],
+      ['fl', 9.022222222222222], ['wf', 8.622222222222222]]],
+  ]);
+});

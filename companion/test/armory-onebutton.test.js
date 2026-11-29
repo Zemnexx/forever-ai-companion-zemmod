@@ -8,7 +8,7 @@ import { normalizeModel, simulate } from '../src/armory/sim/engine.js';
 import { oneButtonLists, runModel, shapeRotation } from '../src/armory/rotation.js';
 
 // One Button's gate types and their fields, copied from SCHEMA in
-// ForeverOneButton/Core/Profiles.lua (Forever One Button 1.1.4-zm7). Kept
+// ForeverOneButton/Core/Profiles.lua (Forever One Button 1.1.4-zm11). Kept
 // here by hand so the test does not read the other repository: change it
 // with that file.
 const ONE_BUTTON_SCHEMA = {
@@ -25,6 +25,7 @@ const ONE_BUTTON_SCHEMA = {
   near: ['n'],
   totem: ['slot', 'neg'],
   swing: ['op', 'n', 'ranged'],
+  swings: ['op', 'n', 'id', 'dur', 'stop', 'ranged'],
   dot: ['id'],
   starved: [],
   tick: ['op', 'n'],
@@ -468,6 +469,41 @@ test('usedOnTarget with times, and not usedWithin, as gates One Button answers i
   assert.match(dot.left[0], /^Exorcism was left out: One Button cannot check for Shadow Word: Pain used 2 times on the target, each within 30 seconds of the one before \(One Button keeps/);
 });
 
+test('swingsSince: One Button\'s own count of swings, with the character\'s spell id, and its opposite', () => {
+  // The character's own rank (20920), not the model's spellId nor rank 1: One
+  // Button resolves any rank for this gate.
+  const ob = translate([{ use: 'exo', if: { swingsSince: { id: 'soc', n: 3, within: 15 } } }]);
+  assertOneButton(ob);
+  assert.deepEqual(ob.list[0].gates, [{ t: 'swings', op: '>=', n: 3, id: 20920, dur: 15 }]);
+  assert.equal(ob.left, undefined, 'exact');
+  assert.equal(ob.minBuild, 11, 'the build of One Button that first knows the gate');
+  assert.deepEqual(gatesOf([{ use: 'exo', if: { swingsSince: { n: 2 } } }]), [{ t: 'swings', op: '>=', n: 2 }]);
+  assert.deepEqual(gatesOf([{ use: 'exo', if: { not: { swingsSince: { id: 'soc', n: 3 } } } }]), [{ t: 'swings', op: '<', n: 3, id: 20920 }]);
+  // "unless" is One Button's "stop", the character's spell for it too.
+  assert.deepEqual(gatesOf([{ use: 'exo', if: { swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sotc' } } }]),
+    [{ t: 'swings', op: '>=', n: 3, id: 20920, stop: 20305, dur: 15 }]);
+  assert.deepEqual(gatesOf([{ use: 'exo', if: { not: { swingsSince: { id: 'soc', n: 1, unless: 'sotc' } } } }]),
+    [{ t: 'swings', op: '<', n: 1, id: 20920, stop: 20305 }]);
+  // What is simulated is what is gated.
+  const m = model([{ use: 'exo', if: { not: { swingsSince: { n: 2, within: 4 } } } }]);
+  assert.deepEqual(cleanRotation(m, m.rotations[0], SPELLS).actions, [{ use: 'exo', if: { not: { swingsSince: { n: 2, within: 4 } } } }]);
+  // An ability the character does not have cannot be counted from.
+  const unknown = translate([{ use: 'exo', if: { swingsSince: { id: 'made', n: 3 } } }, { use: 'cs', if: { not: { swingsSince: { id: 'made', n: 3, within: 15 } } } }]);
+  assert.deepEqual(unknown.list, [{ id: 35395, name: 'Crusader Strike', gates: [] }]);
+  assert.deepEqual(unknown.left, [
+    'Exorcism was left out: One Button cannot check for 3 or more swings since Made Up Strike, and without it the spell would always come first.',
+    'Crusader Strike is suggested without checking for fewer than 3 swings since Made Up Strike, at most 15 seconds apart, which One Button cannot do.',
+  ]);
+  assert.equal(unknown.minBuild, undefined, 'no swings gate: any build');
+  // Nor once an ability it spends on.
+  const stop = translate([{ use: 'exo', if: { swingsSince: { id: 'soc', n: 3, unless: 'made' } } }, { use: 'cs' }]);
+  assert.deepEqual(stop.list.map((e) => e.name), ['Crusader Strike']);
+  assert.match(stop.left[0], /^Exorcism was left out: One Button cannot check for 3 or more swings since Seal of Command, reset by Made Up Strike, and without it/);
+  // A gate inside a group counts too.
+  assert.equal(translate([{ use: 'exo', if: { any: [{ swingsSince: { n: 2 } }, { targetsAtLeast: 2 }] } }]).minBuild, 11);
+  assert.equal(translate([{ use: 'cs' }]).minBuild, undefined);
+});
+
 test('left: actions left out first, then conditions, then approximations', () => {
   const ob = translate([
     { use: 'soc', if: { buffRemainsBelow: { id: 'soc_buff', sec: 2 } } },
@@ -579,6 +615,18 @@ const OWNER_LIST = [
   { use: 'soc', if: { buffDown: 'soc_buff' } },
   { use: 'hs' },
 ];
+// The twist written with swings. Each swing with Seal of Command up stores a
+// copy of it (15 seconds), and Seal of Righteousness spends them: swap once
+// 3 swings have landed since Seal of Command was cast and not since Seal of
+// Righteousness, the swing timer and the mana as before. Back to Seal of
+// Command once it is down and Seal of Righteousness is not up, or one swing
+// has landed with it.
+const SWING_SWAP = {
+  buffUp: 'soc_buff', swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' },
+  resourceAtLeast: 250, not: { swingTimerAbove: 0.5 },
+};
+const SWING_BACK = { buffDown: 'soc_buff', any: [{ buffDown: 'sor_buff' }, { swingsSince: { id: 'sor', n: 1, unless: 'soc' } }] };
+const SWING_LIST = [...OWNER_LIST.slice(0, 2), { use: 'sor', if: SWING_SWAP }, { use: 'soc', if: SWING_BACK }, { use: 'hs' }];
 // The same swap written the old way, on 3 stacks of the buff only the addon saw.
 const OLD_SWAP = { buffStacksAtLeast: { id: 'echo', n: 3 }, resourceAtLeast: 250, not: { swingTimerAbove: 0.5 } };
 // An analysis of one of these models: the run and its One Button lists.
@@ -625,6 +673,43 @@ test('the AI\'s own list is used and said to be: the owner\'s case, with gates O
   assert.equal(ob.value, worth(run, cleaned.actions));
   assert.equal(ob.value, worth(run, run.model.oneButton.short));
   assert.ok(usesOf(run, cleaned.actions, 'sor') > 0, 'the swap is played');
+});
+
+test('the owner\'s case written with swings: carried over exactly, and it needs a newer One Button', () => {
+  const { run, lists } = analyse(paladin({ short: SWING_LIST, long: SWING_LIST }));
+  const ob = lists.primary;
+  assertOneButton(ob);
+  assert.equal(ob.source, 'ai');
+  assert.deepEqual(ob.list, [
+    { id: 20305, name: 'Seal of the Crusader', gates: [{ t: 'buff', id: 20305, dur: 30, neg: true }, { t: 'stack', id: 20271, op: '<', n: 1, tgt: true }] },
+    { id: 20271, name: 'Judgement', gates: [] },
+    { id: 20293, name: 'Seal of Righteousness', gates: [
+      { t: 'buff', id: 20920, dur: 30 },
+      { t: 'swings', op: '>=', n: 3, id: 20920, stop: 20293, dur: 15 },
+      { t: 'power', res: 'mana', op: '>=', n: 250 }, { t: 'swing', op: '<=', n: 0.5 },
+    ] },
+    { id: 20920, name: 'Seal of Command', gates: [{ t: 'buff', id: 20920, dur: 30, neg: true }, { t: 'any', g: [
+      { t: 'buff', id: 20293, dur: 30, neg: true }, { t: 'swings', op: '>=', n: 1, id: 20293, stop: 20920 },
+    ] }] },
+    { id: 1310001, name: 'Holy Strike', gates: [] },
+  ]);
+  assert.equal(ob.left, undefined, 'nothing left out');
+  assert.deepEqual(lists.problems, []);
+  assert.equal(ob.minBuild, 11);
+  assert.equal(lists.other.minBuild, 11);
+  // Measured as written.
+  const cleaned = cleanRotation(run.model, { actions: run.model.oneButton.short }, SPELLS, { auras: PALADIN_AURAS });
+  assert.equal(ob.value, worth(run, cleaned.actions));
+  assert.equal(ob.value, worth(run, SWING_LIST));
+  // It twists both ways, several times a fight, and never casts a seal that
+  // is already up: each Seal of Righteousness after a Seal of Command and the
+  // other way round, so the two differ by the first Seal of Command at most.
+  const sor = usesOf(run, cleaned.actions, 'sor');
+  const soc = usesOf(run, cleaned.actions, 'soc');
+  assert.ok(sor >= 3, `the swap is played (${sor} a minute)`);
+  assert.ok(soc - sor >= 0 && soc - sor <= 60 / run.model.fight.duration + 1e-9, `${soc} Seal of Command against ${sor} Seal of Righteousness a minute`);
+  // A list without the gate needs no particular build.
+  assert.equal(analyse(paladin({ short: OWNER_LIST })).lists.primary.minBuild, undefined);
 });
 
 test('the owner\'s case written the old way: stacks of a buff One Button cannot read leave the swap out', () => {

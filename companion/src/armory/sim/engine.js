@@ -57,6 +57,11 @@ export const RULES = Object.freeze({
   USED_ON_TARGET_MAX: 5,
   // "usedWithin": the longest look back a condition may ask for.
   USED_WITHIN_MAX_SEC: 300,
+  // "swingsSince": the most swings a condition may ask for and the longest
+  // gap it may allow between them, Forever One Button's limits for its
+  // "swings" gate (1.1.4-zm11).
+  SWINGS_MAX: 10,
+  SWINGS_WITHIN_MAX_SEC: 120,
   MAX_ACTIONS_PER_DECISION: 32,
   MAX_EVENTS_PER_FIGHT: 500000,
   EPS: 1e-9,
@@ -301,6 +306,25 @@ function normDot(d, label, R, problems) {
   return out;
 }
 
+// One "swingsSince": { id?, n, within?, unless? }, or null (with a problem).
+function normSwings(v, where, refs, R, problems) {
+  const o = asObj(v);
+  // Without an id the swings count from the start of the fight.
+  const id = o.id == null ? null : refs.ability(o.id);
+  if (o.id != null && !id) { problems.push(`${where} references unknown ability ${quote(o.id)}: ignored`); return null; }
+  const unless = o.unless == null ? null : refs.ability(o.unless);
+  if (o.unless != null && !unless) { problems.push(`${where} unless references unknown ability ${quote(o.unless)}: ignored`); return null; }
+  const n = R.num(o.n, NaN, 1, RULES.SWINGS_MAX, `${where}.n`);
+  const within = o.within == null ? null : R.num(o.within, NaN, 1, RULES.SWINGS_WITHIN_MAX_SEC, `${where}.within`);
+  if (Number.isNaN(n) || Number.isNaN(within)) { problems.push(`${where} needs a number of swings, and "within" in seconds if given: ignored`); return null; }
+  const out = id ? { id, n: Math.round(n) } : { n: Math.round(n) };
+  if (within !== null) out.within = within;
+  // "unless" only means something after a use of "id": without one it is left out.
+  if (unless && !id) problems.push(`${where} unless needs id: ignored`);
+  else if (unless) out.unless = unless;
+  return out;
+}
+
 // Conditions keep only known keys; ids are resolved to canonical ids.
 function normCond(c, where, refs, R, problems) {
   if (c == null) return null;
@@ -341,6 +365,9 @@ function normCond(c, where, refs, R, problems) {
       // One use is the plain string form, so the two forms of it read alike.
       const times = Math.round(R.num(o.times, 1, 1, RULES.USED_ON_TARGET_MAX, `${where} ${key}.times`));
       out[key] = times > 1 ? { id, times } : id;
+    } else if (key === 'swingsSince') {
+      const swings = normSwings(v, `${where} ${key}`, refs, R, problems);
+      if (swings) out[key] = swings;
     } else if (key === 'any' || key === 'all') {
       // "all" is not in the spec: the One Button translation (onebutton.js)
       // uses it when two conditions of one action share a key.
@@ -759,6 +786,12 @@ function compileCond(c, C) {
         break;
       }
       case 'usedWithin': { const i = C.abIdx.get(v.id); tests.push((S) => S.t - S.lastUse[i] < v.sec); break; }
+      case 'swingsSince': {
+        const i = v.id != null ? C.abIdx.get(v.id) : -1;
+        const u = v.unless != null ? C.abIdx.get(v.unless) : -1;
+        tests.push((S) => swingsSince(S, i, v.within, u) >= v.n);
+        break;
+      }
       case 'any': { const fs = v.map((x) => compileCond(x, C)).filter(Boolean); tests.push((S) => fs.some((f) => f(S))); break; }
       case 'all': { const fs = v.map((x) => compileCond(x, C)).filter(Boolean); tests.push((S) => fs.every((f) => f(S))); break; }
       case 'not': { const f = compileCond(v, C); if (f) tests.push((S) => !f(S)); break; }
@@ -766,6 +799,33 @@ function compileCond(c, C) {
     }
   }
   return (S) => { for (let i = 0; i < tests.length; i++) if (!tests[i](S)) return false; return true; };
+}
+
+// The player's main-hand swings since ability i was last used (all of the
+// fight's when i is -1 or it was never used), counted as Forever One Button's
+// "swings" gate counts them: only swings later than the use, so one at the
+// same moment does not count. within: only the trailing run in which no two
+// neighbouring swings are more than that many seconds apart, and none once
+// the last swing is longer ago than that. unless (an ability, or -1): none
+// once it was used later than i (or at all, while i never was): the stacks
+// i's buff builds were spent or replaced. The ring of swing times holds as
+// many swings as a condition may ask for.
+function swingsSince(S, i, within, unless) {
+  const since = i >= 0 ? S.lastUse[i] : -Infinity;
+  if (unless >= 0 && S.lastUse[unless] > since) return 0;
+  const ring = S.swingAt, size = ring.length;
+  const known = Math.min(S.swings, size);
+  if (known === 0) return 0;
+  let newer = ring[(S.swings - 1) % size];
+  if (!(newer > since)) return 0;
+  if (within != null && S.t - newer > within) return 0;
+  let run = 1;
+  for (; run < known; run++) {
+    const older = ring[(S.swings - 1 - run) % size];
+    if (!(older > since) || (within != null && newer - older > within)) break;
+    newer = older;
+  }
+  return run;
 }
 
 // ------------------------------------------------------------ fight state
@@ -780,6 +840,8 @@ function newState(C, seed, iter) {
     mhNext: C.melee ? 0 : Infinity, ohNext: C.dualWield ? 0 : Infinity, rgNext: C.rangedAuto ? 0 : Infinity,
     tickNext: C.resOn && C.res.tick ? C.res.tick.interval : Infinity, wake: Infinity,
     cd: new Float64Array(nAb), used: new Int32Array(nAb), stamp: 0, lastUse: new Float64Array(nAb).fill(-Infinity), useRun: new Int32Array(nAb),
+    // Main-hand swings for "swingsSince": how many so far and the times of the last few.
+    swings: 0, swingAt: new Float64Array(RULES.SWINGS_MAX),
     bStacks: new Int32Array(nB), bExp: new Float64Array(nB), bCharges: new Int32Array(nB),
     bSince: new Float64Array(nB), bUp: new Float64Array(nB),
     dLeft: new Int32Array(nAb), dNext: new Float64Array(nAb), dExp: new Float64Array(nAb), dVal: new Float64Array(nAb),
@@ -1060,6 +1122,11 @@ function swingInterval(S, hand) {
   return w.speed / Math.max(0.1, 1 + stats(S, S.C.autoCtx[hand]).haste / 100);
 }
 
+function countSwing(S) {
+  S.swingAt[S.swings % S.swingAt.length] = S.t;
+  S.swings++;
+}
+
 // One auto attack. A queued "nextSwing" ability replaces a main-hand swing
 // when it can be paid when the swing lands: a yellow attack that cannot glance.
 function swing(S, hand, fromExtra) {
@@ -1067,6 +1134,11 @@ function swing(S, hand, fromExtra) {
   const w = hand === 0 ? C.weapons.mainHand : hand === 1 ? C.weapons.offHand : C.weapons.ranged;
   const r = hand === 0 ? S.rngMH : hand === 1 ? S.rngOH : S.rngRG;
   const rTable = r(), rCrit = r(), rDmg = r();
+  // Every main-hand swing counts for "swingsSince", hit or not, as One Button
+  // counts the game's main-hand swing events; so does one a "nextSwing"
+  // ability replaces. Extra attacks from procs count too, though whether the
+  // game fires the swing event for them is not known.
+  if (hand === 0) countSwing(S);
   if (hand === 0 && !fromExtra && S.queued >= 0) {
     const a = C.ab[S.queued];
     S.queued = -1;

@@ -1099,6 +1099,7 @@ local function fillOneButton(d, model)
     y = y + (fs:GetStringHeight() or 14) + (kind == "h" and 4 or 5)
   end
   put("p", shown.summary)
+  if shown.needs then put("p", shown.needs, "warn") end
   if shown.both then put("p", shown.both, "muted") end
   for _, line in ipairs(shown.worth or {}) do put("p", line, "muted") end
   if shown.copied then put("p", shown.copied, "warn") end

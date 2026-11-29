@@ -32,6 +32,7 @@ const CONDITION_TEXT = {
   swingTimerAbove: (v) => `more than ${v}s before the next swing`,
   usedOnTarget: (v) => (typeof v === 'string' ? `once ${v} was used on the target` : `once ${v?.id} was used ${v?.times} times on the target`),
   usedWithin: (v) => `within ${v?.sec}s of ${v?.id}`,
+  swingsSince: (v) => `after ${v?.n}+ swings ${v?.id ? `since ${v.id}` : 'in the fight'}${v?.within ? `, ${v.within}s apart at most` : ''}${v?.unless ? `, none once ${v.unless} was used` : ''}`,
 };
 export function describeCondition(cond) {
   if (!cond || typeof cond !== 'object') return '';

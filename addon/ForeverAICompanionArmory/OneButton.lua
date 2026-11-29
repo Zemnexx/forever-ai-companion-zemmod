@@ -25,7 +25,7 @@ OneButton.ADDON = "ForeverOneButton"
 OneButton.CONTEXTS = { "st", "aoe" }
 
 -- Limits, validators and SCHEMA below are copied from Forever One Button
--- 1.1.4-zm9, Core/Profiles.lua, so that what is exported is exactly what its
+-- 1.1.4-zm11, Core/Profiles.lua, so that what is exported is exactly what its
 -- importer keeps. Keep them in step with that file.
 local PREFIX = "FOB1:"
 local MAX_ENTRIES = 60    -- per list
@@ -100,6 +100,8 @@ local SCHEMA = {
   near = { fields = { n = Num(0, 100) }, required = { "n" } },
   totem = { fields = { slot = Slot, neg = Flag }, required = { "slot" } },
   swing = { fields = { op = Op, n = Num(0, 10), ranged = Flag }, required = { "op", "n" } },
+  swings = { fields = { op = Op, n = Num(0, 10), id = Spell, dur = Num(1, 120), stop = Spell, ranged = Flag },
+    required = { "op", "n" } },
   dot = { fields = { id = Spell }, required = { "id" } },
   starved = { fields = {}, required = {} },
   tick = { fields = { op = Op, n = Num(-100000, 100000) }, required = {} },
@@ -108,6 +110,20 @@ local SCHEMA = {
   all = { group = true },
 }
 OneButton.SCHEMA = SCHEMA
+
+-- The ZemMod build of One Button (1.1.4-zmN) that first reads a condition
+-- type; older builds leave it out on import.
+local GATE_BUILD = { swings = 11 }
+OneButton.GATE_BUILD = GATE_BUILD
+
+-- The highest build the gates of an entry need, groups included; 0 for any.
+local function gatesBuild(gates)
+  local most = 0
+  for _, gate in ipairs(type(gates) == "table" and gates or {}) do
+    most = math.max(most, GATE_BUILD[gate.t] or 0, gatesBuild(gate.g))
+  end
+  return most
+end
 
 -- The sanitizer: what One Button's would keep. report.dropped counts what
 -- was left out (conditions, fields, entries), as One Button counts it.
@@ -343,7 +359,7 @@ end
 -- for the kind of enemy, so each kind gets its own lists, and so its own
 -- profile when they differ. Kept per character as
 --   c.oneButton = { class, tree, primary, kinds = { short = { st = held, aoe = held }, long = ... } }
--- where held = { list, at, rotation, left, dropped, value, source, metric }.
+-- where held = { list, at, rotation, left, dropped, value, source, metric, minBuild }.
 
 OneButton.KINDS = { "short", "long" }
 local KIND = { short = true, long = true }
@@ -398,6 +414,15 @@ local function keptFor(c, tree, class)
   return kept
 end
 
+-- The ZemMod build of One Button (1.1.4-zmN) a list's conditions need, as
+-- the app says it; nil when any build plays it. Kept as sent; the dialog
+-- works out what a profile needs from the gates it exports.
+local function build(v)
+  v = Util.num(tonumber(v))
+  if v and v >= 1 and v <= 100000 and v == math.floor(v) then return v end
+  return nil
+end
+
 -- One kind's list for one context, replacing the last one, even when the
 -- newest analysis brought nothing for it.
 local function keep(kept, kind, context, sent, metric)
@@ -415,6 +440,7 @@ local function keep(kept, kind, context, sent, metric)
     dropped = report.dropped > 0 and report.dropped or nil,
     value = finite(sent.value), source = (sent.source == "ai" or sent.source == "best") and sent.source or nil,
     metric = (metric == "dps" or metric == "hps" or metric == "tps") and metric or nil,
+    minBuild = build(sent.minBuild),
   }
 end
 
@@ -498,6 +524,9 @@ local function buildKind(kind, held, spells)
       for _, entry in ipairs(h.list) do
         if OneButton.Known(entry, spells) then
           out[#out + 1] = { id = entry.id, gates = entry.gates }
+          -- From what is exported, not the app's number: an entry left out
+          -- here takes the condition it needed with it.
+          info.minBuild = math.max(info.minBuild or 0, gatesBuild(entry.gates))
         else
           unknown = unknown + 1
         end
@@ -515,6 +544,7 @@ local function buildKind(kind, held, spells)
     end
   end
   if not lists.st and not lists.aoe then return nil end
+  if info.minBuild == 0 then info.minBuild = nil end
   if not lists.st then
     lists.st = lists.aoe
     info.copied = true
@@ -540,6 +570,7 @@ local function merge(info, other)
   end
   info.unknown = math.max(info.unknown, other.unknown)
   info.dropped = math.max(info.dropped, other.dropped)
+  if other.minBuild and other.minBuild > (info.minBuild or 0) then info.minBuild = other.minBuild end
 end
 
 -- The profiles to export, or nil and why ("class" for a class One Button has
@@ -548,7 +579,8 @@ end
 -- same. Returns the profile of the kind the newest analysis was about first
 -- (its text and what is in it), then all of them. What is in one: { kind
 -- (nil when it serves both), kinds, tree, class, name, text, copied, unknown,
--- dropped, primary, lists = { st = { count, unknown, at, rotation, left,
+-- dropped, minBuild (the highest build of One Button its lists need, or nil),
+-- primary, lists = { st = { count, unknown, at, rotation, left,
 -- worth = { { kind, value, source, metric } } } } }.
 function OneButton.Build()
   local tree, class = OneButton.TreeKey()
@@ -601,6 +633,25 @@ function OneButton.Loaded()
   local ok, loaded = pcall(fn, OneButton.ADDON)
   if not ok or Util.secret(loaded) then return nil end
   return loaded and true or false
+end
+
+-- The installed One Button's version ("1.1.4-zm10"), or nil when the game
+-- cannot say. Its metadata can be read even while it is not loaded.
+function OneButton.Version()
+  local fn = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  if type(fn) ~= "function" then return nil end
+  local ok, version = pcall(fn, OneButton.ADDON, "Version")
+  if not ok or type(version) ~= "string" or Util.secret(version) then return nil end
+  version = OneButton.Plain(version, 40)
+  return version
+end
+
+-- The ZemMod build of a version: the number after "zm", 0 for a version
+-- without one (One Button as first published knows none of the newer
+-- conditions), nil for no version.
+function OneButton.BuildOf(version)
+  if type(version) ~= "string" then return nil end
+  return tonumber(version:match("zm(%d+)")) or 0
 end
 
 -- The dialog's texts --------------------------------------------------------------------
@@ -709,9 +760,23 @@ local function steps(info, all)
   return out
 end
 
+-- A warning when the profile needs a newer One Button than the one installed,
+-- or when its version cannot be read; nil when it is new enough. An older One
+-- Button drops the condition on import, and the ability it held back would
+-- then come up far more often than the simulator measured.
+local function needs(info)
+  if not info.minBuild then return nil end
+  local version = OneButton.Version()
+  local installed = OneButton.BuildOf(version)
+  if installed and installed >= info.minBuild then return nil end
+  if version then return string.format(L.OB_NEEDS_BUILD, info.minBuild, version) end
+  return string.format(L.OB_NEEDS_BUILD_UNKNOWN, info.minBuild)
+end
+
 -- One profile as the dialog shows it.
 local function view(info, all)
   return {
+    needs = needs(info),
     kind = info.kind, label = info.kind == "short" and L.OB_TAB_SHORT or (info.kind == "long" and L.OB_TAB_LONG or nil),
     text = info.text, name = info.name, summary = summary(info, #all > 1),
     copied = info.copied and L.OB_COPIED or nil,
@@ -755,5 +820,6 @@ function OneButton.Diagnose()
   line = line .. "; remembered " .. table.concat(parts, "; ")
   if kept and kept.tree ~= tree then line = line .. " for " .. tostring(kept.tree) end
   local loaded = OneButton.Loaded()
-  return line .. "; Forever One Button " .. (loaded == nil and "unknown" or (loaded and "loaded" or "not loaded"))
+  line = line .. "; Forever One Button " .. (loaded == nil and "unknown" or (loaded and "loaded" or "not loaded"))
+  return line .. ", version " .. (OneButton.Version() or "unknown")
 end

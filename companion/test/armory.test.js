@@ -359,6 +359,8 @@ test('a model that cannot run says what to fix', () => {
   assert.equal(runModel(null).fatal, true);
   assert.equal(describeCondition({ targetHealthBelow: 20, buffDown: 'rend' }), 'target under 20% health, when rend is not up');
   assert.equal(describeCondition(null), '');
+  assert.equal(describeCondition({ swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' } }), 'after 3+ swings since soc, 15s apart at most, none once sor was used');
+  assert.equal(describeCondition({ swingsSince: { n: 2 } }), 'after 2+ swings in the fight');
 });
 
 test('an idea is measured against the baseline', () => {
@@ -1003,6 +1005,12 @@ test('the last analysis goes to the AI with a rotation request for the same spec
 test('the One Button limits are said to be for those lists only', () => {
   assert.match(ONE_BUTTON_SPEC, /These limits are for the "oneButton" lists only\. The candidate rotations in "rotations" are not bound by them: they use everything the character has, procs, any buff and conditions on time included\./);
   assert.ok(buildArmorySystem('rotation', {}).includes('These limits are for the "oneButton" lists only.'));
+});
+
+test('swingsSince is in the model format and allowed in the One Button lists', () => {
+  assert.match(MODEL_SPEC, /"swingsSince": \{ "id": "abilityId", "n": 3, "within": 15, "unless": "otherAbilityId" \}/);
+  assert.match(ONE_BUTTON_SPEC, /"swingTimerAbove", "swingsSince";/);
+  assert.match(ONE_BUTTON_SPEC, /"unless" the one that spends or replaces them/);
 });
 
 test('a worst case with two kept candidates still fits what one answer may weigh', async () => {
