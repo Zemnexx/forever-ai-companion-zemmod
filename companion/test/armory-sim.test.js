@@ -860,8 +860,8 @@ const probe = (cond, at, before = []) => ({
   actions: [...before, { use: 'probe', if: { timeAtLeast: at, not: { timeAtLeast: at + 0.3 }, all: [cond] } }],
 });
 // Whether each probe fired.
-function probed(rotations, weapons = { mainHand: { min: 100, max: 200, speed: 2 } }) {
-  const m = base({ fight: { duration: 20 }, weapons, abilities: SWING_ABILITIES, rotations });
+function probed(rotations, weapons = { mainHand: { min: 100, max: 200, speed: 2 } }, more = {}) {
+  const m = base({ fight: { duration: 20 }, weapons, abilities: [...SWING_ABILITIES, ...(more.abilities || [])], buffs: more.buffs, rotations });
   const { model, problems } = normalizeModel(m);
   assert.deepEqual(problems, []);
   return simulate(model, { iterations: 1 }).rotations.map((r) => entry(r, 'probe') !== undefined);
@@ -937,14 +937,50 @@ test('swingsSince unless: none once the ability that spends the stacks was used 
   ], weapons), [false, true, false, true, false, false, true, true]);
 });
 
+test('swingsSince with buff: that buff\'s real stacks, not the swings', () => {
+  // Stack applies a stack of Store at 0 and 2; swings at 0, 2, 4.
+  const more = {
+    abilities: [{ id: 'stack', name: 'Stack', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 2, applies: ['store'] }],
+    buffs: [{ id: 'store', name: 'Store', duration: 30, maxStacks: 5 }],
+  };
+  const stacked = [{ use: 'stack', if: { not: { timeAtLeast: 3 } } }];
+  assert.deepEqual(probed([
+    probe({ swingsSince: { n: 3 } }, 4.5, stacked),
+    probe({ swingsSince: { n: 3, buff: 'store' } }, 4.5, stacked),
+    probe({ swingsSince: { n: 2, buff: 'store' } }, 4.5, stacked),
+    // id, within and unless only matter to One Button then.
+    probe({ swingsSince: { id: 'mark', n: 2, within: 1, unless: 'stack', buff: 'store' } }, 4.5, stacked),
+  ], undefined, more), [true, false, true, true]);
+});
+
+test('swingsSince with buff follows the stacks a proc builds on hits: a missed swing does not count', () => {
+  // Every hit stores a stack (an enemy 3 levels up misses and dodges some
+  // swings); Spend uses three.
+  const m = base({
+    fight: { duration: 120, targetLevel: 63 },
+    abilities: [{ id: 'spend', name: 'Spend', type: 'spell', school: 'holy', canMiss: false, damage: { min: 100, max: 100 }, consumes: ['store'] }],
+    buffs: [{ id: 'store', name: 'Store', duration: 15, maxStacks: 3 }],
+    procs: [{ id: 'keep', name: 'Keep', trigger: 'meleeHit', chance: 1, effect: { buff: 'store' } }],
+    rotations: [
+      { name: 'stacks', actions: [{ use: 'spend', if: { swingsSince: { n: 3, buff: 'store' } } }] },
+      { name: 'same', actions: [{ use: 'spend', if: { buffStacksAtLeast: { id: 'store', n: 3 } } }] },
+      { name: 'swings', actions: [{ use: 'spend', if: { swingsSince: { n: 3, within: 15, id: 'spend' } } }] },
+    ],
+  });
+  const [stacks, same, swings] = run(m, { iterations: 50, seed: 3 }).rotations;
+  assert.equal(stacks.value, same.value, 'exactly the stacks');
+  assert.ok(entry(swings, 'spend').perMinute > entry(stacks, 'spend').perMinute, 'counting swings, misses included, spends sooner');
+});
+
 test('swingsSince is checked: unknown abilities, numbers out of range, unless without id', () => {
   const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', damage: { min: 100, max: 100 } }];
   const cond = (c) => ({ name: 'r', actions: [{ use: 'hit', if: c }] });
-  const { model, problems } = normalizeModel(base({ abilities, rotations: [
+  const { model, problems } = normalizeModel(base({ abilities, buffs: [{ id: 'flurry', name: 'Flurry', duration: 10 }], rotations: [
     cond({ swingsSince: { id: 'nothing', n: 2 } }), cond({ swingsSince: { id: 'hit', n: 0 } }), cond({ swingsSince: { n: 11, within: 0 } }),
     cond({ swingsSince: { id: 'Hit', n: 2.4, within: 121 } }), cond({ swingsSince: { id: 'hit' } }), cond({ swingsSince: { n: 2, within: 'soon' } }),
     cond({ swingsSince: { id: 'hit', n: 3, unless: 'nothing' } }), cond({ swingsSince: { n: 3, unless: 'hit' } }),
     cond({ swingsSince: { id: 'hit', n: 3, within: 15, unless: 'Hit' } }),
+    cond({ swingsSince: { n: 2, buff: 'nothing' } }), cond({ swingsSince: { n: 2, buff: 'Flurry' } }),
   ] }));
   const said = problems.join(' | ');
   for (const p of [
@@ -956,11 +992,13 @@ test('swingsSince is checked: unknown abilities, numbers out of range, unless wi
     /swingsSince needs a number of swings, and "within" in seconds if given: ignored/,
     /action 1 condition swingsSince unless references unknown ability "nothing": ignored/,
     /action 1 condition swingsSince unless needs id: ignored/,
+    /action 1 condition swingsSince buff references unknown buff "nothing": ignored/,
   ]) assert.match(said, p);
   assert.deepEqual(model.rotations.map((r) => r.actions[0].if ?? null), [
     null, { swingsSince: { id: 'hit', n: 1 } }, { swingsSince: { n: 10, within: 1 } },
     { swingsSince: { id: 'hit', n: 2, within: 120 } }, null, null,
     null, { swingsSince: { n: 3 } }, { swingsSince: { id: 'hit', n: 3, within: 15, unless: 'hit' } },
+    { swingsSince: { n: 2 } }, { swingsSince: { n: 2, buff: 'flurry' } },
   ]);
 });
 

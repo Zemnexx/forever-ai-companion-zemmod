@@ -306,7 +306,7 @@ function normDot(d, label, R, problems) {
   return out;
 }
 
-// One "swingsSince": { id?, n, within?, unless? }, or null (with a problem).
+// One "swingsSince": { id?, n, within?, unless?, buff? }, or null (with a problem).
 function normSwings(v, where, refs, R, problems) {
   const o = asObj(v);
   // Without an id the swings count from the start of the fight.
@@ -322,6 +322,12 @@ function normSwings(v, where, refs, R, problems) {
   // "unless" only means something after a use of "id": without one it is left out.
   if (unless && !id) problems.push(`${where} unless needs id: ignored`);
   else if (unless) out.unless = unless;
+  // The buff these swings build: a buff the model does not have is left out.
+  if (o.buff != null) {
+    const buff = refs.buff(o.buff);
+    if (buff) out.buff = buff;
+    else problems.push(`${where} buff references unknown buff ${quote(o.buff)}: ignored`);
+  }
   return out;
 }
 
@@ -417,7 +423,7 @@ export function fitActions(model, actions, { alias = () => null } = {}) {
     return id;
   };
   const findAb = noting(byAbility);
-  const refs = { ability: findAb, any: noting(either) };
+  const refs = { ability: findAb, buff: noting(byBuff), any: noting(either) };
   const out = normActions(actions, 'rotation', { findAb, refs, R: reader(problems) }, problems);
   return { actions: out, problems, missing };
 }
@@ -568,7 +574,7 @@ function normalizeInner(raw, problems) {
   if (type === 'none' && abilities.some((a) => a.cost > 0)) problems.push('abilities have a cost but player.resource.type is "none": costs are ignored');
 
   // References that need every id: modifier filters, conditions, procs.
-  const refs = { ability: findAb, any: (r) => findBuff(r) || findAb(r) };
+  const refs = { ability: findAb, buff: findBuff, any: (r) => findBuff(r) || findAb(r) };
   const fixFilters = (mods, where) => mods.forEach((m) => { if (m.abilities) m.abilities = resolveFilter(m.abilities, findAb, where, problems); });
   fixFilters(playerMods, 'player modifier');
   buffs.forEach((b) => fixFilters(b.modifiers, `buff "${b.id}" modifier`));
@@ -787,6 +793,13 @@ function compileCond(c, C) {
       }
       case 'usedWithin': { const i = C.abIdx.get(v.id); tests.push((S) => S.t - S.lastUse[i] < v.sec); break; }
       case 'swingsSince': {
+        // With the buff the swings build, its real stacks: what One Button
+        // reads when the Cooldown Manager tracks that buff.
+        if (v.buff != null && C.buffIdx.has(v.buff)) {
+          const b = C.buffIdx.get(v.buff);
+          tests.push((S) => S.bStacks[b] >= v.n);
+          break;
+        }
         const i = v.id != null ? C.abIdx.get(v.id) : -1;
         const u = v.unless != null ? C.abIdx.get(v.unless) : -1;
         tests.push((S) => swingsSince(S, i, v.within, u) >= v.n);

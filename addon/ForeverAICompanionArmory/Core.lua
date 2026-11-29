@@ -177,6 +177,8 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     for _, line in ipairs(ns.Scan.Diagnose()) do Util.chat(line) end
     local read, auras = pcall(ns.Auras.Diagnose)
     Util.chat(read and auras or ("buffs seen: " .. tostring(auras)))
+    local read2, cooldowns = pcall(ns.Cooldowns.Diagnose)
+    Util.chat(read2 and cooldowns or ("cooldown manager: " .. tostring(cooldowns)))
     local calibrated, line = pcall(ns.Calibrate.Diagnose)
     Util.chat(calibrated and line or ("calibration: " .. tostring(line)))
     Util.chat("companion: " .. tostring(ns.Advisor:Blocked() or ("ready, app " .. tostring(ns.Advisor:AppState()))))

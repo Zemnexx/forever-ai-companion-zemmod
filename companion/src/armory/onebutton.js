@@ -40,11 +40,15 @@ const RANGES = {
   resource: { n: [0, 10] },
   swing: { n: [0, 10] },
   swings: { n: [0, 10], dur: [1, 120] },
+  cast: { dur: [1, 600] },
 };
-// The ZemMod build of Forever One Button (1.1.4-zmN) that first knows a gate
-// type. An older One Button leaves such a gate out on import, so a list that
-// uses one says which build it needs (minBuild).
-const MIN_BUILD = { swings: 11 };
+// The ZemMod builds of Forever One Button (1.1.4-zmN) that first know a
+// gate: 11 the swings it counts, 13 the casts it remembers and the buffs it
+// reads from the game's Cooldown Manager. An older One Button leaves such a
+// gate out on import (or never answers it), so a list that uses one says
+// which build it needs (minBuild).
+const SWINGS_BUILD = 11;
+const TRACKED_BUILD = 13;
 const SPELL_MAX = 2147483648;
 const spellId = (v) => {
   const n = num(v);
@@ -260,12 +264,23 @@ function spellIndex(spells) {
 }
 
 // The translation's view of the model: which spell each ability and buff
-// stands for in the character's own spell list. The buffs the addon saw on
-// the character (auras: { name, id }) only tell a buff the player casts from
-// one the game hides from addons during a fight.
-function makeWorld(model, spells, auras) {
+// stands for in the character's own spell list, and, for a buff the player
+// does not cast, in the buffs the addon saw on the character (auras: { name,
+// id }, the buff's own spell id). One Button follows a buff on the player in
+// a fight when the game's Cooldown Manager tracks it; one the player casts it
+// can also follow, less exactly, from the cast. cooldowns: the Cooldown
+// Manager's entries as the addon read them ({ name, buffs: [{ name, id }] }):
+// of an entry that shows several buffs, One Button knows the stacks but not
+// which buff it is, unless the player cast it. tracked: the buffs gates were
+// written for, by spell id, to tell the player which ones to track.
+function makeWorld(model, spells, auras, cooldowns) {
   const index = spellIndex(spells);
   const seen = spellIndex(auras).byName;
+  const shared = new Set();
+  for (const entry of Array.isArray(cooldowns) ? cooldowns : []) {
+    const names = new Set((Array.isArray(entry?.buffs) ? entry.buffs : []).map((b) => String(b?.name || '').toLowerCase()).filter(Boolean));
+    if (names.size > 1) for (const name of names) shared.add(name);
+  }
   const abilities = new Map((model.abilities || []).map((a) => [a.id, a]));
   const buffs = new Map((model.buffs || []).map((b) => [b.id, b]));
   // An ability's spell: its exact name wins; the model's own spellId only
@@ -291,34 +306,22 @@ function makeWorld(model, spells, auras) {
     if (buff) {
       if (isCombo(buff)) return { kind: 'combo', name: buff.name || buff.id };
       if (buff.onTarget) return { kind: 'target', name: buff.name || buff.id, appliers: appliers(buff.id), buff };
-      // One Button follows a buff on the player from the player's cast of
-      // it: one of the character's spells with its name, or the ability that
-      // applies it. A buff only the addon saw (a proc, a talent's stored
-      // stacks) is hidden from addons during a fight.
+      // A buff the player casts: one of the character's spells with its
+      // name, or the ability that applies it. Any other (a proc, a talent's
+      // stored stacks): a buff of that name the addon saw on the character.
       const key = String(buff.name || '').toLowerCase();
-      const spell = index.byName.get(key) || firstSpell(appliers(buff.id));
-      return { kind: 'player', name: buff.name || buff.id, spell, hidden: !spell && seen.has(key), buff };
+      const cast = index.byName.get(key) || firstSpell(appliers(buff.id));
+      return { kind: 'player', name: buff.name || buff.id, spell: cast || seen.get(key) || null, cast: !!cast, shared: !cast && shared.has(key), buff };
     }
     const ab = abilities.get(ref);
     if (ab && ab.dot) return { kind: 'target', name: ab.name || ab.id, appliers: [ab] };
     if (/combo/i.test(String(ref))) return { kind: 'combo', name: String(ref) };
     return { kind: 'unknown', name: String(ref) };
   };
-  // The buff on the player that One Button sees as this spell's own (the one
-  // it names by this spell), the longest if several; 0 lasts all fight.
-  const ownBuff = (ability, spell) => (ability.applies || [])
-    .map((id) => buffs.get(id))
-    .filter((b) => b && !b.onTarget && !isCombo(b) && effect(b.id).spell?.id === spell.id)
-    .sort((a, b) => (b.duration || Infinity) - (a.duration || Infinity))[0] || null;
-  // Two buffs that are never up together: every ability that starts one ends
-  // the other, and neither comes from a proc or is up from the start (one
-  // seal at a time).
-  const fromProc = (id) => (model.procs || []).some((p) => p.effect?.buff === id);
-  const ends = (starters, id) => starters.length > 0 && starters.every((a) => (a.consumes || []).includes(id));
-  const apart = (x, y) => x !== y && [x, y].every((id) => buffs.has(id) && !buffs.get(id).initial && !fromProc(id))
-    && ends(appliers(x), y) && ends(appliers(y), x);
+  const tracked = new Map();
+  const track = (e) => { if (!tracked.has(e.spell.id)) tracked.set(e.spell.id, { id: e.spell.id, name: e.spell.name, cast: e.cast }); };
   const nameOf = (ref) => buffs.get(ref)?.name || abilities.get(ref)?.name || String(ref);
-  return { abilities, abilitySpell, firstSpell, firstApplier, effect, ownBuff, apart, nameOf, resource: model.player?.resource?.type || 'none' };
+  return { abilities, abilitySpell, firstSpell, firstApplier, effect, track, tracked, nameOf, resource: model.player?.resource?.type || 'none' };
 }
 
 // The opposite of a condition, in the model's own terms where it has one and
@@ -456,9 +459,10 @@ function power(op, n, key, act) {
   return gate({ t: 'power', res: world.resource, op, n }, key, n, world, { [key]: n });
 }
 
-// What One Button cannot read of a buff in a fight, said as such and short
-// enough for the whole line to fit.
-const unread = (name, stacked) => `${name}${stacked ? "'s stacks" : ''}, hidden in a fight`;
+// A buff One Button cannot tell from the others of its Cooldown Manager
+// entry (the six Echo buffs of one talent): "swingsSince" with "buff" is the
+// way to follow it.
+const sharedEntry = (key, v, world) => `${phrase(key, v, world)} (it shares a Cooldown Manager entry)`;
 
 // buffUp / buffDown and their stack forms. up: the effect wanted present.
 function presence(ref, up, act, key) {
@@ -467,10 +471,13 @@ function presence(ref, up, act, key) {
   const same = up ? { buffUp: ref } : { buffDown: ref };
   if (e.kind === 'combo') return gate({ t: 'resource', res: 'combo_points', op: up ? '>=' : '<', n: 1 }, key, ref, world, same);
   if (e.kind === 'player') {
-    if (!e.spell) return lost(e.hidden ? unread(e.name) : phrase(key, ref, world));
+    if (!e.spell) return lost(phrase(key, ref, world));
+    if (e.shared) return lost(sharedEntry(key, ref, world));
+    // The duration only matters to a buff followed from its cast.
     const g = { t: 'buff', id: e.spell.id };
-    if (e.buff.duration > 0) g.dur = e.buff.duration;
+    if (e.cast && e.buff.duration > 0) g.dur = e.buff.duration;
     if (!up) g.neg = true;
+    world.track(e);
     return gate(g, key, ref, world, same);
   }
   if (e.kind === 'target') {
@@ -521,9 +528,12 @@ function stacks(v, atLeast, act, key) {
   const same = atLeast ? { buffStacksAtLeast: v } : not({ buffStacksAtLeast: v });
   if (e.kind === 'combo') return gate({ t: 'resource', res: 'combo_points', op: atLeast ? '>=' : '<', n }, key, v, world, same);
   if (e.kind === 'target') return onTarget(e, atLeast ? '>=' : '<', n, act, key, v, same);
-  // The stacks of a buff on the player are hidden from addons in a fight,
-  // even of one the player casts.
-  if (e.kind === 'player' && (e.spell || e.hidden)) return lost(unread(e.name, true));
+  // The stacks of a buff on the player: only from the Cooldown Manager.
+  if (e.kind === 'player' && e.spell) {
+    if (e.shared) return lost(sharedEntry(key, v, world));
+    world.track(e);
+    return gate({ t: 'stack', id: e.spell.id, op: atLeast ? '>=' : '<', n }, key, v, world, same);
+  }
   return lost(phrase(key, v, world));
 }
 
@@ -553,30 +563,25 @@ function used(v, wanted, act, key) {
   return gate(targetStack(spell.id, wanted ? '>=' : '<', n), key, v, world, wanted ? cond : not(cond));
 }
 
-// An ability not used in the last sec seconds: One Button's buff gate on its
-// spell, negated, holds back for sec seconds after the cast
-// (State.BuffActive). It also holds back while that spell's own buff is up,
-// so a buff that outlasts sec is waited for too, unless the action already
-// asks for a buff that is never up with it. The positive form cannot be
-// carried over: once the time has passed One Button has no answer.
-function notWithin(v, act) {
+// An ability used in the last sec seconds, or with neg not: One Button's
+// cast gate, which remembers the player's own casts of the spell (any rank).
+function castGate(v, within, act) {
   const { world } = act;
-  const ability = world.abilities.get(v?.id);
-  const spell = world.abilitySpell(ability);
-  if (!spell) return lost(phrase('_notWithin', v, world));
-  const part = gate({ t: 'buff', id: spell.id, dur: v.sec, neg: true }, '_notWithin', v, world, not({ usedWithin: v }));
-  const own = part.lost.length ? null : world.ownBuff(ability, spell);
-  if (!own || (own.duration > 0 && own.duration <= v.sec)) return part;
-  const given = act.given.filter(Boolean);
-  if (given.some((c) => c.buffDown === own.id || world.apart(c.buffUp, own.id))) return part;
-  part.conds.push({ buffDown: own.id });
-  part.approx.push(`also waits while ${own.name || own.id} is up: One Button holds it back for as long as that buff lasts`);
-  return part;
+  const key = within ? 'usedWithin' : '_notWithin';
+  const spell = world.abilitySpell(world.abilities.get(v?.id));
+  if (!spell) return lost(phrase(key, v, world));
+  const g = { t: 'cast', id: spell.id, dur: v.sec };
+  if (!within) g.neg = true;
+  const cond = { usedWithin: v };
+  return gate(g, key, v, world, within ? cond : not(cond));
 }
 
 // Main-hand swings since an ability was last used, as One Button counts them
 // itself ("swings" gate), none once "unless" was cast after it ("stop"): any
-// rank of the character's own spells for both.
+// rank of the character's own spells for both. With "buff" ("aura"), One
+// Button reads that buff's stacks stored since then instead, when the
+// Cooldown Manager tracks it; a buff it cannot name leaves the swings counted,
+// and so does the simulated condition.
 function swingsGate(v, atLeast, act, key) {
   const { world } = act;
   const g = { t: 'swings', op: atLeast ? '>=' : '<', n: v?.n };
@@ -587,7 +592,18 @@ function swingsGate(v, atLeast, act, key) {
     g[field] = spell.id;
   }
   if (v?.within != null) g.dur = v.within;
-  const cond = { swingsSince: v };
+  let counted = v;
+  if (v?.buff != null) {
+    const e = world.effect(v.buff);
+    if (e.kind === 'player' && e.spell) {
+      g.aura = e.spell.id;
+      world.track(e);
+    } else {
+      const { buff, ...swings } = v;
+      counted = swings;
+    }
+  }
+  const cond = { swingsSince: counted };
   return gate(g, key, v, world, atLeast ? cond : not(cond));
 }
 
@@ -658,8 +674,8 @@ const TRANSLATE = {
   usedOnTarget: (v, d, act) => used(v, true, act, 'usedOnTarget'),
   _notUsed: (v, d, act) => used(v, false, act, '_notUsed'),
   // Only its opposite: once the time has passed One Button has no answer.
-  usedWithin: (v, d, act) => lost(phrase('usedWithin', v, act.world)),
-  _notWithin: (v, d, act) => notWithin(v, act),
+  usedWithin: (v, d, act) => castGate(v, true, act),
+  _notWithin: (v, d, act) => castGate(v, false, act),
   swingsSince: (v, d, act) => swingsGate(v, true, act, 'swingsSince'),
   _fewerSwings: (v, d, act) => swingsGate(v, false, act, '_fewerSwings'),
   // One Button knows nothing of the fight's clock.
@@ -701,9 +717,7 @@ function occurrence(action, place, world, dropped) {
   const spell = world.abilitySpell(ability);
   const name = ability.name || ability.id;
   if (!spell) { dropped.push({ level: 0, line: `${name} was left out: the character's spell list has no such spell.` }); return null; }
-  // given: the action's own conditions, which a hold One Button adds by
-  // itself may already cover.
-  const act = { world, ability, spell, given: [action.if, ability.requires] };
+  const act = { world, ability, spell };
   const req = translate(ability.requires, 1, act);
   const when = translate(action.if, 1, act);
   const reqConds = [...req.conds];
@@ -724,18 +738,40 @@ function occurrence(action, place, world, dropped) {
   return { place, ability, spell, gates: both.gates, reqConds, ifConds: unique(ifConds), notes };
 }
 
+// Every gate of a list, groups included, in list order.
+function eachGate(list, fn) {
+  const walk = (gates) => { for (const g of gates || []) { fn(g); if (g.g) walk(g.g); } };
+  for (const e of list) walk(e.gates);
+}
+
+// The buff a gate needs the Cooldown Manager to follow, by spell id: a buff
+// or stack gate on the player, or the stacks the swings build.
+const trackedId = (g) => (g.t === 'buff' || (g.t === 'stack' && !g.tgt) ? g.id : g.t === 'swings' ? g.aura : undefined);
+
+// The buffs a list needs tracked, each once, in list order: { id, name, cast }.
+function trackedOf(list, world) {
+  const out = new Map();
+  eachGate(list, (g) => {
+    const info = world.tracked.get(trackedId(g));
+    if (info && !out.has(info.id)) out.set(info.id, { ...info });
+  });
+  return [...out.values()];
+}
+
 // The highest ZemMod build of One Button that some gate of the list needs, or
 // null when any build plays it.
-function minBuildOf(list) {
-  let most = null;
-  const walk = (gates) => {
-    for (const g of gates || []) {
-      if (MIN_BUILD[g.t] && !(most >= MIN_BUILD[g.t])) most = MIN_BUILD[g.t];
-      if (g.g) walk(g.g);
-    }
-  };
-  for (const e of list) walk(e.gates);
-  return most;
+function minBuildOf(list, world) {
+  let most = 0;
+  eachGate(list, (g) => {
+    let need = 0;
+    if (g.t === 'swings') need = g.aura ? TRACKED_BUILD : SWINGS_BUILD;
+    // Stacks of a buff on the player, and any buff the player does not cast,
+    // are only answered through the Cooldown Manager.
+    else if (g.t === 'cast' || (g.t === 'stack' && !g.tgt)) need = TRACKED_BUILD;
+    else if (g.t === 'buff' && world.tracked.get(g.id)?.cast === false) need = TRACKED_BUILD;
+    most = Math.max(most, need);
+  });
+  return most || null;
 }
 
 const unique = (items) => {
@@ -789,14 +825,17 @@ function oneEntry(occs) {
  * A priority list cleaned into what One Button can play. model: the
  * validated model; rotation: { actions } in the model's language; spells:
  * the character's spells as the game listed them; auras: buffs the addon saw
- * on the character ({ name, id }). Returns null when nothing could be carried
+ * on the character ({ name, id }); cooldowns: the Cooldown Manager's entries
+ * ({ name, buffs }). Returns null when nothing could be carried
  * over, else { list: [{ id, name, gates }], actions (the same list in the
  * model's language, to simulate), left (lines for the player), problems (the
- * lines that say what broke One Button's rules) }.
+ * lines that say what broke One Button's rules), tracked (the buffs the gates
+ * need the Cooldown Manager to follow), minBuild (null or the ZemMod build of
+ * One Button they need) }.
  */
-export function cleanRotation(model, rotation, spells, { auras = [] } = {}) {
+export function cleanRotation(model, rotation, spells, { auras = [], cooldowns = [] } = {}) {
   if (!model || !rotation) return null;
-  const world = makeWorld(model, spells, auras);
+  const world = makeWorld(model, spells, auras, cooldowns);
   const dropped = [];
   const bySpell = new Map();
   (rotation.actions || []).forEach((action, place) => {
@@ -823,6 +862,8 @@ export function cleanRotation(model, rotation, spells, { auras = [] } = {}) {
   return {
     list: entries.map((e) => ({ id: e.spell.id, name: e.spell.name, gates: e.gates })),
     actions: entries.map((e) => e.action),
+    tracked: trackedOf(entries, world),
+    minBuild: minBuildOf(entries, world),
     left: leftLines(notes),
     // Approximations are One Button's limits, not mistakes in the list.
     problems: leftLines(notes.filter((n) => n.level < 2 || n.twice)),
@@ -831,12 +872,13 @@ export function cleanRotation(model, rotation, spells, { auras = [] } = {}) {
 
 /**
  * A rotation as a One Button priority list, without measuring it: { v,
- * context ("st" or "aoe"), rotation (its name), list, left?, minBuild? (the
- * ZemMod build of One Button its gates need) }, or null when nothing could be
- * translated.
+ * context ("st" or "aoe"), rotation (its name), list, left?, tracked (the
+ * buffs its gates need the Cooldown Manager to follow: { id, name, cast }),
+ * minBuild? (the ZemMod build of One Button its gates need) }, or null when
+ * nothing could be translated.
  */
-export function oneButtonList(model, rotation, spells, context = 'st', { auras = [] } = {}) {
-  const cleaned = cleanRotation(model, rotation, spells, { auras });
+export function oneButtonList(model, rotation, spells, context = 'st', { auras = [], cooldowns = [] } = {}) {
+  const cleaned = cleanRotation(model, rotation, spells, { auras, cooldowns });
   if (!cleaned) return null;
   const out = {
     v: ONE_BUTTON_VERSION,
@@ -845,8 +887,8 @@ export function oneButtonList(model, rotation, spells, context = 'st', { auras =
     list: cleaned.list,
   };
   if (cleaned.left.length) out.left = cleaned.left;
-  const build = minBuildOf(cleaned.list);
-  if (build) out.minBuild = build;
+  out.tracked = cleaned.tracked;
+  if (cleaned.minBuild) out.minBuild = cleaned.minBuild;
   return out;
 }
 
@@ -856,21 +898,21 @@ export function oneButtonList(model, rotation, spells, context = 'st', { auras =
  * over, else the best candidate of that fight (best: { name, actions }).
  * measure(actions) simulates the cleaned list in that fight and returns its
  * value, so what is exported is what was measured. Returns { list: { v,
- * context, source, rotation?, list, left?, minBuild?, value } or null, problems: what
+ * context, source, rotation?, list, left?, tracked, minBuild?, value } or null, problems: what
  * was wrong with the AI's list }.
  */
-export function oneButtonFor(model, { kind, best, spells, auras = [], context = 'st', measure }) {
+export function oneButtonFor(model, { kind, best, spells, auras = [], cooldowns = [], context = 'st', measure }) {
   const problems = [];
   const own = model?.oneButton?.[kind];
   let cleaned = null;
   let source = 'ai';
   if (Array.isArray(own) && own.length) {
-    cleaned = cleanRotation(model, { actions: own }, spells, { auras });
+    cleaned = cleanRotation(model, { actions: own }, spells, { auras, cooldowns });
     if (cleaned) problems.push(...cleaned.problems);
     else problems.push('None of its abilities could be carried over to One Button: the best candidate was used instead.');
   }
   if (!cleaned) {
-    cleaned = cleanRotation(model, best, spells, { auras });
+    cleaned = cleanRotation(model, best, spells, { auras, cooldowns });
     source = 'best';
   }
   if (!cleaned) return { list: null, problems };
@@ -878,8 +920,8 @@ export function oneButtonFor(model, { kind, best, spells, auras = [], context = 
   if (source === 'best') out.rotation = str(best.name, NAME_LEN) || 'Rotation';
   out.list = cleaned.list;
   if (cleaned.left.length) out.left = cleaned.left;
-  const build = minBuildOf(cleaned.list);
-  if (build) out.minBuild = build;
+  out.tracked = cleaned.tracked;
+  if (cleaned.minBuild) out.minBuild = cleaned.minBuild;
   out.value = measure(cleaned.actions);
   return { list: out, problems };
 }

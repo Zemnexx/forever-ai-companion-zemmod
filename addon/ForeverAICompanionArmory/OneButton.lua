@@ -25,7 +25,7 @@ OneButton.ADDON = "ForeverOneButton"
 OneButton.CONTEXTS = { "st", "aoe" }
 
 -- Limits, validators and SCHEMA below are copied from Forever One Button
--- 1.1.4-zm11, Core/Profiles.lua, so that what is exported is exactly what its
+-- 1.1.4-zm13, Core/Profiles.lua, so that what is exported is exactly what its
 -- importer keeps. Keep them in step with that file.
 local PREFIX = "FOB1:"
 local MAX_ENTRIES = 60    -- per list
@@ -89,6 +89,7 @@ local SCHEMA = {
     ispct = Flag }, required = { "res", "op", "n" } },
   buff = { fields = { id = Spell, dur = Num(0, 86400), neg = Flag }, required = { "id" } },
   cd = { fields = { id = Spell, neg = Flag }, required = { "id" } },
+  cast = { fields = { id = Spell, dur = Num(1, 600), neg = Flag }, required = { "id", "dur" } },
   stack = { fields = { id = Spell, op = Op, n = Num(0, 1000), tgt = Flag }, required = { "id", "op", "n" } },
   targets = { fields = { op = Op, n = Num(0, 100) }, required = { "op", "n" } },
   health = { fields = { op = Op, pct = Num(0, 100) }, required = { "op", "pct" } },
@@ -100,8 +101,8 @@ local SCHEMA = {
   near = { fields = { n = Num(0, 100) }, required = { "n" } },
   totem = { fields = { slot = Slot, neg = Flag }, required = { "slot" } },
   swing = { fields = { op = Op, n = Num(0, 10), ranged = Flag }, required = { "op", "n" } },
-  swings = { fields = { op = Op, n = Num(0, 10), id = Spell, dur = Num(1, 120), stop = Spell, ranged = Flag },
-    required = { "op", "n" } },
+  swings = { fields = { op = Op, n = Num(0, 10), id = Spell, dur = Num(1, 120), stop = Spell, ranged = Flag,
+    aura = Spell }, required = { "op", "n" } },
   dot = { fields = { id = Spell }, required = { "id" } },
   starved = { fields = {}, required = {} },
   tick = { fields = { op = Op, n = Num(-100000, 100000) }, required = {} },
@@ -112,17 +113,31 @@ local SCHEMA = {
 OneButton.SCHEMA = SCHEMA
 
 -- The ZemMod build of One Button (1.1.4-zmN) that first reads a condition
--- type; older builds leave it out on import.
-local GATE_BUILD = { swings = 11 }
+-- type or field; older builds leave it out on import (the swings it counts:
+-- 11; the casts it remembers and the stacks it reads from the game's
+-- Cooldown Manager: 13).
+local GATE_BUILD = { swings = 11, cast = 13 }
+local AURA_BUILD = 13
 OneButton.GATE_BUILD = GATE_BUILD
 
 -- The highest build the gates of an entry need, groups included; 0 for any.
 local function gatesBuild(gates)
   local most = 0
   for _, gate in ipairs(type(gates) == "table" and gates or {}) do
-    most = math.max(most, GATE_BUILD[gate.t] or 0, gatesBuild(gate.g))
+    most = math.max(most, GATE_BUILD[gate.t] or 0, gate.aura and AURA_BUILD or 0, gatesBuild(gate.g))
   end
   return most
+end
+
+-- The ids of the buffs gates read on the player (buff, stacks, the stacks
+-- swings build), groups included, into the set ids.
+local function gateBuffs(gates, ids)
+  for _, gate in ipairs(type(gates) == "table" and gates or {}) do
+    if gate.t == "buff" or (gate.t == "stack" and not gate.tgt) then ids[gate.id] = true end
+    if gate.t == "swings" and gate.aura then ids[gate.aura] = true end
+    gateBuffs(gate.g, ids)
+  end
+  return ids
 end
 
 -- The sanitizer: what One Button's would keep. report.dropped counts what
@@ -359,7 +374,7 @@ end
 -- for the kind of enemy, so each kind gets its own lists, and so its own
 -- profile when they differ. Kept per character as
 --   c.oneButton = { class, tree, primary, kinds = { short = { st = held, aoe = held }, long = ... } }
--- where held = { list, at, rotation, left, dropped, value, source, metric, minBuild }.
+-- where held = { list, at, rotation, left, dropped, value, source, metric, minBuild, tracked }.
 
 OneButton.KINDS = { "short", "long" }
 local KIND = { short = true, long = true }
@@ -415,12 +430,29 @@ local function keptFor(c, tree, class)
 end
 
 -- The ZemMod build of One Button (1.1.4-zmN) a list's conditions need, as
--- the app says it; nil when any build plays it. Kept as sent; the dialog
--- works out what a profile needs from the gates it exports.
+-- the app says it; nil when any build plays it. The dialog takes the higher
+-- of it and what the exported gates show (a buff the player does not cast
+-- looks like any other buff gate).
 local function build(v)
   v = Util.num(tonumber(v))
   if v and v >= 1 and v <= 100000 and v == math.floor(v) then return v end
   return nil
+end
+
+-- The buffs the app says a list needs the Cooldown Manager to follow:
+-- { id, name, cast }, each once.
+local MAX_TRACKED = 24
+local function trackedList(sent)
+  local out, seen = {}, {}
+  for _, b in ipairs(type(sent) == "table" and sent or {}) do
+    if #out >= MAX_TRACKED then break end
+    local id, name = type(b) == "table" and Spell(b.id), type(b) == "table" and plain(b.name, 80)
+    if id and name and not seen[id] then
+      seen[id] = true
+      out[#out + 1] = { id = id, name = name, cast = b.cast == true }
+    end
+  end
+  return out
 end
 
 -- One kind's list for one context, replacing the last one, even when the
@@ -440,7 +472,7 @@ local function keep(kept, kind, context, sent, metric)
     dropped = report.dropped > 0 and report.dropped or nil,
     value = finite(sent.value), source = (sent.source == "ai" or sent.source == "best") and sent.source or nil,
     metric = (metric == "dps" or metric == "hps" or metric == "tps") and metric or nil,
-    minBuild = build(sent.minBuild),
+    minBuild = build(sent.minBuild), tracked = trackedList(sent.tracked),
   }
 end
 
@@ -516,17 +548,18 @@ end
 local function buildKind(kind, held, spells)
   if type(held) ~= "table" then return nil end
   local lists = {}
-  local info = { kind = kind, kinds = { kind }, unknown = 0, dropped = 0, lists = {} }
+  local info = { kind = kind, kinds = { kind }, unknown = 0, dropped = 0, lists = {}, tracked = {} }
   for _, context in ipairs(OneButton.CONTEXTS) do
     local h = held[context]
     if type(h) == "table" and type(h.list) == "table" then
-      local out, unknown = {}, 0
+      local out, unknown, used = {}, 0, {}
       for _, entry in ipairs(h.list) do
         if OneButton.Known(entry, spells) then
           out[#out + 1] = { id = entry.id, gates = entry.gates }
-          -- From what is exported, not the app's number: an entry left out
-          -- here takes the condition it needed with it.
+          -- From what is exported: an entry left out here takes the
+          -- condition it needed with it.
           info.minBuild = math.max(info.minBuild or 0, gatesBuild(entry.gates))
+          gateBuffs(entry.gates, used)
         else
           unknown = unknown + 1
         end
@@ -534,6 +567,11 @@ local function buildKind(kind, held, spells)
       info.unknown = info.unknown + unknown
       info.dropped = info.dropped + (Util.num(h.dropped) or 0)
       if #out > 0 then
+        info.minBuild = math.max(info.minBuild or 0, build(h.minBuild) or 0)
+        -- The buffs to track, only those a gate exported still reads.
+        for _, b in ipairs(type(h.tracked) == "table" and h.tracked or {}) do
+          if used[b.id] then info.tracked[#info.tracked + 1] = b end
+        end
         lists[context] = out
         -- A copy of the sentences: a profile for both kinds adds the other's to them.
         local left = {}
@@ -571,6 +609,7 @@ local function merge(info, other)
   info.unknown = math.max(info.unknown, other.unknown)
   info.dropped = math.max(info.dropped, other.dropped)
   if other.minBuild and other.minBuild > (info.minBuild or 0) then info.minBuild = other.minBuild end
+  for _, b in ipairs(other.tracked) do info.tracked[#info.tracked + 1] = b end
 end
 
 -- The profiles to export, or nil and why ("class" for a class One Button has
@@ -580,7 +619,8 @@ end
 -- (its text and what is in it), then all of them. What is in one: { kind
 -- (nil when it serves both), kinds, tree, class, name, text, copied, unknown,
 -- dropped, minBuild (the highest build of One Button its lists need, or nil),
--- primary, lists = { st = { count, unknown, at, rotation, left,
+-- tracked (the buffs its gates need the Cooldown Manager to follow, maybe
+-- twice), primary, lists = { st = { count, unknown, at, rotation, left,
 -- worth = { { kind, value, source, metric } } } } }.
 function OneButton.Build()
   local tree, class = OneButton.TreeKey()
@@ -773,10 +813,63 @@ local function needs(info)
   return string.format(L.OB_NEEDS_BUILD_UNKNOWN, info.minBuild)
 end
 
+-- How a buff a profile needs is shown: the Cooldown Manager entry it is in,
+-- with the buff's own name when that is another ("Unsealed Wrath (Echo of
+-- Command)"); whether that entry is tracked (nil: not among the entries read).
+local function trackedEntry(buff, entries)
+  for _, entry in ipairs(entries or {}) do
+    local found = Util.sameName(entry.name, buff.name)
+    for _, b in ipairs(type(entry.buffs) == "table" and entry.buffs or {}) do
+      if b.id == buff.id or Util.sameName(b.name, buff.name) then found = true end
+    end
+    if found then
+      local label = Util.sameName(entry.name, buff.name) and entry.name or string.format("%s (%s)", entry.name, buff.name)
+      return label, entry.tracked == true
+    end
+  end
+  return buff.name, nil
+end
+
+-- The lines about the Cooldown Manager under the summary: which buffs the
+-- profile needs it to track, split by what the Armory read there into those
+-- to add and those already tracked, and a warning for a buff One Button
+-- cannot follow at all without it (one the player does not cast). Nil when
+-- the profile needs none.
+local function trackLines(info)
+  if #info.tracked == 0 then return nil end
+  local entries = ns.Cooldowns and Util.safe(ns.Cooldowns.Current)
+  local add, have, blind, seen = {}, {}, {}, {}
+  for _, buff in ipairs(info.tracked) do
+    if not seen[buff.id] then
+      seen[buff.id] = true
+      local label, tracked = trackedEntry(buff, entries)
+      if tracked then
+        if not seen[label] then have[#have + 1] = label end
+      elseif not seen[label] then
+        add[#add + 1] = label
+        if not buff.cast then blind[#blind + 1] = label end
+      end
+      seen[label] = true
+    end
+  end
+  local parts = { L.OB_TRACK }
+  if type(entries) ~= "table" then
+    parts[#parts + 1] = string.format(L.OB_TRACK_UNREAD, table.concat(add, ", "))
+  else
+    if #add > 0 then parts[#parts + 1] = string.format(L.OB_TRACK_ADD, table.concat(add, ", ")) end
+    if #have > 0 then parts[#parts + 1] = string.format(L.OB_TRACK_HAVE, table.concat(have, ", ")) end
+  end
+  local warn
+  if #blind == 1 then warn = string.format(L.OB_TRACK_WARN_ONE, blind[1]) end
+  if #blind > 1 then warn = string.format(L.OB_TRACK_WARN, table.concat(blind, ", ")) end
+  return table.concat(parts, " "), warn
+end
+
 -- One profile as the dialog shows it.
 local function view(info, all)
+  local track, trackWarn = trackLines(info)
   return {
-    needs = needs(info),
+    needs = needs(info), track = track, trackWarn = trackWarn,
     kind = info.kind, label = info.kind == "short" and L.OB_TAB_SHORT or (info.kind == "long" and L.OB_TAB_LONG or nil),
     text = info.text, name = info.name, summary = summary(info, #all > 1),
     copied = info.copied and L.OB_COPIED or nil,

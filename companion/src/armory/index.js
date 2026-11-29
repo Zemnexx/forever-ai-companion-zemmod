@@ -28,7 +28,7 @@ import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.
 import { equippable, leftOut, shapeGear } from './gear.js';
 import { baselineOf, fitRotation, keepFromRun, oneButtonLists, runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
-import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
+import { accountTalents, aurasForPrompt, namedBuffs, talentNames, trackedForPrompt } from './accounting.js';
 import { fillIds } from './item-ids.js';
 import { compareScaling, shapeScaling } from './scaling.js';
 import { openArmoryStore } from './store.js';
@@ -239,13 +239,15 @@ const handlers = {
       request: profile,
       ...pick(ctx, [...BASE, 'armory_combat', 'armory_spells', 'gear', 'buffs', 'pet']),
       armory_auras: aurasForPrompt(ctx.armory_auras) || undefined,
+      armory_tracked: trackedForPrompt(ctx.armory_tracked) || undefined,
       armory_talents: takenTalents(ctx.armory_talents) || undefined,
       armory_scaling: scaling || undefined,
       armory_model: last?.model || undefined,
     };
     // The talents the character has: the answer has to account for each one.
     const talents = talentNames(ctx.armory_talents);
-    const shape = { spells: ctx.armory_spells, auras: list(ctx.armory_auras), context: profile.aoe ? 'aoe' : 'st', talents };
+    const shape = { spells: ctx.armory_spells, auras: namedBuffs(ctx.armory_auras, ctx.armory_tracked),
+      cooldowns: list(trackedForPrompt(ctx.armory_tracked)), context: profile.aoe ? 'aoe' : 'st', talents };
     // A tank's rotations are ranked by threat, and survival is estimated with
     // the defensive numbers the game gave (never the AI's).
     const tank = profile.role === 'tank';

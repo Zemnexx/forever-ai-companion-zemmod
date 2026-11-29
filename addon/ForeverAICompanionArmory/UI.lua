@@ -1100,6 +1100,8 @@ local function fillOneButton(d, model)
   end
   put("p", shown.summary)
   if shown.needs then put("p", shown.needs, "warn") end
+  if shown.track then put("p", shown.track, "muted") end
+  if shown.trackWarn then put("p", shown.trackWarn, "warn") end
   if shown.both then put("p", shown.both, "muted") end
   for _, line in ipairs(shown.worth or {}) do put("p", line, "muted") end
   if shown.copied then put("p", shown.copied, "warn") end

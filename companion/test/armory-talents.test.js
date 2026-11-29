@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountTalents, aurasForPrompt, shapeTalents, talentNames } from '../src/armory/accounting.js';
+import { accountTalents, aurasForPrompt, namedBuffs, shapeTalents, talentNames } from '../src/armory/accounting.js';
 import { fitRotation, runModel, shapeRotation } from '../src/armory/rotation.js';
 import { buildArmorySystem } from '../src/armory/prompts.js';
 import { createArmory } from '../src/armory/index.js';
@@ -232,7 +232,18 @@ test('the buffs seen go to the AI with what the game says about them, bounded', 
   assert.deepEqual(auras.slice(0, 2), AURAS);
 });
 
-test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, the swap timed by what One Button counts', async () => {
+test('a One Button list names buffs seen on the character first, then those the Cooldown Manager shows', () => {
+  const tracked = [
+    { name: 'Unsealed Wrath', buffs: [{ name: 'echo of command', id: 1 }, { name: 'Echo of Righteousness', id: 1311704 }, { name: 'No id' }], tracked: true },
+    { name: 'Vengeance', buffs: [{ name: 'Vengeance', id: 20050 }], tracked: false },
+  ];
+  assert.deepEqual(namedBuffs(AURAS, tracked).map((b) => [b.name, b.id]), [
+    ...AURAS.map((a) => [a.name, a.id]), ['Vengeance', 20050],
+  ], 'a name already seen keeps the id it was seen with');
+  assert.deepEqual(namedBuffs(undefined, undefined), []);
+});
+
+test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, the swap timed by what One Button can know', async () => {
   const ai = scripted({ summary: 'Swap seals at 3 echoes.', model: MODEL, talents: ACCOUNTED });
   const out = await createArmory({ store: tmpStore(), askImpl: ai.askImpl }).handle(request(), { cfg });
   assert.equal(ai.calls.length, 1);
@@ -250,14 +261,28 @@ test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, the
   const ob = out.data.oneButton;
   assert.equal(ob.source, 'ai');
   assert.deepEqual(ob.list[0], { id: 20293, name: 'Seal of Righteousness', gates: [
-    { t: 'buff', id: 20920, dur: 30 }, { t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }, { t: 'buff', id: 20293, dur: 12, neg: true },
+    { t: 'buff', id: 20920, dur: 30 }, { t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }, { t: 'cast', id: 20293, dur: 12, neg: true },
   ] });
   assert.equal(ob.left, undefined);
-  // The same swap on 3 stacks of the buff, as it used to be written: left out, and said why.
+  assert.deepEqual(ob.tracked, [{ id: 20920, name: 'Seal of Command', cast: true }]);
+  // The same swap on 3 stacks of the buff: carried over by the Echo's own id
+  // (from the buffs seen) while nothing says it shares a Cooldown Manager entry.
   const old = { ...MODEL, oneButton: { short: [{ use: 'sor', if: { buffStacksAtLeast: { id: 'echo_cmd', n: 3 } } }, ...MODEL.oneButton.short.slice(1)] } };
   const again = await createArmory({ store: tmpStore(), askImpl: scripted({ summary: 's', model: old, talents: ACCOUNTED }).askImpl }).handle(request(), { cfg });
-  assert.deepEqual(again.data.oneButton.list.map((e) => e.name), ['Judgement', 'Seal of Command']);
-  assert.deepEqual(again.data.oneButton.left, ['Seal of Righteousness was left out: One Button cannot check for Echo of Command\'s stacks, hidden in a fight, and without it the spell would always come first.']);
+  assert.deepEqual(again.data.oneButton.list[0].gates, [{ t: 'stack', id: 1311703, op: '>=', n: 3 }]);
+  assert.deepEqual(again.data.oneButton.tracked, [{ id: 1311703, name: 'Echo of Command', cast: false }, { id: 20920, name: 'Seal of Command', cast: true }]);
+  assert.equal(again.data.oneButton.minBuild, 13);
+  // The Cooldown Manager shows the talent as one entry for all its Echoes:
+  // One Button could not tell which one, so the swap is left out, and said why.
+  const tracked = [
+    { name: 'Unsealed Wrath', buffs: [{ name: 'Echo of Command', id: 1311703 }, { name: 'Echo of Righteousness', id: 1311704 }], tracked: true },
+    { name: 'Seal of Command', buffs: [{ name: 'Seal of Command', id: 20920 }], tracked: false },
+  ];
+  const sharedAi = scripted({ summary: 's', model: old, talents: ACCOUNTED });
+  const shared = await createArmory({ store: tmpStore(), askImpl: sharedAi.askImpl }).handle(request({ armory_tracked: tracked }), { cfg });
+  assert.deepEqual(sent(sharedAi.calls[0]).armory_tracked, tracked, 'the AI is shown what the Cooldown Manager follows');
+  assert.deepEqual(shared.data.oneButton.list.map((e) => e.name), ['Judgement', 'Seal of Command']);
+  assert.match(shared.data.oneButton.left[0], /^Seal of Righteousness was left out: One Button cannot check for 3 or more stacks of Echo of Command \(it shares a Cooldown Manager entry\)/);
 });
 
 test('test mode accounts for the talents it is given', async () => {

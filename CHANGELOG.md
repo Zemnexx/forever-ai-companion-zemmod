@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.7.0 (addon 1.17.1)
+
+One Button profiles that check buffs during a fight (the Armory's addon 0.6.0, for Forever One Button 1.1.4-zm13 or newer). It comes from the owner's test of 2.6.0, where One Button suggested a seal swap almost always because it could not read the stacks the swap waits for.
+
+What was found: during a fight this client hides a buff on the player from addons completely (the owner's first recording), but the game's own Cooldown Manager is told about every change of a buff it tracks, and an addon can watch its icons refresh. The owner's second recording confirmed it on the live client: whether a tracked buff is up and each stack it gains are known in a fight (Echo of Command believed at 3 and read as 3 afterwards, Vengeance 2 and 2). One Button follows buffs that way from 1.1.4-zm13. Hidden still: which buff it is when one Cooldown Manager entry covers several, as the talent Unsealed Wrath does for its six Echo buffs.
+
+### Added
+
+- **What the Cooldown Manager tracks goes with a rotation analysis (`armory_tracked`).** The Armory reads, outside a fight, which buffs are in the Cooldown Manager's Tracked Buffs and Tracked Bars and which could be added, with the buffs each entry shows, so the AI knows what One Button can follow on this character.
+- **The export box says which buffs a profile needs tracked.** It names the buffs to add to the Cooldown Manager and those already there, and warns about a buff One Button cannot follow at all without it: the ability such a buff guards would be suggested too often.
+- **`swingsSince` in the combat model:** at least n main-hand swings since an ability was used, none once another ability was used after it, and optionally the buff those swings build. With the buff named, the simulator tests its real stacks and One Button counts the stacks the Cooldown Manager shows; without tracking One Button counts the swings themselves. It is the form for buffs that share one tracked entry and are not cast: the abilities named say which one it is.
+- **A profile says which One Button it needs** (`minBuild`), and the export box warns when the installed one is older or its version cannot be read: an older One Button leaves a condition it does not know out on import.
+
+### Changed
+
+- **One Button lists may check any buff on the player again:** up, down and stacks, also for a proc or a talent's buff. 2.6.0 had limited them to buffs the player casts. A buff the player does not cast that shares a Cooldown Manager entry with others is not carried over that way (One Button cannot tell which one is up) and is written with `swingsSince`.
+- **"Used in the last N seconds" is carried over both ways,** as One Button's new condition for it. It used to be written as a buff condition, which now means the buff itself when the Cooldown Manager tracks it.
+
+### Not run in the game yet
+
+The signal is confirmed by the owner's recording. One Button's use of it for every buff condition (zm13), the Armory's own reading of the Cooldown Manager, and everything in this version were tested against stand-ins only.
+
 ## 2.6.0 (addon 1.17.1)
 
 Short and long fights, and One Button lists written by the AI and measured (the Armory's addon 0.5.0). Both come from the owner's first test of 2.5.0 in the game.

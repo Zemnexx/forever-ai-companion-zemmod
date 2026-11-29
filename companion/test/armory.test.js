@@ -270,7 +270,8 @@ test('the result carries both fights and both lists in the contract the addon re
   const run = runModel(model, { iterations: 30, goal: 'dungeons' });
   const data = shapeRotation({ model }, run, { spells: [{ name: 'Bloodthirst', id: 23881 }, { name: 'Heroic Strike', id: 11567 }] });
   assert.deepEqual(data.fight, { kind: 'long', duration: 60, targets: 1, targetLevel: 60, targetArmor: 3000 });
-  assert.deepEqual(Object.keys(data.oneButton), ['v', 'context', 'source', 'list', 'value']);
+  assert.deepEqual(Object.keys(data.oneButton), ['v', 'context', 'source', 'list', 'tracked', 'value']);
+  assert.deepEqual(data.oneButton.tracked, [], 'no buff to track');
   assert.deepEqual(data.oneButton.list.map((e) => e.name), ['Bloodthirst', 'Heroic Strike']);
   const other = data.otherFight;
   assert.deepEqual(Object.keys(other).filter((k) => k !== 'sameBest'), ['kind', 'duration', 'targets', 'targetLevel', 'targetArmor', 'rotations', 'oneButton']);
@@ -361,6 +362,7 @@ test('a model that cannot run says what to fix', () => {
   assert.equal(describeCondition(null), '');
   assert.equal(describeCondition({ swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' } }), 'after 3+ swings since soc, 15s apart at most, none once sor was used');
   assert.equal(describeCondition({ swingsSince: { n: 2 } }), 'after 2+ swings in the fight');
+  assert.equal(describeCondition({ swingsSince: { id: 'soc', n: 3, unless: 'sor', buff: 'echo' } }), 'after 3+ swings since soc, none once sor was used (stacks of echo)');
 });
 
 test('an idea is measured against the baseline', () => {
@@ -1007,10 +1009,30 @@ test('the One Button limits are said to be for those lists only', () => {
   assert.ok(buildArmorySystem('rotation', {}).includes('These limits are for the "oneButton" lists only.'));
 });
 
-test('swingsSince is in the model format and allowed in the One Button lists', () => {
-  assert.match(MODEL_SPEC, /"swingsSince": \{ "id": "abilityId", "n": 3, "within": 15, "unless": "otherAbilityId" \}/);
-  assert.match(ONE_BUTTON_SPEC, /"swingTimerAbove", "swingsSince";/);
-  assert.match(ONE_BUTTON_SPEC, /"unless" the one that spends or replaces them/);
+test('swingsSince is in the model format, and the One Button lists are told what the Cooldown Manager makes possible', () => {
+  assert.match(MODEL_SPEC, /"swingsSince": \{ "id": "abilityId", "n": 3, "within": 15, "unless": "otherAbilityId", "buff": "buffId" \}/);
+  assert.match(MODEL_SPEC, /"buff" \(optional\): the buff these swings build, simulated as its stacks/);
+  assert.match(ONE_BUTTON_SPEC, /"buffUp", "buffDown", "buffStacksAtLeast" of a buff on the player;/);
+  assert.match(ONE_BUTTON_SPEC, /"swingTimerAbove", "swingsSince", "usedWithin";/);
+  assert.match(ONE_BUTTON_SPEC, /One Button follows every buff the game's Cooldown Manager tracks \(up or down, stacks\), and the profile tells the player which buffs to add there\./);
+  assert.match(ONE_BUTTON_SPEC, /prefer buffs "armory_tracked" shows as tracked/);
+  assert.match(ONE_BUTTON_SPEC, /use "swingsSince" with "buff", "id" the ability that selects it and "unless" the one that spends or replaces it\./);
+  assert.match(ONE_BUTTON_SPEC, /- Not available: time conditions, "buffRemainsBelow", "cooldownRemainsAbove", other target effects\./);
+  assert.doesNotMatch(ONE_BUTTON_SPEC, /hidden in a fight\)/);
+});
+
+test('the rotation request carries what the Cooldown Manager follows, bounded, and the AI is told what it is', async () => {
+  const entries = Array.from({ length: 70 }, (_, i) => ({ name: `Entry ${i}`, buffs: Array.from({ length: 15 }, (__, j) => ({ name: `Buff ${j}`, id: 1000 + j })), tracked: i % 2 === 0 }));
+  const { askImpl, calls } = scripted({ summary: 's', model: { ...MELEE_MODEL, oneButton: { short: [{ use: 'bt' }] } } });
+  await createArmory({ store: tmpStore(), askImpl }).handle(request('rotation', { armory_tracked: [{ buffs: [] }, ...entries] }), { cfg });
+  const sent = JSON.parse(calls[0].messages[0].content.split('\n')[1]);
+  assert.equal(sent.armory_tracked.length, 60);
+  assert.equal(sent.armory_tracked[0].buffs.length, 12);
+  assert.deepEqual(sent.armory_tracked[1], { name: 'Entry 1', buffs: entries[1].buffs.slice(0, 12), tracked: false });
+  const system = calls[0].system;
+  assert.match(system, /- armory_tracked: the game's Cooldown Manager on this character: each entry \{ "name", "buffs": \[ \{ "name", "id" \} \], "tracked" \}/);
+  assert.match(system, /In a fight One Button follows such a buff only when the game's Cooldown Manager tracks it \(armory_tracked\)\./);
+  assert.doesNotMatch(system, /One Button cannot read these buffs in a fight/);
 });
 
 test('a worst case with two kept candidates still fits what one answer may weigh', async () => {

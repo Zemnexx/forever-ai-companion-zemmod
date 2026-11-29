@@ -7,7 +7,7 @@ import { shapeBuild, talentIndex, validateOrder } from './talents.js';
 import { SLOTS, shapeGear } from './gear.js';
 import { runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
-import { talentNames } from './accounting.js';
+import { namedBuffs, talentNames, trackedForPrompt } from './accounting.js';
 
 // The chosen tree first (by name), row by row, then the other trees.
 function sampleOrder(index, spec) {
@@ -137,7 +137,8 @@ function sampleRotation({ ctx, profile, iterations }) {
     assumptions,
     talents: talents.map((name) => ({ name, in: [], how: 'Test mode: no talent is in the placeholder model.' })),
     model,
-  }, run, { spells: ctx.armory_spells, auras: list(ctx.armory_auras), context: profile?.aoe ? 'aoe' : 'st', talents });
+  }, run, { spells: ctx.armory_spells, auras: namedBuffs(ctx.armory_auras, ctx.armory_tracked),
+    cooldowns: list(trackedForPrompt(ctx.armory_tracked)), context: profile?.aoe ? 'aoe' : 'st', talents });
 }
 
 function sampleIdeas() {

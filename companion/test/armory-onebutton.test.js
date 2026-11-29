@@ -8,13 +8,14 @@ import { normalizeModel, simulate } from '../src/armory/sim/engine.js';
 import { oneButtonLists, runModel, shapeRotation } from '../src/armory/rotation.js';
 
 // One Button's gate types and their fields, copied from SCHEMA in
-// ForeverOneButton/Core/Profiles.lua (Forever One Button 1.1.4-zm11). Kept
+// ForeverOneButton/Core/Profiles.lua (Forever One Button 1.1.4-zm13). Kept
 // here by hand so the test does not read the other repository: change it
 // with that file.
 const ONE_BUTTON_SCHEMA = {
   power: ['res', 'op', 'n', 'ispct'],
   buff: ['id', 'dur', 'neg'],
   cd: ['id', 'neg'],
+  cast: ['id', 'dur', 'neg'],
   stack: ['id', 'op', 'n', 'tgt'],
   targets: ['op', 'n'],
   health: ['op', 'pct'],
@@ -25,7 +26,7 @@ const ONE_BUTTON_SCHEMA = {
   near: ['n'],
   totem: ['slot', 'neg'],
   swing: ['op', 'n', 'ranged'],
-  swings: ['op', 'n', 'id', 'dur', 'stop', 'ranged'],
+  swings: ['op', 'n', 'id', 'dur', 'stop', 'ranged', 'aura'],
   dot: ['id'],
   starved: [],
   tick: ['op', 'n'],
@@ -71,6 +72,14 @@ function assertOneButton(ob) {
     assert.deepEqual(Object.keys(e).sort(), ['gates', 'id', 'name']);
     assertSchema(e.gates);
   }
+  // The buffs the Cooldown Manager has to follow for it, each once.
+  assert.ok(Array.isArray(ob.tracked), 'tracked is a list');
+  for (const b of ob.tracked) {
+    assert.deepEqual(Object.keys(b).sort(), ['cast', 'id', 'name']);
+    assert.ok(Number.isInteger(b.id) && typeof b.name === 'string' && typeof b.cast === 'boolean');
+  }
+  assert.equal(new Set(ob.tracked.map((b) => b.id)).size, ob.tracked.length, 'no buff twice');
+  if ('minBuild' in ob) assert.ok([11, 13].includes(ob.minBuild));
   if ('left' in ob) {
     assert.ok(ob.left.length > 0 && ob.left.length <= 8);
     for (const line of ob.left) assert.ok(line.length <= 160 && !/[{}"]/.test(line), line);
@@ -176,21 +185,41 @@ test('an effect on the target: kept up by its own ability as a dot, otherwise co
   assert.deepEqual(gatesOf([{ use: 'exo', if: { buffStacksAtLeast: { id: 'jotc', n: 2 } } }]), [{ t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }]);
 });
 
-test('a buff on the player: only what the player casts, and never its stacks', () => {
-  // The stacks of a buff on the player are hidden in a fight, even of a seal
-  // the player casts: Judgement has a cooldown, so it stays without the condition.
+test('a buff on the player, cast or not, and its stacks: read from the Cooldown Manager, and said which to track', () => {
+  // The stacks of a seal the player casts: a stack gate on the player.
   const ob = translate([{ use: 'judge', if: { buffStacksAtLeast: { id: 'soc_buff', n: 2 } } }]);
-  assert.deepEqual(ob.list[0].gates, []);
-  assert.deepEqual(ob.left, ['Judgement is suggested without checking for Seal of Command\'s stacks, hidden in a fight, which One Button cannot do.']);
-  // A buff only the addon saw: not even whether it is up.
-  const m = model([{ use: 'cs', if: { buffUp: 'vengeance' } }, { use: 'exo', if: { not: { buffDown: 'vengeance' } } }, { use: 'soc' }]);
-  const seen = cleanRotation(m, m.rotations[0], SPELLS, { auras: [{ name: 'vengeance', id: 20050 }] });
-  assert.deepEqual(seen.list.map((e) => [e.name, e.gates]), [['Crusader Strike', []], ['Seal of Command', []]]);
-  assert.deepEqual(seen.left, [
-    'Exorcism was left out: One Button cannot check for Vengeance, hidden in a fight, and without it the spell would always come first.',
-    'Crusader Strike is suggested without checking for Vengeance, hidden in a fight, which One Button cannot do.',
+  assert.deepEqual(ob.list[0].gates, [{ t: 'stack', id: 20920, op: '>=', n: 2 }]);
+  assert.equal(ob.left, undefined);
+  assert.deepEqual(ob.tracked, [{ id: 20920, name: 'Seal of Command', cast: true }]);
+  assert.equal(ob.minBuild, 13, 'stacks of a buff on the player are only answered through the Cooldown Manager');
+  // A buff only the addon saw (a proc): named by its own id, up, down and its stacks.
+  const m = model([
+    { use: 'cs', if: { buffUp: 'vengeance' } }, { use: 'exo', if: { not: { buffDown: 'vengeance' }, buffStacksAtLeast: { id: 'vengeance', n: 2 } } },
+    { use: 'soc', if: { buffDown: 'soc_buff' } },
   ]);
-  assert.deepEqual(seen.actions, [{ use: 'cs' }, { use: 'soc' }], 'simulated without it');
+  const seen = cleanRotation(m, m.rotations[0], SPELLS, { auras: [{ name: 'vengeance', id: 20050 }] });
+  assert.deepEqual(seen.list.map((e) => [e.name, e.gates]), [
+    ['Crusader Strike', [{ t: 'buff', id: 20050 }]],
+    ['Exorcism', [{ t: 'buff', id: 20050 }, { t: 'stack', id: 20050, op: '>=', n: 2 }]],
+    ['Seal of Command', [{ t: 'buff', id: 20920, dur: 30, neg: true }]],
+  ]);
+  assert.deepEqual(seen.left, []);
+  assert.deepEqual(seen.actions, m.rotations[0].actions.map((a) => (a.use === 'exo' ? { use: 'exo', if: { buffUp: 'vengeance', buffStacksAtLeast: { id: 'vengeance', n: 2 } } } : a)),
+    'simulated as written');
+  // Each buff once, in list order; the proc cannot be followed without tracking.
+  assert.deepEqual(seen.tracked, [{ id: 20050, name: 'vengeance', cast: false }, { id: 20920, name: 'Seal of Command', cast: true }]);
+  assert.equal(seen.minBuild, 13);
+  // Buffs inside a group count too.
+  const grouped = cleanRotation(m, { actions: [{ use: 'exo', if: { any: [{ buffUp: 'vengeance' }, { targetsAtLeast: 3 }] } }] }, SPELLS, { auras: [{ name: 'Vengeance', id: 20050 }] });
+  assert.deepEqual(grouped.tracked, [{ id: 20050, name: 'Vengeance', cast: false }]);
+  // A seal alone needs no newer One Button: it is followed from its cast too.
+  const cast = translate([{ use: 'soc', if: { buffDown: 'soc_buff' } }]);
+  assert.deepEqual(cast.tracked, [{ id: 20920, name: 'Seal of Command', cast: true }]);
+  assert.equal(cast.minBuild, undefined);
+  // Without the addon having seen it, the proc has no id to name it by.
+  const blind = translate([{ use: 'cs', if: { buffUp: 'vengeance' } }]);
+  assert.deepEqual(blind.left, ['Crusader Strike is suggested without checking for Vengeance being up, which One Button cannot do.']);
+  assert.deepEqual(blind.tracked, []);
 });
 
 test('combo points are One Button\'s own resource', () => {
@@ -432,7 +461,7 @@ test('an effect on the target One Button does not track is counted from the play
   assert.deepEqual(gatesOf([{ use: 'exo', if: { not: { buffStacksAtLeast: { id: 'hexed', n: 3 } } } }]), [{ t: 'stack', id: 5001, op: '<', n: 3, tgt: true }]);
 });
 
-test('usedOnTarget with times, and not usedWithin, as gates One Button answers in a fight', () => {
+test('usedOnTarget with times, and usedWithin both ways, as gates One Button answers in a fight', () => {
   assert.deepEqual(gatesOf([{ use: 'exo', if: { usedOnTarget: { id: 'judge', times: 2 } } }]), [{ t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }]);
   assert.deepEqual(gatesOf([{ use: 'exo', if: { not: { usedOnTarget: { id: 'judge', times: 3 } } } }]), [{ t: 'stack', id: 20271, op: '<', n: 3, tgt: true }]);
   // A target stack gate names rank 1 (Exorcism 10314 is a higher rank of
@@ -444,26 +473,24 @@ test('usedOnTarget with times, and not usedWithin, as gates One Button answers i
   ]);
   assertOneButton(ranked);
   assert.deepEqual(ranked.list, [
-    { id: 10314, name: 'Exorcism', gates: [{ t: 'stack', id: 879, op: '>=', n: 1, tgt: true }, { t: 'cd', id: 35395 }, { t: 'buff', id: 10314, dur: 10, neg: true }] },
+    { id: 10314, name: 'Exorcism', gates: [{ t: 'stack', id: 879, op: '>=', n: 1, tgt: true }, { t: 'cd', id: 35395 }, { t: 'cast', id: 10314, dur: 10, neg: true }] },
     { id: 5001, name: 'Hex Mark', gates: [{ t: 'stack', id: 5001, op: '<', n: 2, tgt: true }] },
   ]);
   assert.equal(ranked.left, undefined, 'exact');
-  // The positive form cannot be carried over: Exorcism has no cooldown, so it is left out.
-  const within = translate([{ use: 'exo', if: { usedWithin: { id: 'cs', sec: 6 } } }, { use: 'cs' }]);
-  assert.deepEqual(within.list.map((e) => e.name), ['Crusader Strike']);
-  assert.deepEqual(within.left, ['Exorcism was left out: One Button cannot check for Crusader Strike used in the last 6 seconds, and without it the spell would always come first.']);
-  // Seal of Command's own buff outlasts 10 seconds: One Button also holds
-  // back while it is up, and so does the simulated list.
-  const m = model([{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 10 } } } }]);
-  const held = cleanRotation(m, m.rotations[0], SPELLS);
-  assert.deepEqual(held.list[0].gates, [{ t: 'buff', id: 20920, dur: 10, neg: true }]);
-  assert.deepEqual(held.actions, [{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 10 } }, buffDown: 'soc_buff' } }]);
-  assert.deepEqual(held.left, ['Exorcism also waits while Seal of Command is up: One Button holds it back for as long as that buff lasts.']);
-  // No longer than the time asked: nothing more to wait for.
-  const m30 = model([{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 30 } } } }]);
-  const exact = cleanRotation(m30, m30.rotations[0], SPELLS);
-  assert.deepEqual(exact.actions, [{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 30 } } } }]);
-  assert.deepEqual(exact.left, []);
+  assert.equal(ranked.minBuild, 13, 'One Button remembers casts from 1.1.4-zm13');
+  assert.deepEqual(ranked.tracked, [], 'a cast needs no buff tracked');
+  // The positive form is carried over now too.
+  const m = model([{ use: 'exo', if: { usedWithin: { id: 'cs', sec: 6 } } }, { use: 'cs' }]);
+  const within = cleanRotation(m, m.rotations[0], SPELLS);
+  assert.deepEqual(within.list.map((e) => [e.name, e.gates]), [['Exorcism', [{ t: 'cast', id: 35395, dur: 6 }]], ['Crusader Strike', []]]);
+  assert.deepEqual(within.left, []);
+  assert.deepEqual(within.actions, [{ use: 'exo', if: { usedWithin: { id: 'cs', sec: 6 } } }, { use: 'cs' }]);
+  // Only the cast counts: a seal's own buff is not waited for any more.
+  const m10 = model([{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 10 } } } }]);
+  const held = cleanRotation(m10, m10.rotations[0], SPELLS);
+  assert.deepEqual(held.list[0].gates, [{ t: 'cast', id: 20920, dur: 10, neg: true }]);
+  assert.deepEqual(held.actions, [{ use: 'exo', if: { not: { usedWithin: { id: 'soc', sec: 10 } } } }]);
+  assert.deepEqual(held.left, []);
   // A DoT One Button tracks itself still cannot be counted, however many times.
   const dot = translate([{ use: 'exo', if: { usedOnTarget: { id: 'swp', times: 2 } } }, { use: 'cs' }]);
   assert.match(dot.left[0], /^Exorcism was left out: One Button cannot check for Shadow Word: Pain used 2 times on the target, each within 30 seconds of the one before \(One Button keeps/);
@@ -544,6 +571,7 @@ test('shapeRotation carries the list of the best rotation only, and none for a h
   assert.deepEqual(data.oneButton, {
     v: 1, context: 'aoe', source: 'best', rotation: 'Both',
     list: [{ id: 10314, name: 'Exorcism', gates: [] }, { id: 35395, name: 'Crusader Strike', gates: [{ t: 'targets', op: '>=', n: 1 }] }],
+    tracked: [],
     // Nothing had to be cleaned: the list plays exactly as the candidate did.
     value: data.rotations[0].value,
   });
@@ -615,24 +643,29 @@ const OWNER_LIST = [
   { use: 'soc', if: { buffDown: 'soc_buff' } },
   { use: 'hs' },
 ];
-// The twist written with swings. Each swing with Seal of Command up stores a
-// copy of it (15 seconds), and Seal of Righteousness spends them: swap once
-// 3 swings have landed since Seal of Command was cast and not since Seal of
-// Righteousness, the swing timer and the mana as before. Back to Seal of
-// Command once it is down and Seal of Righteousness is not up, or one swing
-// has landed with it.
-const SWING_SWAP = {
-  buffUp: 'soc_buff', swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' },
+// The twist written the new way. Each swing with Seal of Command up stores
+// an Echo of Command (15 seconds), and Seal of Righteousness spends them:
+// swap once 3 have been stored since Seal of Command was cast, and none since
+// Seal of Righteousness was; the swing timer and the mana as before. Back to
+// Seal of Command as soon as it is down: One Button now reads the seal itself.
+const ECHO_SWAP = {
+  buffUp: 'soc_buff', swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor', buff: 'echo' },
   resourceAtLeast: 250, not: { swingTimerAbove: 0.5 },
 };
-const SWING_BACK = { buffDown: 'soc_buff', any: [{ buffDown: 'sor_buff' }, { swingsSince: { id: 'sor', n: 1, unless: 'soc' } }] };
-const SWING_LIST = [...OWNER_LIST.slice(0, 2), { use: 'sor', if: SWING_SWAP }, { use: 'soc', if: SWING_BACK }, { use: 'hs' }];
-// The same swap written the old way, on 3 stacks of the buff only the addon saw.
+const ECHO_LIST = [OWNER_LIST[0], { use: 'judge' }, { use: 'sor', if: ECHO_SWAP }, { use: 'soc', if: { buffDown: 'soc_buff' } }, { use: 'hs' }];
+// The same swap on 3 stacks of the buff the talent stores.
 const OLD_SWAP = { buffStacksAtLeast: { id: 'echo', n: 3 }, resourceAtLeast: 250, not: { swingTimerAbove: 0.5 } };
+// The Cooldown Manager as the addon read it: the talent is one entry for its
+// Echo buffs, all seals another.
+const ENTRIES = [
+  { name: 'Unsealed Wrath', buffs: [{ name: 'Echo of Command', id: 1311703 }, { name: 'Echo of Righteousness', id: 1311704 }], tracked: true },
+  { name: 'Seal of Command', buffs: [{ name: 'Seal of Command', id: 20920 }, { name: 'Seal of Righteousness', id: 20293 }], tracked: true },
+  { name: 'Vengeance', buffs: [{ name: 'Vengeance', id: 20050 }], tracked: false },
+];
 // An analysis of one of these models: the run and its One Button lists.
-function analyse(raw, { goal = 'leveling', auras = PALADIN_AURAS } = {}) {
+function analyse(raw, { goal = 'leveling', auras = PALADIN_AURAS, cooldowns = [] } = {}) {
   const run = runModel(raw, { iterations: 40, weights: false, goal });
-  return { run, lists: oneButtonLists(run, { spells: SPELLS, auras }) };
+  return { run, lists: oneButtonLists(run, { spells: SPELLS, auras, cooldowns }) };
 }
 // What a list of model actions is worth in a fight of the run, simulated as the candidates were.
 const worth = (run, actions, fight = run.model.fight) => {
@@ -655,18 +688,18 @@ test('the AI\'s own list is used and said to be: the owner\'s case, with gates O
     // The opener: "this target has not been judged yet".
     { id: 20305, name: 'Seal of the Crusader', gates: [{ t: 'buff', id: 20305, dur: 30, neg: true }, { t: 'stack', id: 20271, op: '<', n: 1, tgt: true }] },
     { id: 20271, name: 'Judgement', gates: [] },
-    // Seal of Command up (from its cast), Judgement counted twice on the
-    // target, not swapped in the last 12 seconds, the swing and the mana.
+    // Seal of Command up, Judgement counted twice on the target, not swapped
+    // in the last 12 seconds (its cast), the swing and the mana.
     { id: 20293, name: 'Seal of Righteousness', gates: [
       { t: 'buff', id: 20920, dur: 30 }, { t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }, { t: 'power', res: 'mana', op: '>=', n: 250 },
-      { t: 'buff', id: 20293, dur: 12, neg: true }, { t: 'swing', op: '<=', n: 0.5 },
+      { t: 'cast', id: 20293, dur: 12, neg: true }, { t: 'swing', op: '<=', n: 0.5 },
     ] },
     { id: 20920, name: 'Seal of Command', gates: [{ t: 'buff', id: 20920, dur: 30, neg: true }] },
     { id: 1310001, name: 'Holy Strike', gates: [] },
   ]);
-  // Seal of Righteousness's own buff outlasts the 12 seconds, but it is
-  // never up while Seal of Command is: nothing more to wait for, nothing to say.
   assert.equal(ob.left, undefined, 'nothing left out');
+  assert.deepEqual(ob.tracked, [{ id: 20305, name: 'Seal of the Crusader', cast: true }, { id: 20920, name: 'Seal of Command', cast: true }]);
+  assert.equal(ob.minBuild, 13, 'the cast gate');
   assert.deepEqual(lists.problems, []);
   // The value is that of exactly the cleaned list, which here plays as written.
   const cleaned = cleanRotation(run.model, { actions: run.model.oneButton.short }, SPELLS, { auras: PALADIN_AURAS });
@@ -675,8 +708,8 @@ test('the AI\'s own list is used and said to be: the owner\'s case, with gates O
   assert.ok(usesOf(run, cleaned.actions, 'sor') > 0, 'the swap is played');
 });
 
-test('the owner\'s case written with swings: carried over exactly, and it needs a newer One Button', () => {
-  const { run, lists } = analyse(paladin({ short: SWING_LIST, long: SWING_LIST }));
+test('the owner\'s case written the new way: the Echo stacks stored since the seal, and the seal read back', () => {
+  const { run, lists } = analyse(paladin({ short: ECHO_LIST, long: ECHO_LIST }), { cooldowns: ENTRIES });
   const ob = lists.primary;
   assertOneButton(ob);
   assert.equal(ob.source, 'ai');
@@ -685,22 +718,26 @@ test('the owner\'s case written with swings: carried over exactly, and it needs 
     { id: 20271, name: 'Judgement', gates: [] },
     { id: 20293, name: 'Seal of Righteousness', gates: [
       { t: 'buff', id: 20920, dur: 30 },
-      { t: 'swings', op: '>=', n: 3, id: 20920, stop: 20293, dur: 15 },
+      { t: 'swings', op: '>=', n: 3, id: 20920, stop: 20293, dur: 15, aura: 1311703 },
       { t: 'power', res: 'mana', op: '>=', n: 250 }, { t: 'swing', op: '<=', n: 0.5 },
     ] },
-    { id: 20920, name: 'Seal of Command', gates: [{ t: 'buff', id: 20920, dur: 30, neg: true }, { t: 'any', g: [
-      { t: 'buff', id: 20293, dur: 30, neg: true }, { t: 'swings', op: '>=', n: 1, id: 20293, stop: 20920 },
-    ] }] },
+    { id: 20920, name: 'Seal of Command', gates: [{ t: 'buff', id: 20920, dur: 30, neg: true }] },
     { id: 1310001, name: 'Holy Strike', gates: [] },
   ]);
   assert.equal(ob.left, undefined, 'nothing left out');
   assert.deepEqual(lists.problems, []);
-  assert.equal(ob.minBuild, 11);
-  assert.equal(lists.other.minBuild, 11);
-  // Measured as written.
-  const cleaned = cleanRotation(run.model, { actions: run.model.oneButton.short }, SPELLS, { auras: PALADIN_AURAS });
+  // The seals can be followed from their casts too; the Echo cannot.
+  assert.deepEqual(ob.tracked, [
+    { id: 20305, name: 'Seal of the Crusader', cast: true }, { id: 20920, name: 'Seal of Command', cast: true },
+    { id: 1311703, name: 'Echo of Command', cast: false },
+  ]);
+  assert.equal(ob.minBuild, 13);
+  assert.equal(lists.other.minBuild, 13);
+  // Measured as written: the Echo's real stacks, not the swings.
+  const cleaned = cleanRotation(run.model, { actions: run.model.oneButton.short }, SPELLS, { auras: PALADIN_AURAS, cooldowns: ENTRIES });
+  assert.deepEqual(cleaned.actions[2], { use: 'sor', if: ECHO_SWAP });
   assert.equal(ob.value, worth(run, cleaned.actions));
-  assert.equal(ob.value, worth(run, SWING_LIST));
+  assert.equal(ob.value, worth(run, ECHO_LIST));
   // It twists both ways, several times a fight, and never casts a seal that
   // is already up: each Seal of Righteousness after a Seal of Command and the
   // other way round, so the two differ by the first Seal of Command at most.
@@ -708,33 +745,55 @@ test('the owner\'s case written with swings: carried over exactly, and it needs 
   const soc = usesOf(run, cleaned.actions, 'soc');
   assert.ok(sor >= 3, `the swap is played (${sor} a minute)`);
   assert.ok(soc - sor >= 0 && soc - sor <= 60 / run.model.fight.duration + 1e-9, `${soc} Seal of Command against ${sor} Seal of Righteousness a minute`);
-  // A list without the gate needs no particular build.
-  assert.equal(analyse(paladin({ short: OWNER_LIST })).lists.primary.minBuild, undefined);
+  // Without the buff named, One Button counts the swings: 11 is enough.
+  const counted = ECHO_LIST.map((a) => (a.use === 'sor' ? { use: 'sor', if: { ...ECHO_SWAP, swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' } } } : a));
+  const bare = analyse(paladin({ short: counted }), { cooldowns: ENTRIES }).lists.primary;
+  assert.deepEqual(bare.list[2].gates[1], { t: 'swings', op: '>=', n: 3, id: 20920, stop: 20293, dur: 15 });
+  assert.equal(bare.minBuild, 11);
+  // A buff the addon never saw cannot be named: the swings are counted, and
+  // simulated as counted, which is no loss.
+  const unseen = analyse(paladin({ short: ECHO_LIST }), { auras: [] });
+  assert.deepEqual(unseen.lists.primary.list[2].gates[1], { t: 'swings', op: '>=', n: 3, id: 20920, stop: 20293, dur: 15 });
+  assert.equal(unseen.lists.primary.left, undefined);
+  const unseenClean = cleanRotation(unseen.run.model, { actions: unseen.run.model.oneButton.short }, SPELLS, { auras: [] });
+  assert.deepEqual(unseenClean.actions[2].if.swingsSince, { id: 'soc', n: 3, within: 15, unless: 'sor' });
+  // A list without these gates needs no particular build.
+  assert.equal(analyse(paladin({ short: [OWNER_LIST[0], { use: 'judge' }, OWNER_LIST[3], { use: 'hs' }] })).lists.primary.minBuild, undefined);
 });
 
-test('the owner\'s case written the old way: stacks of a buff One Button cannot read leave the swap out', () => {
+test('the owner\'s case on the stacks of the Echo buff: carried over unless it shares a Cooldown Manager entry', () => {
   const old = [...OWNER_LIST.slice(0, 2), { use: 'sor', if: OLD_SWAP }, ...OWNER_LIST.slice(3)];
-  const { run, lists } = analyse(paladin({ short: old }));
+  // What the addon read of the Cooldown Manager does not say the Echo shares
+  // an entry: its stacks, by its own id.
+  const plain = analyse(paladin({ short: old })).lists.primary;
+  assertOneButton(plain);
+  assert.deepEqual(plain.list[2].gates[0], { t: 'stack', id: 1311703, op: '>=', n: 3 });
+  assert.deepEqual(plain.tracked.map((b) => b.id), [20305, 1311703, 20920]);
+  assert.deepEqual(plain.tracked[1], { id: 1311703, name: 'Echo of Command', cast: false });
+  // It does: One Button would know the stacks but not which Echo, so the swap goes.
+  const { run, lists } = analyse(paladin({ short: old }), { cooldowns: ENTRIES });
   const ob = lists.primary;
   assertOneButton(ob);
-  assert.equal(ob.source, 'ai');
   // The seal has no cooldown: without the condition it would always come first.
   assert.deepEqual(ob.list.map((e) => e.name), ['Seal of the Crusader', 'Judgement', 'Seal of Command', 'Holy Strike']);
-  assert.deepEqual(ob.left, ['Seal of Righteousness was left out: One Button cannot check for Echo of Command\'s stacks, hidden in a fight, and without it the spell would always come first.']);
+  assert.match(ob.left[0], /^Seal of Righteousness was left out: One Button cannot check for 3 or more stacks of Echo of Command \(it shares a Cooldown Manager entry\)/);
   assert.deepEqual(lists.problems, ob.left.map((l) => `oneButton.short: ${l}`));
   // What is measured is the list without the swap, not the list as written.
   const cleaned = [OWNER_LIST[0], { use: 'judge' }, OWNER_LIST[3], { use: 'hs' }];
   assert.equal(ob.value, worth(run, cleaned));
   assert.notEqual(ob.value, worth(run, run.model.oneButton.short));
-  // buffUp of that buff cannot be carried over either; without the addon
-  // having seen it, it is a buff One Button cannot name at all.
-  const up = analyse(paladin({ short: [{ use: 'sor', if: { buffUp: 'echo' } }, { use: 'hs' }] })).lists.primary;
-  assert.match(up.left[0], /^Seal of Righteousness was left out: One Button cannot check for Echo of Command, hidden in a fight, and without it/);
+  // The same for whether it is up.
+  const up = analyse(paladin({ short: [{ use: 'sor', if: { buffUp: 'echo' } }, { use: 'hs' }] }), { cooldowns: ENTRIES }).lists.primary;
+  assert.match(up.left[0], /^Seal of Righteousness was left out: One Button cannot check for Echo of Command being up \(it shares a Cooldown Manager entry\)/);
+  // The seals share an entry too, but the player casts them: still followed.
+  const seal = analyse(paladin({ short: [{ use: 'sor', if: { buffUp: 'soc_buff' } }, { use: 'hs' }] }), { cooldowns: ENTRIES }).lists.primary;
+  assert.deepEqual(seal.list[0].gates, [{ t: 'buff', id: 20920, dur: 30 }]);
+  // Without the addon having seen it, a buff One Button cannot name at all.
   const blind = analyse(paladin({ short: [{ use: 'sor', if: { buffUp: 'echo' } }, { use: 'hs' }] }), { auras: [] }).lists.primary;
   assert.equal(blind.left[0], 'Seal of Righteousness was left out: One Button cannot check for Echo of Command being up, and without it the spell would always come first.');
   // Names are compared without case.
   const lower = analyse(paladin({ short: [{ use: 'sor', if: { buffUp: 'echo' } }, { use: 'hs' }] }), { auras: [{ name: 'echo of COMMAND', id: 7 }] }).lists.primary;
-  assert.match(lower.left[0], /Echo of Command, hidden in a fight/);
+  assert.deepEqual(lower.list[0].gates, [{ t: 'buff', id: 7 }]);
 });
 
 test('without a list of its own the best candidate of that fight is translated', () => {

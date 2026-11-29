@@ -32,7 +32,7 @@ const CONDITION_TEXT = {
   swingTimerAbove: (v) => `more than ${v}s before the next swing`,
   usedOnTarget: (v) => (typeof v === 'string' ? `once ${v} was used on the target` : `once ${v?.id} was used ${v?.times} times on the target`),
   usedWithin: (v) => `within ${v?.sec}s of ${v?.id}`,
-  swingsSince: (v) => `after ${v?.n}+ swings ${v?.id ? `since ${v.id}` : 'in the fight'}${v?.within ? `, ${v.within}s apart at most` : ''}${v?.unless ? `, none once ${v.unless} was used` : ''}`,
+  swingsSince: (v) => `after ${v?.n}+ swings ${v?.id ? `since ${v.id}` : 'in the fight'}${v?.within ? `, ${v.within}s apart at most` : ''}${v?.unless ? `, none once ${v.unless} was used` : ''}${v?.buff ? ` (stacks of ${v.buff})` : ''}`,
 };
 export function describeCondition(cond) {
   if (!cond || typeof cond !== 'object') return '';
@@ -307,7 +307,7 @@ const bestOf = (model, sim) => model.rotations?.[sim.rotations[sim.best]?.index 
  * primary, other, problems }: problems are what was wrong with the AI's lists
  * (said to the AI only if the model is sent back anyway).
  */
-export function oneButtonLists(run, { spells = [], auras = [], context = 'st' } = {}) {
+export function oneButtonLists(run, { spells = [], auras = [], cooldowns = [], context = 'st' } = {}) {
   const out = { primary: null, other: null, problems: [] };
   if (run.model.kind === 'healing') return out;
   out.problems.push(...(run.oneButtonProblems || []));
@@ -318,7 +318,7 @@ export function oneButtonLists(run, { spells = [], auras = [], context = 'st' } 
       const measured = simulate({ ...run.model, fight, rotations: [{ name: 'One Button', actions }] }, run.opts);
       return round(measured.rotations[0]?.value ?? 0, 1);
     };
-    const made = oneButtonFor(run.model, { kind, best: bestOf(run.model, sim), spells, auras, context, measure });
+    const made = oneButtonFor(run.model, { kind, best: bestOf(run.model, sim), spells, auras, cooldowns, context, measure });
     out[place] = made.list;
     out.problems.push(...made.problems.map((p) => `oneButton.${kind}: ${p}`));
   }
@@ -382,7 +382,7 @@ function shapeOther(run, entryOf, oneButton, isKept) {
 // the character. lists: oneButtonLists() already made for this run. talents:
 // the names of the talents the character has (accounting.js), which the
 // answer's "talents" is checked against.
-export function shapeRotation(raw, run, { spells = [], auras = [], context = 'st', lists = null, talents = [] } = {}) {
+export function shapeRotation(raw, run, { spells = [], auras = [], cooldowns = [], context = 'st', lists = null, talents = [] } = {}) {
   const { model, sim } = run;
   const abilities = new Map(list(model.abilities).map((a) => [a.id, a]));
   const rawRotations = list(raw?.model?.rotations);
@@ -441,7 +441,7 @@ export function shapeRotation(raw, run, { spells = [], auras = [], context = 'st
     }));
   if (table.length) data.table = table;
   // A Forever One Button priority list per fight (onebutton.js).
-  const made = lists || oneButtonLists(run, { spells, auras, context });
+  const made = lists || oneButtonLists(run, { spells, auras, cooldowns, context });
   if (made.primary) data.oneButton = made.primary;
   if (run.other) data.otherFight = shapeOther(run, entryOf, made.other, isKept);
   const continuity = continuityOf(run);
