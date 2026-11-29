@@ -32,7 +32,7 @@ The normal build needs Windows and Node 25.5 or later. A cloud session cross-bui
 Upstream is https://github.com/lucasmenares/forever-ai-companion. For every pull request to it:
 
 - Make a new branch from upstream's `main` that carries only the changes meant for upstream, as was done for the first one (`upstream-pr`).
-- Never include `CLAUDE.md`. This file stays on this fork's own branches only.
+- Never include `CLAUDE.md` or `.claude/settings.json`. They stay on this fork's own branches only.
 - Never open the pull request from `main` or the working branch.
 
 ## Dropped from upstream (sync with upstream 1.11.1)
@@ -68,11 +68,11 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
   - **Voice questions**: the microphone helper is C# and Windows only, so they stay off on a Mac (`talkSettings` reports `supported: sys.isWindows`).
   - **CurseForge**: the zip must never contain `RequestKey.lua`. A key made on the CI machine would go to every player, and CurseForge updates would replace each PC's own key. Leave it out and let the app write it.
   - **Signed updates and guides**: upstream doesn't have them (they were left out of the first pull request). If they go in, the Mac zip needs its own `.sig`, `mac-update.js` has to check it, and the smoke test's update step must expect an unsigned update to be refused.
-- Normally kept out of a pull request: `CLAUDE.md`, `RELEASE_REPO` pointing at this fork (`companion/src/config.js`), this fork's version numbers, and `CHANGELOG.md` unless upstream wants one.
+- Normally kept out of a pull request: `CLAUDE.md`, `.claude/settings.json`, `RELEASE_REPO` pointing at this fork (`companion/src/config.js`), this fork's version numbers, and `CHANGELOG.md` unless upstream wants one.
 
 ## Commits
 
-- End every commit message with exactly `Co-Authored-By: Claude Code`. No `Claude-Session` line and no model names. This replaces the default attribution.
+- No attribution lines in commit messages: no `Co-Authored-By` line, no `Claude-Session` line and no model names. This replaces the default attribution. (Until November 2026 commits here ended with `Co-Authored-By: Claude Code`; the owner dropped it.) `.claude/settings.json` switches the default lines off as well; a session with several repositories does not read it, so this rule stays.
 
 ## The app
 
