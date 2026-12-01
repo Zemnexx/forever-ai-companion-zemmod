@@ -448,6 +448,40 @@ test('items carry their Equip/Use effects and weapon speed from the tooltip', ()
   assert.deepEqual(potion.effects, ['Use: Restores 140 to 180 health.']);
 });
 
+test('spell ranks: the highest rank learned, the next one to learn, and the rank on each button', () => {
+  // WoW Forever's book lists every rank of a spell that costs mana, lowest first.
+  const extra = `
+    Enum = { SpellBookSpellBank = { Player = 0 }, SpellBookItemType = { Spell = 1, FutureSpell = 2, Flyout = 4 } }
+    local book = {
+      { name = "Holy Light", subName = "Rank 1", itemType = 1, spellID = 635 },
+      { name = "Holy Light", subName = "Rank 2", itemType = 1, spellID = 639 },
+      { name = "Holy Light", subName = "Rank 3", itemType = 1, spellID = 647 },
+      { name = "Holy Light", subName = "Rank 5", itemType = 2 }, { name = "Holy Light", subName = "Rank 4", itemType = 2 },
+      { name = "Flash of Light", subName = "Rank 1", itemType = 1, spellID = 19750 },
+      { name = "Devotion Aura", subName = "Rank 5", itemType = 1, spellID = 10290 },
+    }
+    C_SpellBook = {
+      GetNumSpellBookSkillLines = function() return 1 end,
+      GetSpellBookSkillLineInfo = function() return { name = "Holy", itemIndexOffset = 0, numSpellBookItems = #book } end,
+      GetSpellBookItemInfo = function(i) return book[i] end,
+      GetSpellBookItemLevelLearned = function(i) return ({ [4] = 50, [5] = 46 })[i] or 1 end,
+    }
+    local names = { [639] = "Holy Light", [19750] = "Flash of Light", [20271] = "Judgement" }
+    local ranks = { [639] = "Rank 2", [19750] = "Rank 1", [20271] = "" }
+    local bar = { [1] = { "spell", 639 }, [2] = { "spell", 19750 }, [3] = { "spell", 20271 } }
+    HasAction = function(s) return bar[s] ~= nil end
+    GetActionInfo = function(s) return bar[s][1], bar[s][2] end
+    C_Spell = { GetSpellName = function(id) return names[id] end, GetSpellSubtext = function(id) return ranks[id] end }
+    GetBindingKey = function(b) if b == "ACTIONBUTTON1" then return "1" end end
+  `;
+  const snap = JSON.parse(runLua('RESULT = ns.Json.Encode(ns.Collect:Snapshot())', {}, ['Json.lua', 'Collect.lua'], FAKE_WOW + extra));
+  assert.deepEqual(snap.spells, [{ tab: 'Holy', spells: ['Holy Light (Rank 3)', 'Flash of Light (Rank 1)', 'Devotion Aura (Rank 5)'],
+    notLearned: ['Holy Light (Rank 4) (level 46)'] }]);
+  // The button with Holy Light holds rank 2, older than the book's rank 3; a spell without ranks shows none.
+  assert.deepEqual(snap.actionBars, ['Holy Light (Rank 2) [1]', 'Flash of Light (Rank 1)', 'Judgement']);
+  assert.deepEqual(snap.spellsNotOnBars, ['Devotion Aura']);
+});
+
 test('action bars with keys, and known spells that are on no bar', () => {
   const extra = `
     Enum = { SpellBookSpellBank = { Player = 0 }, SpellBookItemType = { Spell = 1, FutureSpell = 2, Flyout = 4 } }

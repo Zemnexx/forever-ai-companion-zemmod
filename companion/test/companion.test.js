@@ -195,6 +195,13 @@ test('recipes go to the AI only with crafting questions; skill levels always', (
   const s = buildSystem('', 'fizzi');
   assert.match(s, /- knownRecipes: [^\n]*It only comes with questions about crafting[^\n]*ask them to open it once and ask again\./);
 });
+test('the AI is told about spell ranks in the book and on the buttons', () => {
+  const s = buildSystem('', 'fizzi');
+  assert.match(s, /spells: known spells and abilities per tab, each at the highest rank they know/);
+  assert.match(s, /"notLearned": spells, or the next rank of a known spell/);
+  assert.match(s, /A spell with ranks shows the rank on that button: when it is lower than its rank in "spells", that button casts an older rank/);
+});
+
 test('completed quests: 40 and how many more, all of them for questions about quests', () => {
   const names = Array.from({ length: 60 }, (_, i) => `Quest Number ${String(i).padStart(2, '0')}`);
   const context = {

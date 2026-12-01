@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.2.0 (addon 1.17.1)
+## 2.2.0 (addon 1.17.2)
 
 ### Added
 
@@ -22,6 +22,7 @@
 
 ### Fixed
 
+- **The AI sees your real spell ranks.** WoW Forever's spellbook lists every rank of a spell that costs mana, lowest first, and the addon kept the first one, so the AI thought you only had Rank 1 of Holy Light, Flash of Light, Exorcism and the rest and told you to train ranks you already had. Each spell now goes at the highest rank you've learned, with the next rank you haven't learned yet and the level it needs (when the book shows it). Each spell on your action bars also shows its rank, so the AI can tell you when a button still holds an older rank than your spellbook.
 - **Voice questions no longer stop in the middle.** The app ended a question at the first pause of 1.5 seconds, even while you held the talk key, and quieter words (the end of a sentence, a softer voice) could count as that pause, so it beeped and sent only the first half. Now:
   - holding the talk key, the question ends when you let go, pauses included (after 6 seconds of quiet it ends anyway, in case the release didn't reach the app);
   - clicking **Talk**, a pause of 2 seconds ends it (or click Talk again);

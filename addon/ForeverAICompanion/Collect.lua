@@ -574,21 +574,36 @@ local function spells()
     for i = 1, C_SpellBook.GetNumSpellBookSkillLines() do
       local line = C_SpellBook.GetSpellBookSkillLineInfo(i)
       if line and not line.offSpecID and not line.shouldHide then
-        local names, future, seen = {}, {}, {}
+        -- WoW Forever's book lists every rank of a spell that costs mana,
+        -- lowest first: each spell goes once, at the highest rank learned,
+        -- and the lowest rank not learned yet goes with the level it needs.
+        local known, knownOrder, ahead, aheadOrder = {}, {}, {}, {}
         for j = line.itemIndexOffset + 1, line.itemIndexOffset + line.numSpellBookItems do
           local info = C_SpellBook.GetSpellBookItemInfo(j, bank)
-          if info and info.name and not info.isPassive and not seen[info.name]
+          if info and info.name and not info.isPassive
             and not (FLYOUT and info.itemType == FLYOUT) and info.spellID ~= AUTO_ATTACK then
-            seen[info.name] = true
-            local name = (info.subName and info.subName ~= "") and (info.name .. " (" .. info.subName .. ")") or info.name
+            local sub = (type(info.subName) == "string" and info.subName ~= "") and info.subName or nil
+            local rank = sub and tonumber(sub:match("(%d+)")) or 0
+            local label = sub and (info.name .. " (" .. sub .. ")") or info.name
             if FUTURE and info.itemType == FUTURE then
               -- Shown in the book but not learned yet.
               local level = C_SpellBook.GetSpellBookItemLevelLearned and num(safe(C_SpellBook.GetSpellBookItemLevelLearned, j, bank))
-              future[#future + 1] = level and level > 0 and string.format("%s (level %d)", name, level) or name
+              local text = level and level > 0 and string.format("%s (level %d)", label, level) or label
+              local cur = ahead[info.name]
+              if not cur then aheadOrder[#aheadOrder + 1] = info.name end
+              if not cur or rank < cur.rank then ahead[info.name] = { rank = rank, text = text } end
             else
-              names[#names + 1] = name
+              local cur = known[info.name]
+              if not cur then knownOrder[#knownOrder + 1] = info.name end
+              if not cur or rank >= cur.rank then known[info.name] = { rank = rank, text = label } end
             end
           end
+        end
+        local names, future = {}, {}
+        for _, n in ipairs(knownOrder) do names[#names + 1] = known[n].text end
+        for _, n in ipairs(aheadOrder) do
+          local a = ahead[n]
+          if not (known[n] and known[n].rank >= a.rank) then future[#future + 1] = a.text end
         end
         if #names > 0 or #future > 0 then
           tabs[#tabs + 1] = { tab = line.name, spells = names, notLearned = #future > 0 and future or nil }
@@ -1927,6 +1942,13 @@ local function spellName(id)
   return getName and getName(id)
 end
 
+-- A spell's rank ("Rank 4"), or nil for a spell without ranks.
+local function spellRank(id)
+  local get = (C_Spell and C_Spell.GetSpellSubtext) or GetSpellSubtext
+  local sub = get and safe(get, id)
+  if type(sub) == "string" and not secret(sub) and sub:match("%d") then return sub end
+end
+
 -- The spells a macro casts: the one the game shows for it (GetMacroSpell)
 -- and the names after /cast, /use, /castsequence, /castrandom and
 -- #showtooltip, without conditions ("[@mouseover]"), "reset=", "!" or ranks.
@@ -2001,9 +2023,10 @@ local function actionBars()
   for slot = 1, 180 do -- 120 on most clients; newer ones have more bars
     if HasAction(slot) then
       local kind, id, subType = GetActionInfo(slot)
-      local name
+      local name, rank
       if kind == "spell" then
-        name = spellName(id)
+        -- With its rank: a button can hold an older rank than the book's.
+        name, rank = spellName(id), spellRank(id)
       elseif kind == "item" then
         name = GetItemInfo(id)
       elseif kind == "macro" then
@@ -2022,7 +2045,8 @@ local function actionBars()
       if type(name) == "string" and not secret(name) and #list < MAX_ACTIONS then
         onBars[name] = true
         local key = bindingFor(slot)
-        list[#list + 1] = key and (name .. " [" .. key .. "]") or name
+        local shown = rank and (name .. " (" .. rank .. ")") or name
+        list[#list + 1] = key and (shown .. " [" .. key .. "]") or shown
       end
     end
   end
