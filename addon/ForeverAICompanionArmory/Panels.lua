@@ -209,7 +209,7 @@ local function sourceText(source)
 end
 
 -- A recommended item: a real link and a score when the game confirms its id.
-local function pickRow(pick, weights)
+local function pickRow(pick, weights, slot)
   local state, info = ns.Items.Check(pick)
   local row = { t = "row", title = pick.name, pick = pick }
   local sub = { sourceText(pick.source) }
@@ -224,7 +224,14 @@ local function pickRow(pick, weights)
     local api = ns.Advisor.API()
     local price = api and api.AuctionPrice and api.AuctionPrice(pick.itemId)
     local found = ns.Auction and ns.Auction:Found(pick.name)
-    if type(price) == "table" and price.unit then
+    -- Found by the slot's own search: its price here, not as a row of its own.
+    local scanned, scannedAt
+    if slot and ns.AuctionScan then scanned, scannedAt = ns.AuctionScan:PriceFor(slot, pick.itemId) end
+    if scanned then
+      sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(scanned) or "?", Util.ago(scannedAt, L))
+      local money = Util.num(Util.safe(GetMoney))
+      if money and scanned > money then sub[#sub + 1] = L.AHS_CANNOT_AFFORD end
+    elseif type(price) == "table" and price.unit then
       sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(price.unit) or "?", tostring(price.seenAt or ""))
     elseif found and found.unit then
       sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(found.unit) or "?", Util.ago(found.at, L))
@@ -250,6 +257,87 @@ local function pickRow(pick, weights)
   return row
 end
 
+-- An item stat's name as the game writes it ("STRENGTH" -> "Strength").
+function Panels.StatLabel(k)
+  return tostring(_G["ITEM_MOD_" .. k .. "_SHORT"] or _G[k] or (k:sub(1, 1) .. k:sub(2):lower():gsub("_", " ")))
+end
+
+-- The slot's search at the auction house: the button while the auction
+-- house is open, the search's progress, and the picks it came back with.
+local function scanAction(blocks, slot, weights)
+  local Scan = ns.AuctionScan
+  local group = Scan.Group(slot)
+  local what = group == "finger" and L.AHS_RINGS or group == "trinket" and L.AHS_TRINKETS or L["SLOT_" .. slot:upper()]:lower()
+  local progress = Scan:Progress(slot)
+  if progress then return add(blocks, { t = "p", text = progress, color = "muted" }) end
+  if not (ns.Auction and ns.Auction:IsOpen()) then return end
+  local block = { t = "action", id = "ahslot", arg = slot, small = true }
+  if not weights then
+    block.text, block.disabled = L.AHS_NEED_WEIGHTS, true
+  elseif Scan:Running() or ns.Auction:Busy() then
+    block.text, block.disabled = string.format(L.AHS_BUSY, what), true
+  else
+    block.text = string.format(L.AHS_SEARCH, what)
+  end
+  add(blocks, block)
+end
+
+local function scanRow(r, label, text)
+  return { t = "row", link = r.link, title = r.name or ("#" .. tostring(r.id)), icon = r.icon, quality = r.q,
+    right = signed(r.gain), rightColor = "good",
+    sub = table.concat({ label, Util.money(r.price) or "?", text }, " · ") }
+end
+
+local function scanBlocks(blocks, slot, weights)
+  local Scan = ns.AuctionScan
+  if not Scan then return end
+  scanAction(blocks, slot, weights)
+  local kept = Scan:Kept(slot)
+  local stopped = Scan:Stopped(slot)
+  if not kept then
+    if stopped and not Scan:Progress(slot) then add(blocks, { t = "p", text = string.format(L.AHS_STOPPED, stopped), color = "warn" }) end
+    return
+  end
+  local old = Scan.IsOld(kept)
+  add(blocks, { t = "p", text = string.format(old and L.AHS_HEAD_OLD or L.AHS_HEAD, Util.ago(kept.at, L)), color = old and "warn" or "gold" })
+  if stopped and kept.ended then add(blocks, { t = "p", text = string.format(L.AHS_STOPPED_KEPT, stopped), color = "warn" })
+  elseif stopped then add(blocks, { t = "p", text = string.format(L.AHS_STOPPED, stopped), color = "warn" }) end
+  if kept.cut then add(blocks, { t = "p", text = L.AHS_CUT, color = "muted" }) end
+  -- The AI's own picks for the slot (both rings, both trinkets) show their price on their rows.
+  local exclude = {}
+  local gear = ns.Store:Result("gear")
+  for _, s in ipairs(gear and gear.data and gear.data.slots or {}) do
+    if Scan.Group(s.slot) == Scan.Group(slot) then
+      for _, pick in ipairs(s.picks or {}) do
+        if type(pick.itemId) == "number" then exclude[pick.itemId] = true end
+      end
+    end
+  end
+  local list = Scan.Picks(kept.results, exclude)
+  list.found = kept.found or list.found
+  local money = Util.num(Util.safe(GetMoney))
+  local below
+  for _, p in ipairs(list.picks) do
+    local label = Scan.Label(p)
+    if p.roles.value and Util.num(p.r.price) and p.r.price > 0 then
+      label = label .. " (" .. string.format(L.AHS_PER_GOLD, Util.fmt(p.r.gain / (p.r.price / 10000), 2)) .. ")"
+    end
+    add(blocks, scanRow(p.r, label, Scan.Sentence(p.r, below, money)))
+    below = p.r
+  end
+  if #list.picks == 0 then
+    -- The kept results hold the best item found when none beats what is worn.
+    add(blocks, { t = "p", text = Scan.NothingText(list), color = "muted" })
+  end
+  local biggest = list.picks[#list.picks] and list.picks[#list.picks].r
+  for _, r in ipairs(list.soon) do
+    local label = Util.num(r.req) and string.format(L.AHS_FOR_LEVEL, r.req) or L.AHS_FOR_LATER
+    local row = scanRow(r, label, Scan.SoonSentence(r, biggest, money))
+    row.rightColor = "muted"
+    add(blocks, row)
+  end
+end
+
 -- Stat weights as "Strength 2.2 · Agility 1.4", heaviest first.
 function Panels.WeightsText(weights)
   local keys = {}
@@ -260,8 +348,7 @@ function Panels.WeightsText(weights)
   end)
   local parts = {}
   for _, k in ipairs(keys) do
-    local label = _G["ITEM_MOD_" .. k .. "_SHORT"] or _G[k] or (k:sub(1, 1) .. k:sub(2):lower():gsub("_", " "))
-    parts[#parts + 1] = string.format("%s %s", tostring(label), Util.fmt(weights[k], 2))
+    parts[#parts + 1] = string.format("%s %s", Panels.StatLabel(k), Util.fmt(weights[k], 2))
   end
   return table.concat(parts, " · ")
 end
@@ -321,6 +408,7 @@ function Panels.Gear()
     if status then add(blocks, { t = "p", text = status, color = "muted" }) end
   end
 
+  local searched = {}
   for _, slot in ipairs(data.slots or {}) do
     local picks = {}
     for _, pick in ipairs(slot.picks or {}) do
@@ -336,7 +424,13 @@ function Panels.Gear()
       else
         add(blocks, { t = "p", text = L.SLOT_EMPTY, color = "muted" })
       end
-      for _, pick in ipairs(picks) do add(blocks, pickRow(pick, weights)) end
+      for _, pick in ipairs(picks) do add(blocks, pickRow(pick, weights, slot.slot)) end
+      -- Both rings (and both trinkets) share one search: shown once, under the first.
+      local group = ns.AuctionScan and ns.AuctionScan.Group(slot.slot)
+      if group and not searched[group] then
+        searched[group] = true
+        scanBlocks(blocks, slot.slot, weights)
+      end
     end
   end
   notes(blocks, data.notes, L.NOTES)

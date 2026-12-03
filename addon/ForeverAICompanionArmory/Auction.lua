@@ -21,6 +21,12 @@ function Auction:IsOpen()
   return self.open == true
 end
 
+-- Whether a lookup of the gear plan's items is under way. The slot scan
+-- (AuctionScan.lua) waits for it: both read the same browse results.
+function Auction:Busy()
+  return self.current ~= nil or self.queue ~= nil
+end
+
 -- What was found for an item name: { itemId, unit (copper), at } or nil.
 function Auction:Found(name)
   local char = ns.Store:Char()
@@ -107,7 +113,8 @@ end
 
 -- Starts looking up the gear plan's buyable items.
 function Auction:Search()
-  if not self.open or self.current or self.queue then return false end
+  if not self.open or self:Busy() then return false end
+  if ns.AuctionScan and ns.AuctionScan:Running() then return false end
   local names = wanted()
   if #names == 0 then return false end
   self.queue, self.total, self.done, self.hits, self.unavailable = names, #names, 0, 0, nil

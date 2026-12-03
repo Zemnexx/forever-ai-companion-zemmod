@@ -1,0 +1,1160 @@
+-- At the auction house, one slot of the Gear tab at a time: every item for
+-- that slot the character can use now or within two levels, scored with the
+-- gear plan's weights against what is worn. Read-only like Auction.lua:
+-- nothing is bid on or bought. The only auction functions called are the
+-- ones that read (a browse query, its further pages, one item's listings).
+--
+-- A scan runs in steps, each one waiting for the game:
+--   1. a browse query for the items usable now (required level from 10 below
+--      the character's up to its own, with the game's "usable only" filter),
+--      then its further pages, up to a cap;
+--   2. the same for the next two levels, without that filter (see below);
+--   3. the items found are loaded, linked and scored;
+--   4. the few items with random stats ("of the Bear") worth showing are
+--      looked up one by one, for a real listing's link and price.
+-- Every send waits until the game's throttle lets it through.
+local _, ns = ...
+local L = ns.L
+local Util = ns.Util
+local safe, num = Util.safe, Util.num
+
+local Scan = {}
+ns.AuctionScan = Scan
+
+local BELOW, AHEAD = 10, 2   -- levels below and above the character's that are searched
+-- Pages read per part. A page is one answer of the game (its "more results"
+-- step); each one waits for the throttle, which on the modern auction house
+-- takes about a second or two. Eight pages keep a scan well under a minute.
+local PAGES_NOW, PAGES_SOON = 6, 2
+local PAGE_WAIT = 10         -- seconds to wait for a page before giving up
+local PAGING_LIMIT = 60      -- seconds of paging at most; the rest is scored as read
+local PAUSE = 0.3            -- between one answer and the next send
+local RETRY = 0.5            -- between checks of the throttle and of loading items
+local THROTTLE_TRIES = 40    -- 20 seconds of "not ready yet" end the scan
+local LOAD_TRIES = 12        -- 6 seconds for the game to load the items found
+local MAX_READ = 2000        -- results kept from one scan before scoring
+local MAX_LOAD = 150         -- items asked to be loaded at once
+local CONFIRM_MAX = 6        -- items with random stats looked up one by one
+local SEARCH_WAIT = 6        -- seconds to wait for one item's listings
+local SEARCHES_PER_MINUTE = 90 -- the game allows 100 item searches a minute
+local KEEP = 30              -- results kept per slot
+local OLD = 86400            -- results older than a day are shown as old
+
+-- The values of this build's item constants (ItemConstantsDocumentation and
+-- AuctionHouseEnumsDocumentation), used when the client has no Enum for them.
+local ARMOR, WEAPON = 4, 2
+local CLOTH_TO_PLATE = { 1, 2, 3, 4 }
+local GENERIC, SHIELD = 0, 6
+local RELICS = { 7, 8, 9, 11 }               -- librams, idols, totems, relics
+local ONE_HAND = { 0, 4, 7, 15, 13 }         -- axes, maces, swords, daggers, fist weapons
+local TWO_HAND = { 1, 5, 8, 6, 10 }          -- axes, maces, swords, polearms, staves
+local RANGED = { 2, 18, 3, 16, 19 }          -- bows, crossbows, guns, thrown, wands
+local INV = { head = 1, neck = 2, shoulder = 3, chest = 5, waist = 6, legs = 7, feet = 8, wrist = 9, hands = 10,
+  finger = 11, trinket = 12, cloak = 16, robe = 20, holdable = 23 }
+
+local function enum(group, name, fallback)
+  local e = Enum and Enum[group]
+  local v = type(e) == "table" and e[name]
+  return type(v) == "number" and v or fallback
+end
+
+-- Slots that share one search: both rings, both trinkets.
+local GROUP = { finger1 = "finger", finger2 = "finger", trinket1 = "trinket", trinket2 = "trinket" }
+function Scan.Group(slot)
+  return GROUP[slot] or slot
+end
+
+local function set(list)
+  local out = {}
+  for _, v in ipairs(list) do out[v] = true end
+  return out
+end
+
+-- Armor for one kind of slot, as the game's own window asks for it: one
+-- filter per armor type, so the usable filter can leave out what the class
+-- cannot wear.
+local function armor(filters, inventoryType, subClasses)
+  for _, sub in ipairs(subClasses or CLOTH_TO_PLATE) do
+    filters[#filters + 1] = { classID = ARMOR, subClassID = sub, inventoryType = inventoryType }
+  end
+end
+
+-- Weapons are asked for by kind only, as the game's window does; which hand
+-- each fits is read from the item afterwards (its equipLoc).
+local function weapons(filters, subClasses)
+  for _, sub in ipairs(subClasses) do filters[#filters + 1] = { classID = WEAPON, subClassID = sub } end
+end
+
+local SIMPLE = {
+  head = { "head", { "INVTYPE_HEAD" } }, shoulder = { "shoulder", { "INVTYPE_SHOULDER" } },
+  wrist = { "wrist", { "INVTYPE_WRIST" } }, hands = { "hands", { "INVTYPE_HAND" } },
+  waist = { "waist", { "INVTYPE_WAIST" } }, legs = { "legs", { "INVTYPE_LEGS" } }, feet = { "feet", { "INVTYPE_FEET" } },
+}
+
+-- What one slot of the Gear tab searches for: { group, filters (the browse
+-- query's item class filters), kinds (the equipLocs kept), slots (the
+-- character's slots it is compared with) }, or nil for a slot it cannot.
+function Scan.Plan(slot)
+  local group = Scan.Group(slot)
+  local filters, kinds = {}, {}
+  if SIMPLE[group] then
+    armor(filters, INV[SIMPLE[group][1]])
+    kinds = SIMPLE[group][2]
+  elseif group == "chest" then
+    armor(filters, INV.chest)
+    armor(filters, INV.robe)
+    kinds = { "INVTYPE_CHEST", "INVTYPE_ROBE" }
+  elseif group == "back" then
+    -- Cloaks are cloth to the game, whoever wears them.
+    armor(filters, INV.cloak, { 1 })
+    kinds = { "INVTYPE_CLOAK" }
+  elseif group == "neck" or group == "finger" or group == "trinket" then
+    armor(filters, INV[group], { GENERIC })
+    kinds = { group == "neck" and "INVTYPE_NECK" or group == "finger" and "INVTYPE_FINGER" or "INVTYPE_TRINKET" }
+  elseif group == "mainHand" then
+    weapons(filters, ONE_HAND)
+    weapons(filters, TWO_HAND)
+    kinds = { "INVTYPE_WEAPON", "INVTYPE_2HWEAPON", "INVTYPE_WEAPONMAINHAND" }
+  elseif group == "offHand" then
+    filters[1] = { classID = ARMOR, subClassID = SHIELD }
+    filters[2] = { classID = ARMOR, subClassID = GENERIC, inventoryType = INV.holdable }
+    kinds = { "INVTYPE_SHIELD", "INVTYPE_HOLDABLE" }
+    -- Weapons only for a character that can hold one in each hand.
+    if safe(CanDualWield) then
+      weapons(filters, ONE_HAND)
+      kinds[3], kinds[4] = "INVTYPE_WEAPON", "INVTYPE_WEAPONOFFHAND"
+    end
+  elseif group == "ranged" then
+    weapons(filters, RANGED)
+    for _, sub in ipairs(RELICS) do filters[#filters + 1] = { classID = ARMOR, subClassID = sub } end
+    kinds = { "INVTYPE_RANGED", "INVTYPE_RANGEDRIGHT", "INVTYPE_THROWN", "INVTYPE_RELIC" }
+  else
+    return nil
+  end
+  local slots = group == "finger" and { "finger1", "finger2" } or group == "trinket" and { "trinket1", "trinket2" } or { group }
+  return { group = group, filters = filters, kinds = set(kinds), slots = slots }
+end
+
+-- The level ranges of the two parts, or nil when the level is unknown.
+-- At the level cap there is no second part.
+function Scan.Parts(level)
+  level = num(level)
+  if not level then return nil end
+  local cap = num(safe(GetMaxPlayerLevel)) or num(MAX_PLAYER_LEVEL) or 60
+  local parts = { { name = "now", minLevel = math.max(1, level - BELOW), maxLevel = level, usable = true, cap = PAGES_NOW } }
+  if level < cap then
+    parts[2] = { name = "soon", minLevel = level + 1, maxLevel = math.min(level + AHEAD, cap), usable = false, cap = PAGES_SOON }
+  end
+  return parts
+end
+
+-- The browse query of one part. Quality uncommon and better, as the items
+-- seen are (decision 11); the game's own window sends the same filters with
+-- poor and common ticked too.
+function Scan.Query(part, plan)
+  local filters = {
+    enum("AuctionHouseFilter", "UncommonQuality", 8), enum("AuctionHouseFilter", "RareQuality", 9),
+    enum("AuctionHouseFilter", "EpicQuality", 10), enum("AuctionHouseFilter", "LegendaryQuality", 11),
+  }
+  if part.usable then table.insert(filters, 1, enum("AuctionHouseFilter", "UsableOnly", 2)) end
+  -- Highest level first: when the cap cuts the list, what is left unread is
+  -- the lower end, where upgrades are least likely.
+  local sorts = {
+    { sortOrder = enum("AuctionHouseSortOrder", "Level", 2), reverseSort = true },
+    { sortOrder = enum("AuctionHouseSortOrder", "Price", 0), reverseSort = false },
+  }
+  return { searchString = "", sorts = sorts, minLevel = part.minLevel, maxLevel = part.maxLevel, filters = filters, itemClassFilters = plan.filters }
+end
+
+-- Small helpers --------------------------------------------------------------------
+
+local function later(seconds, fn)
+  if C_Timer and C_Timer.After then C_Timer.After(seconds, fn) else fn() end
+end
+
+local function redraw()
+  if ns.UI and ns.UI.Touch then ns.UI:Touch() end
+end
+
+local function now()
+  return num(safe(GetTime)) or 0
+end
+
+local function open()
+  return ns.Auction and ns.Auction:IsOpen()
+end
+
+local function ready()
+  local AH = C_AuctionHouse
+  if not (AH and AH.IsThrottledMessageSystemReady) then return true end
+  return safe(AH.IsThrottledMessageSystemReady) and true or false
+end
+
+local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+local GetItemInfoInstant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+local RequestLoad = C_Item and C_Item.RequestLoadItemDataByID
+
+-- What the game knows about an item, loaded or not: { loaded, name, link,
+-- quality, req, equipLoc, icon, classID, subClassID }.
+local function itemInfo(v)
+  local out = {}
+  if type(GetItemInfoInstant) == "function" then
+    -- itemID, type, subType, equipLoc, icon, classID, subClassID: known without loading.
+    local ok, r = pcall(function() return { GetItemInfoInstant(v) } end)
+    if ok and type(r) == "table" then
+      out.equipLoc, out.icon, out.classID, out.subClassID = r[4], r[5], num(r[6]), num(r[7])
+    end
+  end
+  local ok, r = pcall(function() return { GetItemInfo(v) } end)
+  if ok and type(r) == "table" and type(r[1]) == "string" then
+    out.loaded, out.name, out.link, out.quality, out.req = true, r[1], r[2], num(r[3]), num(r[5])
+    out.equipLoc = out.equipLoc or r[9]
+    out.icon = out.icon or r[10]
+    out.classID, out.subClassID = out.classID or num(r[12]), out.subClassID or num(r[13])
+  end
+  if out.equipLoc == "" then out.equipLoc = nil end
+  return out
+end
+
+local function keyText(key)
+  return string.format("%d:%d:%d", num(key.itemID) or 0, num(key.itemSuffix) or 0, num(key.itemLevel) or 0)
+end
+
+local function sameKey(a, b)
+  return type(a) == "table" and type(b) == "table" and num(a.itemID) == num(b.itemID) and (num(a.itemSuffix) or 0) == (num(b.itemSuffix) or 0)
+end
+
+local function overdue(run)
+  return now() - run.started > PAGING_LIMIT
+end
+
+local function count(t, field)
+  t[field] = (t[field] or 0) + 1
+end
+
+-- The scan ------------------------------------------------------------------------
+
+function Scan:Running()
+  return self.run ~= nil
+end
+
+-- The slot group being scanned, or nil.
+function Scan:Current()
+  return self.run and self.run.group or nil
+end
+
+-- Another search sent from the auction window while the scan waits would
+-- replace the results it is about to read: the scan stops and says so.
+local hooked
+local function watchOtherSearches()
+  local AH = C_AuctionHouse
+  if hooked == AH or type(hooksecurefunc) ~= "function" or not (AH and AH.SendBrowseQuery) then return end
+  if pcall(hooksecurefunc, AH, "SendBrowseQuery", function()
+    if Scan.run and not Scan.sending then Scan:End("interrupted") end
+  end) then hooked = AH end
+end
+
+-- Starts scanning the auction house for one slot of the Gear tab. Returns
+-- true, or false and why: "busy" (a scan runs), "lookup" (the gear plan's
+-- named items are being looked up), "closed", "weights" (no gear analysis
+-- with stat weights yet), "slot", "level", "unavailable".
+function Scan:Start(slot)
+  if self.run then return false, "busy" end
+  if not open() then return false, "closed" end
+  if ns.Auction:Busy() then return false, "lookup" end
+  local weights = ns.Store:Weights()
+  if not weights then return false, "weights" end
+  local plan = Scan.Plan(slot)
+  if not plan then return false, "slot" end
+  local level = num(safe(UnitLevel, "player"))
+  local parts = Scan.Parts(level)
+  if not parts then return false, "level" end
+  local AH = C_AuctionHouse
+  if not (AH and AH.SendBrowseQuery and AH.GetBrowseResults) then
+    self:Remember({ group = plan.group, ended = "unavailable", at = time(), seconds = 0, sent = { browse = 0, more = 0, search = 0 }, pages = {}, read = 0 })
+    redraw()
+    return false, "unavailable"
+  end
+  watchOtherSearches()
+  self.run = {
+    slot = slot, group = plan.group, plan = plan, parts = parts, part = 1, level = level, weights = weights,
+    started = now(), at = time(), pages = { 0, 0 }, pagesRead = 0, sent = { browse = 0, more = 0, search = 0 },
+    entries = {}, order = {}, throttleWaits = 0, cut = {},
+  }
+  self:SendPart()
+  redraw()
+  return true
+end
+
+-- Waits until the game lets another auction message through, then calls
+-- send. Ends the scan when the window closes or the game stays busy.
+function Scan:WhenReady(send)
+  local run = self.run
+  local wait = { tries = 0 }
+  run.wait = wait
+  local function try()
+    if self.run ~= run or run.wait ~= wait then return end
+    if not open() then return self:End("closed") end
+    if ready() then
+      run.wait = nil
+      return send()
+    end
+    if wait.tries == 0 then run.throttleWaits = run.throttleWaits + 1 end
+    wait.tries = wait.tries + 1
+    if wait.tries > THROTTLE_TRIES then return self:End("throttled") end
+    run.phase = "throttle"
+    redraw()
+    later(RETRY, try)
+  end
+  wait.try = try
+  try()
+end
+
+-- Waits for the game's answer; onTimeout runs when none came in time.
+local function expect(run, phase, seconds, onTimeout)
+  local token = {}
+  run.phase, run.token = phase, token
+  later(seconds, function()
+    if Scan.run == run and run.token == token then onTimeout() end
+  end)
+end
+
+-- Sends the browse query of the current part.
+function Scan:SendPart()
+  local run = self.run
+  local part = run.parts[run.part]
+  if not part then return self:Collect() end
+  self:WhenReady(function()
+    Scan.sending = true
+    local ok, err = pcall(C_AuctionHouse.SendBrowseQuery, Scan.Query(part, run.plan))
+    Scan.sending = false
+    if Scan.run ~= run then return end
+    if not ok then return Scan:End("error", tostring(err)) end
+    run.sent.browse = run.sent.browse + 1
+    expect(run, "page", PAGE_WAIT, function() Scan:PageTimeout() end)
+    redraw()
+  end)
+end
+
+-- No first page in time. A query that matched nothing may give no event on
+-- some clients: when the game says the results are complete and there are
+-- none, the part is simply empty.
+function Scan:PageTimeout()
+  local run = self.run
+  local AH = C_AuctionHouse
+  if run.phase == "page" and AH.HasFullBrowseResults and safe(AH.HasFullBrowseResults) then
+    local results = safe(AH.GetBrowseResults)
+    if type(results) ~= "table" or #results == 0 then return self:OnPage({}) end
+  end
+  self:End("timeout")
+end
+
+-- Keeps what one page brought. The same item seen again keeps its lowest price.
+function Scan:Take(results)
+  local run = self.run
+  local part = run.parts[run.part]
+  for _, r in ipairs(type(results) == "table" and results or {}) do
+    local key = type(r) == "table" and r.itemKey
+    if type(key) == "table" and num(key.itemID) and #run.order < MAX_READ then
+      local text = keyText(key)
+      local price = num(r.minPrice)
+      local e = run.entries[text]
+      if not e then
+        e = { key = { itemID = key.itemID, itemLevel = num(key.itemLevel) or 0, itemSuffix = num(key.itemSuffix) or 0 },
+          id = key.itemID, suffix = num(key.itemSuffix) or 0, part = part.name, price = price }
+        run.entries[text] = e
+        run.order[#run.order + 1] = e
+      elseif price and (not e.price or price < e.price) then
+        e.price = price
+      end
+    end
+  end
+end
+
+function Scan:OnPage(results)
+  local run = self.run
+  local part = run.parts[run.part]
+  run.token = nil
+  self:Take(results)
+  run.pages[run.part] = run.pages[run.part] + 1
+  run.pagesRead = run.pagesRead + 1
+  redraw()
+  local AH = C_AuctionHouse
+  -- Without these two the game gives one page and no way to ask for more.
+  local canPage = AH.HasFullBrowseResults and AH.RequestMoreBrowseResults
+  if not canPage then run.noPaging = true end
+  if not canPage or safe(AH.HasFullBrowseResults) then return self:NextPart() end
+  if run.pages[run.part] >= part.cap then
+    run.cut[part.name] = true
+    return self:NextPart()
+  end
+  if overdue(run) then
+    run.cut.time = true
+    return self:Collect()
+  end
+  later(PAUSE, function()
+    if Scan.run == run then Scan:More() end
+  end)
+end
+
+function Scan:More()
+  local run = self.run
+  self:WhenReady(function()
+    local ok, err = pcall(C_AuctionHouse.RequestMoreBrowseResults)
+    if Scan.run ~= run then return end
+    if not ok then return Scan:End("error", tostring(err)) end
+    run.sent.more = run.sent.more + 1
+    expect(run, "more", PAGE_WAIT, function() Scan:End("timeout") end)
+    redraw()
+  end)
+end
+
+function Scan:NextPart()
+  local run = self.run
+  run.part = run.part + 1
+  if not run.parts[run.part] then return self:Collect() end
+  if overdue(run) then
+    run.cut.time = true
+    return self:Collect()
+  end
+  later(PAUSE, function()
+    if Scan.run == run then Scan:SendPart() end
+  end)
+end
+
+-- Paging is done: the items that fit the slot are loaded, then scored.
+function Scan:Collect()
+  local run = self.run
+  run.phase, run.token = "load", nil
+  local asked = 0
+  for _, e in ipairs(run.order) do
+    local info = itemInfo(e.id)
+    local fits = not info.equipLoc or run.plan.kinds[info.equipLoc]
+    if fits and not info.loaded and asked < MAX_LOAD and RequestLoad then
+      pcall(RequestLoad, e.id)
+      asked = asked + 1
+    end
+  end
+  local tries = 0
+  local function check()
+    if Scan.run ~= run then return end
+    local waiting = false
+    for _, e in ipairs(run.order) do
+      local info = itemInfo(e.id)
+      if (not info.equipLoc or run.plan.kinds[info.equipLoc]) and not info.loaded then waiting = true break end
+    end
+    tries = tries + 1
+    if waiting and tries <= LOAD_TRIES then return later(RETRY, check) end
+    Scan:Score()
+    Scan:Confirm()
+  end
+  if asked > 0 then later(RETRY, check) else check() end
+  redraw()
+end
+
+-- A link the scoring can read, and how it was made. An item with random
+-- stats has them in the key's suffix: the game's sample link for the key
+-- when it gives one, else an item string with the suffix in its seventh
+-- field ("item:id::::::suffix"), which a Classic client describes with those
+-- stats. The second is a guess at this client's format; such items are
+-- looked up afterwards (Confirm) when they make the lists.
+local function linkFor(e)
+  if e.suffix == 0 then
+    local info = itemInfo(e.id)
+    return info.link or ("item:" .. e.id), "plain"
+  end
+  local AH = C_AuctionHouse
+  local sample = AH.GetItemKeySampleLink and safe(AH.GetItemKeySampleLink, e.key)
+  if type(sample) == "string" and not Util.secret(sample) and tonumber(sample:match("item:(%d+)")) == e.id then return sample, "sample" end
+  local built = "item:" .. e.id .. "::::::" .. e.suffix
+  local info = itemInfo(built)
+  return info.link or built, "built"
+end
+
+local function blankStats()
+  return { dropped = {}, notScored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
+end
+
+-- Scores every item read that fits the slot and the level. quick: the scan
+-- was cut short, so nothing waits for the game any more.
+function Scan:Score(quick)
+  local run = self.run
+  local plan, level, weights = run.plan, run.level, run.weights
+  local stats = blankStats()
+  local AH = C_AuctionHouse
+  -- The kinds of item (class and subclass) the character can use: those the
+  -- first part returned with the game's usable filter, and those it wears.
+  -- The second part cannot use that filter (it hides what needs a higher
+  -- level), so it keeps only these kinds: a warrior at 38 searching 39 to 40
+  -- would otherwise be shown plate, or a priest axes.
+  local usable = {}
+  local fit = {}
+  for _, e in ipairs(run.order) do
+    local info = itemInfo(e.id)
+    if not info.equipLoc or not plan.kinds[info.equipLoc] then
+      count(stats.dropped, info.equipLoc and "slot" or "unknown")
+    elseif info.quality and info.quality < 2 then
+      count(stats.dropped, "quality")
+    else
+      e.info = info
+      fit[#fit + 1] = e
+      if e.part == "now" and info.classID and info.subClassID then usable[info.classID .. ":" .. info.subClassID] = true end
+    end
+  end
+  for _, slot in ipairs(plan.slots) do
+    local id = ns.Items.EquippedId(slot)
+    local info = id and itemInfo(id)
+    if info and info.classID and info.subClassID then usable[info.classID .. ":" .. info.subClassID] = true end
+  end
+  local results = {}
+  for _, e in ipairs(fit) do
+    local info = e.info
+    local req = AH.GetItemKeyRequiredLevel and num(safe(AH.GetItemKeyRequiredLevel, e.key)) or info.req
+    local kind = info.classID and info.subClassID and (info.classID .. ":" .. info.subClassID)
+    if req and (req > level + AHEAD or (e.part == "soon" and req <= level)) then
+      -- Outside what was asked for: the game's level filter may not be on
+      -- the required level on this client.
+      count(stats.dropped, "level")
+    elseif e.part == "soon" and not (kind and usable[kind]) then
+      count(stats.dropped, "kind")
+    else
+      self:ScoreOne(e, info, req, weights, stats, results)
+    end
+  end
+  run.results, run.stats, run.scored = results, stats, true
+  stats.forSlot = #fit
+  run.phase = quick and run.phase or "scored"
+end
+
+-- Which weighted stats carry an item's gain over what is worn where it
+-- would go: the one or two that add most ({ stat, difference }), and the
+-- one it loses most when that takes away a fifth of the gain or more.
+local function carriers(link, cmp, equipLoc, weights)
+  local item = ns.Items.Stats(link)
+  if not item or not cmp.slot then return nil end
+  local worn = {}
+  local function add(wornLink)
+    local s = wornLink and ns.Items.Stats(wornLink)
+    for k, v in pairs(s and s.stats or {}) do
+      if type(v) == "number" then worn[k] = (worn[k] or 0) + v end
+    end
+  end
+  add(ns.Items.Equipped(cmp.slot))
+  if equipLoc == "INVTYPE_2HWEAPON" then add(ns.Items.Equipped("offHand")) end
+  local parts = {}
+  local keys = {}
+  for k in pairs(item.stats) do keys[k] = true end
+  for k in pairs(worn) do keys[k] = true end
+  for k in pairs(keys) do
+    local w = weights[k]
+    if type(w) == "number" and w ~= 0 then
+      local d = (type(item.stats[k]) == "number" and item.stats[k] or 0) - (worn[k] or 0)
+      if d ~= 0 then parts[#parts + 1] = { k, d, w * d } end
+    end
+  end
+  table.sort(parts, function(a, b)
+    if a[3] ~= b[3] then return a[3] > b[3] end
+    return a[1] < b[1]
+  end)
+  local carry = {}
+  for _, p in ipairs(parts) do
+    if p[3] > 0 and #carry < 2 then carry[#carry + 1] = { p[1], p[2] } end
+  end
+  local worst = parts[#parts]
+  local lose = worst and worst[3] < 0 and cmp.delta and -worst[3] >= 0.2 * math.abs(cmp.delta) and { worst[1], worst[2] } or nil
+  return #carry > 0 and carry or nil, lose
+end
+
+function Scan:ScoreOne(e, info, req, weights, stats, results)
+  local link, how = linkFor(e)
+  if e.suffix ~= 0 then
+    stats.suffix.total = stats.suffix.total + 1
+    count(stats.suffix, how)
+  end
+  if not itemInfo(link).loaded then
+    return count(stats.notScored, "notLoaded")
+  end
+  -- An item found here is remembered like any auction listing (decision 11).
+  ns.Items.See(link, "auction")
+  if not ns.Items.Stats(link) then return count(stats.notScored, "noStats") end
+  local cmp = ns.Items.Compare(link, weights, info.equipLoc)
+  if not cmp then return count(stats.notScored, "noWeights") end
+  if cmp.blocked then return count(stats.notScored, "twoHand") end
+  local carry, lose = carriers(link, cmp, info.equipLoc, weights)
+  local keyInfo = C_AuctionHouse.GetItemKeyInfo and safe(C_AuctionHouse.GetItemKeyInfo, e.key)
+  keyInfo = type(keyInfo) == "table" and keyInfo or {}
+  local r = {
+    id = e.id, link = link, how = how, key = e.key, suffix = e.suffix, equipLoc = info.equipLoc,
+    name = type(keyInfo.itemName) == "string" and keyInfo.itemName or info.name,
+    q = num(keyInfo.quality) or info.quality, icon = keyInfo.iconFileID or info.icon,
+    req = req, price = e.price, score = cmp.score, gain = cmp.delta, soon = req ~= nil and req > self.run.level or e.part == "soon",
+    worn = cmp.score - cmp.delta, carry = carry, lose = lose,
+  }
+  -- A link the game made carries the suffix's name; the key's name may not.
+  local linked = type(link) == "string" and link:match("|h%[(.-)%]|h")
+  if linked then r.name = linked end
+  results[#results + 1] = r
+end
+
+-- Picks --------------------------------------------------------------------------
+-- The scan comes back with a handful of recommendations over the price range
+-- rather than a long list. Chosen by code from the numbers, instantly:
+--   1. Only items worth their price stay: one is left out when another costs
+--      the same or less and gains more.
+--   2. The cheapest of those, the best gain per gold and the biggest upgrade
+--      are always picked.
+--   3. The rest are steps between them, in price order. A step is skipped
+--      when it adds less than STEP_SHARE of the gain of the pick below it
+--      (and at least STEP_MIN points) while costing more than STEP_PRICE
+--      times as much: a little more for clearly more gold says nothing new.
+--   4. At most PICKS_MAX; at least PICKS_MIN when there are that many worth
+--      showing. Shown cheapest first, so the list reads as budget steps.
+local PICKS_MIN, PICKS_MAX = 3, 7
+local STEP_SHARE, STEP_MIN, STEP_PRICE = 0.10, 0.5, 1.25
+local SOON_MAX = 2
+
+local function meaningful(below, r)
+  local step = r.gain - below.gain
+  return not (step < math.max(STEP_MIN, STEP_SHARE * below.gain) and r.price > below.price * STEP_PRICE)
+end
+
+-- Items not beaten on both price and gain, cheapest first.
+local function worthShowing(list)
+  local sorted = {}
+  for _, r in ipairs(list) do sorted[#sorted + 1] = r end
+  table.sort(sorted, function(a, b)
+    if a.price ~= b.price then return a.price < b.price end
+    return a.gain > b.gain
+  end)
+  local out, top = {}, nil
+  for _, r in ipairs(sorted) do
+    if not top or r.gain > top then
+      out[#out + 1] = r
+      top = r.gain
+    end
+  end
+  return out
+end
+
+local function perGold(r)
+  return r.gain / (r.price / 10000)
+end
+
+-- The pick list: { picks = { { r, roles = { cheapest, value, biggest } } ...
+-- cheapest first }, soon = { r ... }, worth = how many were worth showing,
+-- behind = the best usable item found when none beats what is worn, found =
+-- how many usable-now results there were }. exclude: item ids left out (the
+-- AI's own picks for the slot, which show their price on their own rows).
+function Scan.Picks(results, exclude)
+  exclude = exclude or {}
+  local now, soon, behind, found = {}, {}, nil, 0
+  for _, r in ipairs(results or {}) do
+    if not exclude[r.id] and num(r.gain) then
+      if r.soon then
+        if r.gain > 0 then soon[#soon + 1] = r end
+      else
+        found = found + 1
+        if r.gain > 0 and num(r.price) and r.price > 0 then
+          now[#now + 1] = r
+        elseif r.gain <= 0 and (not behind or r.gain > behind.gain) then
+          behind = r
+        end
+      end
+    end
+  end
+  local frontier = worthShowing(now)
+  local roles = {}
+  local function role(r, name)
+    if not r then return end
+    roles[r] = roles[r] or {}
+    roles[r][name] = true
+  end
+  local best
+  for _, r in ipairs(frontier) do
+    if not best or perGold(r) > perGold(best) then best = r end
+  end
+  role(frontier[1], "cheapest")
+  role(best, "value")
+  role(frontier[#frontier], "biggest")
+  -- Steps between, in price order.
+  local chosen, last = {}, nil
+  for _, r in ipairs(frontier) do
+    if roles[r] or (last and meaningful(last, r)) then
+      chosen[#chosen + 1] = r
+      last = r
+    end
+  end
+  local function stepOf(list, i) return list[i].gain - (i > 1 and list[i - 1].gain or 0) end
+  -- Too many: the step that adds least goes first, never one with a role.
+  while #chosen > PICKS_MAX do
+    local drop
+    for i, r in ipairs(chosen) do
+      if not roles[r] and (not drop or stepOf(chosen, i) < stepOf(chosen, drop)) then drop = i end
+    end
+    if not drop then break end
+    table.remove(chosen, drop)
+  end
+  -- Too few: the skipped item that adds most over the pick below it comes back.
+  while #chosen < PICKS_MIN and #chosen < #frontier do
+    local inList = {}
+    for _, r in ipairs(chosen) do inList[r] = true end
+    local add, addStep
+    for _, r in ipairs(frontier) do
+      if not inList[r] then
+        local below
+        for _, c in ipairs(chosen) do if c.price <= r.price then below = c end end
+        local step = r.gain - (below and below.gain or 0)
+        if not add or step > addStep then add, addStep = r, step end
+      end
+    end
+    chosen[#chosen + 1] = add
+    table.sort(chosen, function(a, b) return a.price < b.price end)
+  end
+  local picks = {}
+  for i, r in ipairs(chosen) do picks[i] = { r = r, roles = roles[r] or {} } end
+  -- For the next levels: the biggest gain, and the best gain per gold when it is another item.
+  table.sort(soon, function(a, b) return a.gain > b.gain end)
+  local soonPicks = { soon[1] }
+  local soonValue
+  for _, r in ipairs(soon) do
+    if num(r.price) and r.price > 0 and (not soonValue or perGold(r) > perGold(soonValue)) then soonValue = r end
+  end
+  if soonValue and soonValue ~= soon[1] and #soonPicks < SOON_MAX then soonPicks[2] = soonValue end
+  return { picks = picks, soon = soonPicks, worth = #frontier, behind = #now == 0 and behind or nil, found = found }
+end
+
+-- Sentences ------------------------------------------------------------------------
+
+local function statLabel(k)
+  if ns.Panels and ns.Panels.StatLabel then return ns.Panels.StatLabel(k) end
+  return tostring(k)
+end
+
+local function gold(copper)
+  return Util.money(copper, true) or "?"
+end
+
+-- What a price is against the character's gold, or nil when unknown.
+local FRACTIONS = {
+  { 0.1, "AHS_GOLD_TENTH" }, { 0.2, "AHS_GOLD_FIFTH" }, { 0.25, "AHS_GOLD_QUARTER" }, { 1 / 3, "AHS_GOLD_THIRD" },
+  { 0.5, "AHS_GOLD_HALF" }, { 2 / 3, "AHS_GOLD_TWO_THIRDS" }, { 0.75, "AHS_GOLD_THREE_QUARTERS" },
+}
+function Scan.GoldText(price, money)
+  price, money = num(price), num(money)
+  if not price or not money then return nil end
+  if price > money then return L.AHS_GOLD_MORE end
+  if money <= 0 then return nil end
+  local share = price / money
+  if share < 0.07 then return L.AHS_GOLD_LITTLE end
+  if share >= 0.88 then return L.AHS_GOLD_ALMOST end
+  local bestKey, bestDiff
+  for _, f in ipairs(FRACTIONS) do
+    local d = math.abs(share - f[1])
+    if not bestDiff or d < bestDiff then bestKey, bestDiff = f[2], d end
+  end
+  return L[bestKey]
+end
+
+-- "+9.5 (40% better) than what you wear": the share when it reads better,
+-- that is when the worn item scores something and the share is at least 5%.
+local function gainText(r)
+  local gain = Util.fmt(r.gain, 1)
+  local worn = num(r.worn)
+  if not worn or worn <= 0 then return string.format(L.AHS_GAIN_EMPTY, gain) end
+  local pct = math.floor(r.gain / worn * 100 + 0.5)
+  if pct >= 5 then return string.format(L.AHS_GAIN_PCT, gain, pct) end
+  return string.format(L.AHS_GAIN, gain)
+end
+
+-- "mostly from Strength and Stamina, but 4 less Agility".
+local function statsText(r)
+  local carry = {}
+  for i, c in ipairs(type(r.carry) == "table" and r.carry or {}) do carry[i] = statLabel(c[1]) end
+  local text
+  if #carry == 1 then text = string.format(L.AHS_FROM, carry[1])
+  elseif #carry >= 2 then text = string.format(L.AHS_FROM, string.format(L.AHS_AND, carry[1], carry[2])) end
+  local lose = type(r.lose) == "table" and r.lose
+  if lose then
+    local losing = string.format(L.AHS_LOSES, Util.fmt(math.abs(lose[2]), 1), statLabel(lose[1]))
+    text = text and (text .. ", " .. losing) or losing
+  end
+  return text
+end
+
+-- The parts that are there, joined into one sentence (a part may be nil).
+local function sentence(...)
+  local kept = {}
+  for i = 1, select("#", ...) do
+    local p = select(i, ...)
+    if p and p ~= "" then kept[#kept + 1] = p end
+  end
+  if #kept == 0 then return "" end
+  local text = table.concat(kept, "; ")
+  return text:sub(1, 1):upper() .. text:sub(2) .. "."
+end
+
+-- The label of a pick: its roles, or a step between them.
+function Scan.Label(pick)
+  local names = {}
+  if pick.roles.cheapest then names[#names + 1] = L.AHS_ROLE_CHEAPEST end
+  if pick.roles.value then names[#names + 1] = L.AHS_ROLE_VALUE end
+  if pick.roles.biggest then names[#names + 1] = L.AHS_ROLE_BIGGEST end
+  if #names == 0 then return L.AHS_ROLE_STEP end
+  local text = table.concat(names, ", ")
+  return text:sub(1, 1):upper() .. text:sub(2):lower()
+end
+
+-- One line for a pick: how much better than what is worn, which stats carry
+-- it, how it stands against the pick one step cheaper, and what it costs
+-- against the character's gold.
+function Scan.Sentence(r, below, money)
+  local step
+  if below and num(below.price) and num(r.price) then
+    step = string.format(L.AHS_STEP, gold(r.price - below.price), tostring(below.name or "?"), Util.fmt(r.gain - below.gain, 1))
+  end
+  local first = gainText(r)
+  local stats = statsText(r)
+  if stats then first = first .. ", " .. stats end
+  return sentence(first, step, Scan.GoldText(r.price, money))
+end
+
+-- One line for an item of the next levels: the level, its gain against the
+-- biggest upgrade wearable now (or against what is worn), its price.
+function Scan.SoonSentence(r, biggest, money)
+  local level = num(r.req) and string.format(L.AHS_SOON_LEVEL, r.req) or L.AHS_SOON_LATER
+  local against
+  if biggest then
+    local d = r.gain - biggest.gain
+    against = string.format(d >= 0 and L.AHS_SOON_MORE or L.AHS_SOON_LESS, Util.fmt(math.abs(d), 1))
+  else
+    against = gainText(r)
+  end
+  local text = string.format(L.AHS_SOON, level, against, num(r.price) and gold(r.price) or "?")
+  local money_ = Scan.GoldText(r.price, money)
+  return sentence(text, money_ ~= L.AHS_GOLD_LITTLE and money_ or nil)
+end
+
+-- One line when nothing found beats what is worn.
+function Scan.NothingText(list)
+  if list.behind then
+    return string.format(L.AHS_NOTHING_BETTER, list.found, tostring(list.behind.name or "?"), Util.fmt(math.abs(list.behind.gain), 1))
+  end
+  return L.AHS_NOTHING_FOUND
+end
+
+-- The items with random stats worth a look of their own: those with a guessed
+-- link that make the picks.
+local function toConfirm(results)
+  local list = Scan.Picks(results)
+  local out = {}
+  for _, p in ipairs(list.picks) do
+    if p.r.how == "built" and #out < CONFIRM_MAX then out[#out + 1] = p.r end
+  end
+  for _, r in ipairs(list.soon) do
+    if r.how == "built" and #out < CONFIRM_MAX then out[#out + 1] = r end
+  end
+  return out
+end
+
+Scan.searches = {}
+local function searchAllowed()
+  local t, kept = now(), {}
+  for _, at in ipairs(Scan.searches) do
+    if t - at < 60 then kept[#kept + 1] = at end
+  end
+  Scan.searches = kept
+  return #kept < SEARCHES_PER_MINUTE
+end
+
+-- Looks up, one at a time, the listings of the items whose link was a guess:
+-- a listing's own link has the real stats and its buyout the real price.
+-- Comparing the guess with it shows in /armory debug whether the guess was right.
+function Scan:Confirm()
+  local run = self.run
+  local AH = C_AuctionHouse
+  local queue = toConfirm(run.results)
+  run.stats.suffix.unconfirmed = #queue
+  if #queue == 0 or not (AH.SendSearchQuery and AH.GetItemSearchResultInfo) then return self:Finish("done") end
+  run.confirmQueue, run.confirmTotal = queue, #queue
+  self:ConfirmNext()
+end
+
+function Scan:ConfirmNext()
+  local run = self.run
+  local r = run.confirmQueue[1]
+  if not r then return self:Finish("done") end
+  if not searchAllowed() then return self:Finish("done") end
+  self:WhenReady(function()
+    local sorts = { { sortOrder = enum("AuctionHouseSortOrder", "Buyout", 4), reverseSort = false } }
+    local ok = pcall(C_AuctionHouse.SendSearchQuery, r.key, sorts, false)
+    if Scan.run ~= run then return end
+    table.remove(run.confirmQueue, 1)
+    if not ok then return Scan:ConfirmNext() end
+    Scan.searches[#Scan.searches + 1] = now()
+    run.sent.search = run.sent.search + 1
+    run.confirming = r
+    expect(run, "search", SEARCH_WAIT, function()
+      run.confirming = nil
+      Scan:ConfirmNext()
+    end)
+    redraw()
+  end)
+end
+
+-- One item's listings arrived: the cheapest with a buyout and a link.
+function Scan:OnListings(key)
+  local run = self.run
+  local r = run.confirming
+  if not r or (key ~= nil and not sameKey(key, r.key)) then return end
+  run.token, run.confirming = nil, nil
+  local AH = C_AuctionHouse
+  local n = math.min(num(safe(AH.GetNumItemSearchResults, r.key)) or 0, 25)
+  local bestLink, bestPrice
+  for i = 1, n do
+    local info = safe(AH.GetItemSearchResultInfo, r.key, i)
+    local price = type(info) == "table" and num(info.buyoutAmount)
+    if price and price > 0 and type(info.itemLink) == "string" and (not bestPrice or price < bestPrice) then
+      bestLink, bestPrice = info.itemLink, price
+    end
+  end
+  if bestLink then
+    local cmp = ns.Items.Compare(bestLink, run.weights, r.equipLoc)
+    if cmp and cmp.delta then
+      local stats = run.stats.suffix
+      stats.confirmed = stats.confirmed + 1
+      stats.unconfirmed = math.max(0, stats.unconfirmed - 1)
+      if math.abs((r.gain or 0) - cmp.delta) > 0.05 then stats.differ = stats.differ + 1 end
+      r.link, r.how, r.score, r.gain, r.price = bestLink, "listing", cmp.score, cmp.delta, bestPrice
+      r.worn = cmp.score - cmp.delta
+      r.carry, r.lose = carriers(bestLink, cmp, r.equipLoc, run.weights)
+      local linked = bestLink:match("|h%[(.-)%]|h")
+      if linked then r.name = linked end
+    end
+  end
+  later(PAUSE, function()
+    if Scan.run == run then Scan:ConfirmNext() end
+  end)
+end
+
+-- Ends the scan early: what was read so far is still scored and kept.
+function Scan:End(reason, detail)
+  local run = self.run
+  if not run then return end
+  run.token, run.wait = nil, nil
+  run.detail = detail
+  if not run.scored and run.pagesRead > 0 then pcall(self.Score, self, true) end
+  self:Finish(reason)
+end
+
+local SAVED_FIELDS = { "id", "link", "name", "q", "icon", "req", "price", "score", "gain", "soon", "worn", "carry", "lose" }
+
+-- Puts the scan away: results for the Gear tab and a record for /armory debug.
+function Scan:Finish(reason)
+  local run = self.run
+  if not run then return end
+  self.run = nil
+  run.ended = reason
+  local stats = run.stats or blankStats()
+  local record = {
+    group = run.group, ended = reason, detail = run.detail, at = run.at, seconds = math.floor(now() - run.started + 0.5),
+    sent = run.sent, pages = run.pages, caps = { PAGES_NOW, PAGES_SOON }, cut = run.cut, read = #run.order,
+    forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, suffix = stats.suffix,
+    scored = run.results and #run.results or 0, throttleWaits = run.throttleWaits, noPaging = run.noPaging,
+    levels = {},
+  }
+  for i, part in ipairs(run.parts) do record.levels[i] = { part.minLevel, part.maxLevel } end
+  -- A scan that read nothing leaves the results of the one before.
+  if run.pagesRead > 0 and run.results then record.kept = self:Save(run, record) end
+  self:Remember(record)
+  redraw()
+end
+
+-- Keeps what the picks are made from: every item worth showing at its price
+-- (so the picks come out the same from what is kept), the best for the next
+-- levels, then the rest by gain; the best item found when none beats what is
+-- worn; and the price of each of the AI's picks for the slot that was found.
+function Scan:Save(run, record)
+  local char = ns.Store:Char()
+  if not char then return 0 end
+  local picks, prices = {}, {}
+  local gear = ns.Store:Result("gear")
+  for _, slot in ipairs(gear and gear.data and gear.data.slots or {}) do
+    if Scan.Group(slot.slot) == run.group then
+      for _, pick in ipairs(slot.picks or {}) do
+        if type(pick.itemId) == "number" then picks[pick.itemId] = true end
+      end
+    end
+  end
+  local keep, seen = {}, {}
+  local function add(r)
+    if r and not seen[r] and #keep < KEEP then
+      seen[r] = true
+      local out = {}
+      for _, field in ipairs(SAVED_FIELDS) do out[field] = r[field] end
+      keep[#keep + 1] = out
+    end
+  end
+  local now, rest = {}, {}
+  for _, r in ipairs(run.results) do
+    if num(r.gain) and r.gain > 0 then
+      if not r.soon and num(r.price) and r.price > 0 then now[#now + 1] = r end
+      rest[#rest + 1] = r
+    end
+  end
+  for _, r in ipairs(worthShowing(now)) do add(r) end
+  table.sort(rest, function(a, b) return a.gain > b.gain end)
+  for _, r in ipairs(rest) do if r.soon then add(r) end end
+  for _, r in ipairs(rest) do add(r) end
+  local list = Scan.Picks(run.results, picks)
+  add(list.behind)
+  for _, r in ipairs(run.results) do
+    if picks[r.id] and r.price and (not prices[r.id] or r.price < prices[r.id]) then prices[r.id] = r.price end
+  end
+  record.worth, record.picks, record.soonPicks = list.worth, #list.picks, #list.soon
+  char.ahScan = char.ahScan or {}
+  char.ahScan[run.group] = { at = run.at, level = run.level, results = keep, prices = prices, scored = #run.results,
+    found = list.found, cut = next(run.cut) and true or nil, ended = run.ended ~= "done" and run.ended or nil }
+  return #keep
+end
+
+function Scan:Remember(record)
+  self.last = record
+  local char = ns.Store:Char()
+  if char then char.ahLast = record end
+end
+
+-- What is kept for a slot's group, or nil.
+function Scan:Kept(slot)
+  local char = ns.Store:Char()
+  local kept = char and char.ahScan and char.ahScan[Scan.Group(slot)]
+  return type(kept) == "table" and kept or nil
+end
+
+function Scan.IsOld(kept)
+  return (time() - (tonumber(kept and kept.at) or 0)) > OLD
+end
+
+-- The price the scan found for one of the AI's picks, and when.
+function Scan:PriceFor(slot, itemId)
+  local kept = self:Kept(slot)
+  local price = kept and type(kept.prices) == "table" and kept.prices[itemId]
+  if price then return price, kept.at end
+  for _, r in ipairs(kept and kept.results or {}) do
+    if r.id == itemId and r.price then return r.price, kept.at end
+  end
+  return nil
+end
+
+-- The last scan's record (this session's, else the one saved), or nil.
+function Scan:Last()
+  if self.last then return self.last end
+  local char = ns.Store:Char()
+  return char and type(char.ahLast) == "table" and char.ahLast or nil
+end
+
+-- Why the last scan of this group stopped, as text, or nil when it finished.
+function Scan:Stopped(slot)
+  local last = self:Last()
+  if not last or last.group ~= Scan.Group(slot) or last.ended == "done" then return nil end
+  return Scan.ReasonText(last)
+end
+
+local REASONS = {
+  closed = "AHS_END_CLOSED", timeout = "AHS_END_TIMEOUT", failure = "AHS_END_FAILURE", throttled = "AHS_END_THROTTLED",
+  interrupted = "AHS_END_INTERRUPTED", error = "AHS_END_ERROR", unavailable = "AHS_END_UNAVAILABLE",
+}
+
+function Scan.ReasonText(record)
+  local key = REASONS[record.ended]
+  if not key then return tostring(record.ended) end
+  if record.ended == "timeout" then return string.format(L[key], PAGE_WAIT) end
+  if record.ended == "error" then return string.format(L[key], tostring(record.detail or "?")) end
+  return L[key]
+end
+
+-- A line about the scan in progress for this slot, or nil.
+function Scan:Progress(slot)
+  local run = self.run
+  if not run or run.group ~= Scan.Group(slot) then return nil end
+  if run.phase == "load" or run.phase == "scored" then return string.format(L.AHS_LOADING, #run.order) end
+  if run.phase == "search" or (run.confirmQueue and run.phase == "throttle") then
+    return string.format(L.AHS_CONFIRMING, (run.confirmTotal or 0) - #(run.confirmQueue or {}), run.confirmTotal or 0)
+  end
+  if run.phase == "throttle" and not run.confirmQueue then
+    return string.format(L.AHS_THROTTLED, run.part, #run.parts)
+  end
+  return string.format(L.AHS_PAGE, run.part, #run.parts, run.pages[run.part] + 1, #run.order)
+end
+
+function Scan:OnEvent(event, ...)
+  local run = self.run
+  if not run then return end
+  local AH = C_AuctionHouse
+  if event == "AUCTION_HOUSE_CLOSED" then
+    self:End("closed")
+  elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then
+    if run.token and (run.phase == "page" or run.phase == "more") then self:OnPage(safe(AH.GetBrowseResults)) end
+  elseif event == "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
+    if run.token and (run.phase == "page" or run.phase == "more") then
+      local added = ...
+      self:OnPage(type(added) == "table" and added or safe(AH.GetBrowseResults))
+    end
+  elseif event == "AUCTION_HOUSE_BROWSE_FAILURE" then
+    if run.phase == "page" or run.phase == "more" then self:End("failure") end
+  elseif event == "AUCTION_HOUSE_THROTTLED_SYSTEM_READY" then
+    if run.wait and run.wait.try then run.wait.try() end
+  elseif event == "ITEM_SEARCH_RESULTS_UPDATED" or event == "ITEM_SEARCH_RESULTS_ADDED" then
+    if run.phase == "search" then self:OnListings(...) end
+  end
+end
+
+Scan.EVENTS = { "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED",
+  "AUCTION_HOUSE_BROWSE_FAILURE", "AUCTION_HOUSE_THROTTLED_SYSTEM_READY", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }
+
+-- /armory debug -------------------------------------------------------------------
+
+local NOT_SCORED = { notLoaded = "not loaded by the game", noStats = "no stats from the game", noWeights = "nothing the weights count",
+  twoHand = "off hand while a two-hander is worn" }
+local DROPPED = { slot = "other slot", unknown = "kind unreadable", quality = "below uncommon", level = "level outside the range", kind = "kind not usable" }
+
+local function counts(t, names)
+  local parts = {}
+  for key, n in pairs(t or {}) do parts[#parts + 1] = string.format("%s %d", names[key] or key, n) end
+  table.sort(parts)
+  return #parts > 0 and table.concat(parts, ", ") or "none"
+end
+
+local function total(t)
+  local n = 0
+  for _, v in pairs(t or {}) do n = n + (tonumber(v) or 0) end
+  return n
+end
+
+-- One line about the last scan: what was sent and read, what was scored and
+-- why the rest was not, whether the cap cut it and how it ended.
+function Scan.Diagnose()
+  local r = Scan:Last()
+  if not r then return "auction scan: none yet" end
+  local sent, pages, caps = r.sent or {}, r.pages or {}, r.caps or { PAGES_NOW, PAGES_SOON }
+  local levels = {}
+  for i, lv in ipairs(r.levels or {}) do levels[i] = string.format("%d-%d %s", lv[1], lv[2], i == 1 and "usable" or "any usable kind") end
+  local cut = {}
+  for _, k in ipairs({ "now", "soon", "time" }) do
+    if r.cut and r.cut[k] then cut[#cut + 1] = k == "time" and "time limit" or (k .. " part") end
+  end
+  local s = r.suffix or {}
+  local line = string.format("auction scan (%s, %s): %s in %ds; levels %s; sent %d (browse %d, more pages %d, item searches %d); "
+    .. "pages read %d (now %d of %d, soon %d of %d); cut by the cap: %s; items read %d, for this slot %d (left out: %s); "
+    .. "scored %d, not scored %d (%s); random-stat items %d (sample link %d, built link %d, confirmed by a listing %d, built score was off %d, not confirmed %d); "
+    .. "throttle waits %d; worth showing %d, picks %d (+%d for the next levels); kept %s",
+    tostring(r.group), Util.ago(r.at, L), r.ended == "done" and "finished" or ("ended: " .. Scan.ReasonText(r)), r.seconds or 0,
+    #levels > 0 and table.concat(levels, ", ") or "?",
+    (sent.browse or 0) + (sent.more or 0) + (sent.search or 0), sent.browse or 0, sent.more or 0, sent.search or 0,
+    (pages[1] or 0) + (pages[2] or 0), pages[1] or 0, caps[1], pages[2] or 0, caps[2],
+    #cut > 0 and table.concat(cut, ", ") or "no", r.read or 0, r.forSlot or 0, counts(r.dropped, DROPPED),
+    r.scored or 0, total(r.notScored), counts(r.notScored, NOT_SCORED),
+    s.total or 0, s.sample or 0, s.built or 0, s.confirmed or 0, s.differ or 0, s.unconfirmed or 0,
+    r.throttleWaits or 0, r.worth or 0, r.picks or 0, r.soonPicks or 0, r.kept and tostring(r.kept) or "nothing (the results before stay)")
+  if r.noPaging then line = line .. "; this client gives one page only (no HasFullBrowseResults or RequestMoreBrowseResults)" end
+  return line
+end

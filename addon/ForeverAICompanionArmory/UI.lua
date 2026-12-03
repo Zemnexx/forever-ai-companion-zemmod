@@ -896,6 +896,8 @@ end
 local FONTS = { h = "GameFontNormal", p = "GameFontHighlight", note = "GameFontHighlight" }
 local ACTIONS = {
   auction = function() if ns.Auction then ns.Auction:Search() end end,
+  -- One slot's search at the auction house; arg: the slot.
+  ahslot = function(slot) if ns.AuctionScan then ns.AuctionScan:Start(slot) UI:Refresh() end end,
   onebutton = function() UI:ShowOneButton() end,
 }
 
@@ -972,14 +974,17 @@ function UI:Render(blocks)
       b.right:SetText(tostring(block.right or ""))
       y = y + 23
     elseif kind == "action" then
-      local a = take(self, "action", function() return button(body, "", 260, function(self) if self.run then self.run() end end) end)
+      local a = take(self, "action", function() return button(body, "", 260, function(self) if self.run then self.run(self.arg) end end) end)
       a:ClearAllPoints()
-      a:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y - 4)
+      -- A small one (a slot's search) sits close under the rows it belongs to.
+      local small = block.small and true or false
+      a:SetPoint("TOPLEFT", body, "TOPLEFT", 0, -y - (small and 2 or 4))
+      a:SetHeight(small and 20 or 24)
       a:SetText(tostring(block.text or ""))
-      a:SetWidth(math.max(160, (a:GetTextWidth() or 120) + 30))
-      a.run = ACTIONS[block.id]
+      a:SetWidth(math.min(bw, math.max(small and 120 or 160, (a:GetTextWidth() or 120) + 30)))
+      a.run, a.arg = ACTIONS[block.id], block.arg
       if block.disabled then a:Disable() else a:Enable() end
-      y = y + 34
+      y = y + (small and 26 or 34)
     elseif kind == "gap" then
       y = y + 10
     end

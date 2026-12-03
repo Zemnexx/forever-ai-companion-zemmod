@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.8.0 (addon 1.17.1)
+
+Upgrades from the auction house, slot by slot (the Armory's addon 0.7.0). The app itself is unchanged apart from the Armory it carries.
+
+### Added
+
+- **Search the auction house for a slot.** With the auction window open, each slot of the Armory's Gear tab has a button that searches for everything your character can wear there from 10 levels below you up to your level, and for the next two levels. It works in the addon alone, so it needs no AI request, but it needs a gear analysis first: the scores come from that plan's stat weights.
+- **3 to 7 picks by budget, each with a reason.** What was found is scored against what you wear, and the picks are shown from cheapest to most expensive: always the cheapest real upgrade, the best value per gold and the biggest upgrade, with steps between them where the extra gold buys a real gain. Each has one sentence: how much better it is, which stats carry that, how it stands against the cheaper pick, and what it costs against your gold.
+- **What to save for.** One or two items for the next two levels are shown with the level they need and how they compare with the best you can wear now.
+- An item the AI already suggested for the slot shows the price found on its own row. Results are kept per character with their age and marked as old after a day.
+
+### Not run in the game yet
+
+Tested against a stand-in only. Nothing is ever bid on or bought. `/armory debug` has a line for the last search that says what was sent, read, scored and left out, and how it ended.
+
 ## 2.7.0 (addon 1.17.1)
 
 One Button profiles that check buffs during a fight (the Armory's addon 0.6.0, for Forever One Button 1.1.4-zm13 or newer). It comes from the owner's test of 2.6.0, where One Button suggested a seal swap almost always because it could not read the stacks the swap waits for.

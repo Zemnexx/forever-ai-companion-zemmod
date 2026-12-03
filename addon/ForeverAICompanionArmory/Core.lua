@@ -147,6 +147,10 @@ on(ns.Auction.EVENTS, function(event)
   ns.Auction:OnEvent(event)
 end)
 
+on(ns.AuctionScan.EVENTS, function(event, ...)
+  ns.AuctionScan:OnEvent(event, ...)
+end)
+
 frame:SetScript("OnEvent", function(_, event, ...)
   for _, fn in ipairs(byEvent[event] or {}) do
     local ok, err = pcall(fn, event, ...)
@@ -186,6 +190,8 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     local api = ns.Advisor.API()
     local ok, lines = pcall(function() return api and api.Diagnose and api.Diagnose() or nil end)
     for _, line in ipairs(ok and type(lines) == "table" and lines or {}) do Util.chat(tostring(line)) end
+    local scanned, scan = pcall(ns.AuctionScan.Diagnose)
+    Util.chat(scanned and scan or ("auction scan: " .. tostring(scan)))
     local exported, line = pcall(ns.OneButton.Diagnose)
     Util.chat(exported and line or ("one button: " .. tostring(line)))
     if Core.lastError then Util.chat("last error: " .. Core.lastError) end
