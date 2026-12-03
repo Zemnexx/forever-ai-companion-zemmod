@@ -60,6 +60,13 @@ function Advisor.Tracked()
   return ok and type(section) == "table" and section or nil
 end
 
+-- What the slot searches at the auction house found (AuctionScan.lua), or
+-- nil; a failure there never stops a request.
+function Advisor.Finds()
+  local ok, section = pcall(ns.AuctionScan.Finds)
+  return ok and type(section) == "table" and section or nil
+end
+
 local REQUESTS = {
   talents = {
     only = with("gear"), timeout = WAIT,
@@ -68,7 +75,8 @@ local REQUESTS = {
   },
   gear = {
     only = with("gear", "emptySlots", "inventory", "bank", "professions", "reputations", "lockouts", "auctionPrices"), timeout = WAIT,
-    sections = function() return { talents = ns.Scan.Talents(), seen = ns.Scan.Seen() } end,
+    -- The character's gold is in the main addon's "character" section already.
+    sections = function() return { talents = ns.Scan.Talents(), seen = ns.Scan.Seen(), auction_finds = Advisor.Finds() } end,
   },
   rotation = {
     only = with("gear", "buffs", "pet"), timeout = WAIT,

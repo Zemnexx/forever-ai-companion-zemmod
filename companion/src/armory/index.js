@@ -25,7 +25,7 @@ import { playerLang } from '../prompt.js';
 import { buildArmoryMessage, buildArmorySystem, repairMessage } from './prompts.js';
 import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
-import { equippable, leftOut, shapeGear } from './gear.js';
+import { auctionFinds, equippable, leftOut, shapeGear } from './gear.js';
 import { baselineOf, fitRotation, keepFromRun, oneButtonLists, runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
 import { accountTalents, aurasForPrompt, namedBuffs, talentNames, trackedForPrompt } from './accounting.js';
@@ -210,6 +210,8 @@ const handlers = {
   },
 
   async gear({ ctx, profile, system, ai, kept, ids, log }) {
+    // The Armory's own auction house searches: items on sale now, already scored.
+    const finds = auctionFinds(ctx.armory_auction_finds);
     const data = {
       request: profile,
       ...pick(ctx, [...BASE, 'gear', 'emptySlots', 'professions', 'reputations', 'lockouts', 'auctionPrices', 'armory_seen']),
@@ -217,9 +219,10 @@ const handlers = {
       bank: ctx.bank?.items ? { seenAt: ctx.bank.seenAt, items: equippable(ctx.bank.items) } : undefined,
       talents: takenTalents(ctx.armory_talents) || undefined,
       armory_weights: kept?.weights || undefined,
+      armory_auction_finds: finds,
     };
     const plan = (await converse(ai, system('gear'), data, (raw) => {
-      const result = shapeGear(raw, { without: profile.without });
+      const result = shapeGear(raw, { without: profile.without, finds });
       const picks = result.slots.reduce((n, s) => n + s.picks.length, 0);
       return { result: picks || result.summary ? result : null, score: picks, retry: picks ? null : ['"slots" has no usable picks'] };
     }, { kind: 'gear', log })).result;

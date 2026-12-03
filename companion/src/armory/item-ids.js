@@ -95,6 +95,8 @@ function knownIds(ctx) {
   add(ctx?.inventory);
   add(ctx?.bank?.items);
   add(ctx?.armory_seen);
+  // Items the Armory found at the auction house: their ids came from the game.
+  for (const g of list(ctx?.armory_auction_finds)) add(g?.picks);
   return known;
 }
 

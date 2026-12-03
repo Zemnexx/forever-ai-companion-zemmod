@@ -11,7 +11,8 @@
 --     link, spell, quality,                    spell = spell id (hover), talent = talent id (hover;
 --     talent, talentTo, compact }              talentTo = the rank planned there), compact = one tight line
 --   { t = "bar", label, value, right }         a bar filled to value (0-100)
---   { t = "action", text, id }                 a button; UI.lua knows what each id does
+--   { t = "action", text, id, arg, small }     a button; UI.lua knows what each id does (arg: passed to it)
+--   { t = "buttons", items }                   small buttons side by side, wrapping: items = { { text, id, arg, disabled } }
 --   { t = "gap" }
 local _, ns = ...
 local L = ns.L
@@ -231,6 +232,10 @@ local function pickRow(pick, weights, slot)
       sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(scanned) or "?", Util.ago(scannedAt, L))
       local money = Util.num(Util.safe(GetMoney))
       if money and scanned > money then sub[#sub + 1] = L.AHS_CANNOT_AFFORD end
+    elseif Util.num(pick.price) then
+      -- The app took this pick from the slot searches sent with the request
+      -- and checked it against them: the price is the search's, not the AI's.
+      sub[#sub + 1] = string.format(L.AH_PRICE_FOUND, Util.money(pick.price) or "?", Util.ago(ns.Store:Result("gear").at, L))
     elseif type(price) == "table" and price.unit then
       sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(price.unit) or "?", tostring(price.seenAt or ""))
     elseif found and found.unit then
@@ -338,6 +343,72 @@ local function scanBlocks(blocks, slot, weights)
   end
 end
 
+-- What is worn in a slot, with its score, or that nothing is.
+local function wornRow(blocks, slot, weights)
+  local worn = ns.Items.Equipped(slot)
+  if worn then
+    local score = weights and ns.Items.Score(worn, weights)
+    add(blocks, { t = "row", link = worn, title = Util.clean(worn) or "?", sub = L.WEARING, right = score and Util.fmt(score, 1) or nil, rightColor = "muted", dim = true })
+  else
+    add(blocks, { t = "p", text = L.SLOT_EMPTY, color = "muted" })
+  end
+end
+
+-- Every slot group the auction house can be searched for, in the tab's order.
+local SCAN_GROUPS = { "head", "neck", "shoulder", "back", "chest", "wrist", "hands", "waist", "legs", "feet",
+  "finger", "trinket", "mainHand", "offHand", "ranged" }
+-- The slot a group is searched and shown by.
+local GROUP_SLOT = { finger = "finger1", trinket = "trinket1" }
+
+local function groupTitle(group)
+  if group == "finger" then return L.AHS_SLOT_RINGS end
+  if group == "trinket" then return L.AHS_SLOT_TRINKETS end
+  return L["SLOT_" .. group:upper()]
+end
+
+-- Slots the gear plan did not list. Every group is offered: no class is
+-- left without something for the ranged slot (a bow, gun, thrown weapon,
+-- wand, libram, idol or totem) or the off hand (an item held there), so the
+-- addon cannot tell one is useless without guessing. A group searched before,
+-- or being searched, gets a block like a listed slot (shown also while the
+-- auction house is closed); the others a small button each, in a row.
+local function otherSlots(blocks, listed, weights)
+  local Scan = ns.AuctionScan
+  if not Scan then return end
+  local open = ns.Auction and ns.Auction:IsOpen()
+  local withBlock, buttons = {}, {}
+  for _, group in ipairs(SCAN_GROUPS) do
+    if not listed[group] then
+      local slot = GROUP_SLOT[group] or group
+      if Scan:Kept(slot) or Scan:Progress(slot) or Scan:Stopped(slot) then
+        withBlock[#withBlock + 1] = group
+      elseif open then
+        buttons[#buttons + 1] = group
+      end
+    end
+  end
+  if #withBlock == 0 and #buttons == 0 then return end
+  add(blocks, { t = "h", text = L.AHS_OTHER_SLOTS })
+  for _, group in ipairs(withBlock) do
+    local slot = GROUP_SLOT[group] or group
+    add(blocks, { t = "p", text = groupTitle(group), color = "gold" })
+    wornRow(blocks, slot, weights)
+    if group == "finger" or group == "trinket" then wornRow(blocks, group .. "2", weights) end
+    scanBlocks(blocks, slot, weights)
+  end
+  if #buttons == 0 then return end
+  if not weights then
+    return add(blocks, { t = "action", id = "ahslot", text = L.AHS_NEED_WEIGHTS, disabled = true, small = true })
+  end
+  local busy = Scan:Running() or ns.Auction:Busy()
+  local items = {}
+  for i, group in ipairs(buttons) do
+    items[i] = { id = "ahslot", arg = GROUP_SLOT[group] or group, text = groupTitle(group), disabled = busy }
+  end
+  add(blocks, { t = "buttons", items = items })
+  if busy then add(blocks, { t = "p", text = L.AHS_OTHER_BUSY, color = "muted" }) end
+end
+
 -- Stat weights as "Strength 2.2 · Agility 1.4", heaviest first.
 function Panels.WeightsText(weights)
   local keys = {}
@@ -417,13 +488,7 @@ function Panels.Gear()
     -- A slot whose every pick came from what is left out now has nothing to show.
     if #picks > 0 then
       add(blocks, { t = "h", text = L["SLOT_" .. tostring(slot.slot):upper()] })
-      local worn = ns.Items.Equipped(slot.slot)
-      if worn then
-        local score = weights and ns.Items.Score(worn, weights)
-        add(blocks, { t = "row", link = worn, title = Util.clean(worn) or "?", sub = L.WEARING, right = score and Util.fmt(score, 1) or nil, rightColor = "muted", dim = true })
-      else
-        add(blocks, { t = "p", text = L.SLOT_EMPTY, color = "muted" })
-      end
+      wornRow(blocks, slot.slot, weights)
       for _, pick in ipairs(picks) do add(blocks, pickRow(pick, weights, slot.slot)) end
       -- Both rings (and both trinkets) share one search: shown once, under the first.
       local group = ns.AuctionScan and ns.AuctionScan.Group(slot.slot)
@@ -433,6 +498,7 @@ function Panels.Gear()
       end
     end
   end
+  otherSlots(blocks, searched, weights)
   notes(blocks, data.notes, L.NOTES)
   return blocks
 end

@@ -985,6 +985,25 @@ function UI:Render(blocks)
       a.run, a.arg = ACTIONS[block.id], block.arg
       if block.disabled then a:Disable() else a:Enable() end
       y = y + (small and 26 or 34)
+    elseif kind == "buttons" then
+      -- Small buttons side by side, onto the next line when the row is full.
+      local x, rowY = 0, y
+      for _, item in ipairs(block.items or {}) do
+        local a = take(self, "action", function() return button(body, "", 260, function(self) if self.run then self.run(self.arg) end end) end)
+        a:SetHeight(20)
+        a:SetText(tostring(item.text or ""))
+        local w = math.max(70, (a:GetTextWidth() or 60) + 24)
+        a:SetWidth(w)
+        if x > 0 and x + w > bw then
+          x, rowY = 0, rowY + 24
+        end
+        a:ClearAllPoints()
+        a:SetPoint("TOPLEFT", body, "TOPLEFT", x, -rowY - 2)
+        a.run, a.arg = ACTIONS[item.id], item.arg
+        if item.disabled then a:Disable() else a:Enable() end
+        x = x + w + 4
+      end
+      y = rowY + 26
     elseif kind == "gap" then
       y = y + 10
     end

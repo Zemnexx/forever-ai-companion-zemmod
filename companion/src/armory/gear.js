@@ -72,10 +72,76 @@ function cleanPick(raw) {
   return pick;
 }
 
+// What the Armory's slot searches at the auction house found
+// (armory_auction_finds), checked and bounded like any input: per slot group
+// searched in the last day, its picks with the Armory's own numbers.
+const FIND_SLOTS = [...SLOTS.filter((s) => !/[12]$/.test(s)), 'finger', 'trinket'];
+const FIND_ROLES = ['cheapest', 'value', 'biggest', 'step', 'soon'];
+const MAX_FIND_GROUPS = 15;
+const MAX_FINDS = 9;
+const nameKey = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+const findCount = (v, max) => {
+  const n = num(v);
+  return n !== null && n >= 0 && n <= max ? n : undefined;
+};
+export function auctionFinds(raw) {
+  const out = [];
+  for (const g of list(raw)) {
+    const slot = str(g?.slot, 20);
+    if (!FIND_SLOTS.includes(slot) || out.some((x) => x.slot === slot)) continue;
+    const age = findCount(g.ageHours, 24);
+    if (age === undefined) continue;
+    const picks = [];
+    for (const f of list(g.picks)) {
+      const itemId = num(f?.itemId);
+      const name = str(f?.name, 80);
+      const price = num(f?.price);
+      if (!name || itemId === null || !Number.isInteger(itemId) || itemId <= 0 || itemId >= 10000000) continue;
+      if (price === null || price <= 0 || price > 1e10) continue;
+      const roles = str(f.role, 40).split(',').filter((r) => FIND_ROLES.includes(r));
+      picks.push({
+        itemId, name, reqLevel: findCount(f.reqLevel, 100), price: Math.round(price),
+        score: num(f.score) ?? undefined, gain: num(f.gain) ?? undefined, role: roles.join(',') || 'step',
+      });
+      if (picks.length >= MAX_FINDS) break;
+    }
+    if (picks.length) out.push({ slot, ageHours: Math.round(age * 10) / 10, level: findCount(g.level, 100), picks });
+    if (out.length >= MAX_FIND_GROUPS) break;
+  }
+  return out.length ? out : undefined;
+}
+
+// Money in the text of a note ("12g 50s", "3 gold"): the AI's own idea of a
+// price, which is not shown for an item the searches did not find.
+const MONEY_TEXT = /\d+\s*(g|gold|s|silver|c|copper)\b/i;
+
+// A pick the AI says comes from the auction house. In the finds (same item
+// id and name): the finds' price, which the program trusts, goes with it.
+// Not in them: whatever price the AI wrote is dropped, and the pick is
+// checked like any other (its id against the game).
+function auctionPrice(pick, finds) {
+  if (!(pick.auction || pick.source.type === 'auction')) return;
+  const found = pick.itemId && finds.get(pick.itemId);
+  if (found && nameKey(found.name) === nameKey(pick.name)) {
+    pick.price = found.price;
+    pick.auction = true;
+    pick.source.type = 'auction';
+    return;
+  }
+  if (pick.source.note && MONEY_TEXT.test(pick.source.note)) pick.source.note = undefined;
+}
+
 // The data the addon gets for a gear plan. `raw`: the AI's parsed answer.
 // `without`: sources the player left out; a pick from one of them is dropped,
-// whatever the AI made of the instruction.
-export function shapeGear(raw, { without = [] } = {}) {
+// whatever the AI made of the instruction. `finds`: auctionFinds() of the
+// request, or undefined.
+export function shapeGear(raw, { without = [], finds } = {}) {
+  const found = new Map();
+  for (const g of list(finds)) {
+    for (const f of g.picks) {
+      if (!found.has(f.itemId) || f.price < found.get(f.itemId).price) found.set(f.itemId, f);
+    }
+  }
   const bySlot = new Map();
   for (const entry of list(raw?.slots)) {
     const slot = slotName(entry?.slot);
@@ -84,6 +150,8 @@ export function shapeGear(raw, { without = [] } = {}) {
     for (const p of list(entry.picks)) {
       const pick = cleanPick(p);
       if (pick && without.includes(pick.source.type)) continue;
+      // Only with finds: a request from an older addon is shaped as before.
+      if (pick && finds) auctionPrice(pick, found);
       if (pick && picks.length < MAX_PICKS && !picks.some((x) => x.name.toLowerCase() === pick.name.toLowerCase())) picks.push(pick);
     }
     if (picks.length) bySlot.set(slot, picks);

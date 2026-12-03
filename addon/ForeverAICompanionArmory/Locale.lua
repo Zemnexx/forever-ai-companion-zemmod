@@ -193,6 +193,11 @@ local L = {
   AHS_SOON_LESS = "%s less than the best you can wear now",
   AHS_NOTHING_BETTER = "Nothing of the %d items found beats what you wear: the best, %s, is %s behind.",
   AHS_NOTHING_FOUND = "No item for this slot was found in your level range.",
+  AHS_OTHER_SLOTS = "Other slots at the auction house",
+  AHS_OTHER_BUSY = "Another search is running: wait for it to finish.",
+  AHS_SLOT_RINGS = "Rings",
+  AHS_SLOT_TRINKETS = "Trinkets",
+  AH_PRICE_FOUND = "auction house: %s (found by your search, %s)",
   -- How sure the AI is of an item the game has not checked. "Confirmed" is
   -- not among them: only the game confirms an item, and then its score shows.
   CONFIDENCE_HIGH = "from a source",

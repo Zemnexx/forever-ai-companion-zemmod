@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.9.0 (addon 1.17.1)
+
+The auction house search reaches every slot, and what it finds goes into the next gear plan (the Armory's addon 0.8.0). The owner tried 2.8.0 in the game: the search works against the real auction house, is almost instant and gives good recommendations.
+
+### Added
+
+- **What your searches found goes to the AI with the next gear analysis** (`armory_auction_finds`): the picks of every slot searched in the last day, with their real prices and the Armory's scores. The AI is told to use one in a slot's picks when it beats its own at a price you can afford, to spread your gold over the slots instead of taking the dearest find everywhere, and to say when something for the next levels is worth saving for.
+- **A price only for what your search found.** A pick the AI says is from the auction house gets a price only when that item is in the finds that were sent, and the price shown is the one your search read, never the AI's. A money amount the AI writes for any other item is left out.
+- **Search a slot your gear plan did not list.** Under the plan's slots, the Gear tab has a row of buttons for the other slots while the auction house is open. A searched slot gets its own block with what you wear there and the picks.
+
+### Not run in the game yet
+
+Both additions were tested against stand-ins only. Whether the AI uses the finds as told will show in the first gear analysis after a search.
+
 ## 2.8.0 (addon 1.17.1)
 
 Upgrades from the auction house, slot by slot (the Armory's addon 0.7.0). The app itself is unchanged apart from the Armory it carries.

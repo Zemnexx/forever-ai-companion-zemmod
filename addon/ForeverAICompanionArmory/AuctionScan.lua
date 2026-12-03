@@ -1045,6 +1045,48 @@ function Scan:PriceFor(slot, itemId)
   return nil
 end
 
+-- What the slot searches found, for the next gear analysis
+-- (armory_auction_finds): per slot group searched within the last day, when
+-- (hours ago), the character's level then, and the picks as the tab shows
+-- them, with their roles. The AI's own picks of the last plan are not left
+-- out here as they are in the tab: the next plan may not have them.
+-- Bounds: 15 groups (all there are), 7 budget picks and 2 for the next
+-- levels each, names cut to 80 characters: about 135 items at most.
+local ROLE_NAMES = { cheapest = "cheapest", value = "value", biggest = "biggest" }
+function Scan.Finds()
+  local char = ns.Store:Char()
+  local all = char and char.ahScan
+  if type(all) ~= "table" then return nil end
+  local groups = {}
+  for group in pairs(all) do groups[#groups + 1] = group end
+  table.sort(groups)
+  local out = {}
+  for _, group in ipairs(groups) do
+    local kept = all[group]
+    local age = type(kept) == "table" and (time() - (tonumber(kept.at) or 0)) / 3600
+    if age and age >= 0 and age * 3600 <= OLD then
+      local list = Scan.Picks(kept.results)
+      local picks = {}
+      local function item(r, role)
+        return { itemId = r.id, name = type(r.name) == "string" and r.name:sub(1, 80) or nil, reqLevel = num(r.req), price = num(r.price),
+          score = num(r.score) and Util.round(r.score, 1), gain = num(r.gain) and Util.round(r.gain, 1), role = role }
+      end
+      for _, p in ipairs(list.picks) do
+        local roles = {}
+        for _, k in ipairs({ "cheapest", "value", "biggest" }) do
+          if p.roles[k] then roles[#roles + 1] = ROLE_NAMES[k] end
+        end
+        picks[#picks + 1] = item(p.r, #roles > 0 and table.concat(roles, ",") or "step")
+      end
+      for _, r in ipairs(list.soon) do picks[#picks + 1] = item(r, "soon") end
+      if #picks > 0 then
+        out[#out + 1] = { slot = group, ageHours = Util.round(age, 1), level = num(kept.level), picks = picks }
+      end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 -- The last scan's record (this session's, else the one saved), or nil.
 function Scan:Last()
   if self.last then return self.last end
