@@ -11,14 +11,17 @@
 // turn-in order; the hearthstone stays only for a real long skip; a stop the
 // AI neither used nor left out on purpose is added at the end, marked.
 import { ask as askProvider } from './providers.js';
+import { DEFAULTS } from './config.js';
 import { err, t } from './i18n.js';
 
 export const ROUTE_PLUGIN = 'route';
-export const MAX_STEPS = 60;           // steps in one route (as Route.MAX_STEPS)
+export const MAX_STEPS = 25;           // steps in one route: about an hour (as Route.MAX_STEPS)
+export const RETRY_STEPS = 15;         // ...when a first answer was cut off and is asked for again
 export const HEARTH_MIN_YARDS = 3000;  // a hearthstone skip shorter than this is walked or flown
 export const HEARTH_READY_MIN = 5;     // minutes of cooldown still counted as ready
-export const REASON_MAX = 140;         // characters of a step's reason
+export const REASON_MAX = 100;         // characters of a step's reason (10 words asked)
 export const ADVICE_MAX = 320;         // characters of the advice
+export const HOW_MAX = 220;            // characters of a step's "how to get there"
 export const MAX_LEFT_OUT = 20;
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
@@ -48,6 +51,18 @@ function firstObject(text, from = 0) {
   return null;
 }
 
+// True when `text` opens an object it never closes: what an answer cut off
+// in the middle of its JSON looks like.
+export function opensUnclosed(text) {
+  const s = String(text || '');
+  for (let at = 0; s.indexOf('{', at) >= 0;) {
+    const found = firstObject(s, at);
+    if (!found) return true;
+    at = found.end;
+  }
+  return false;
+}
+
 export function extractJson(text) {
   const s = String(text || '');
   let best = null;
@@ -75,7 +90,7 @@ const list = (v) => (Array.isArray(v) ? v : []);
 // control characters, cut at a word with "..." past `max`.
 export function plainText(v, max) {
   if (typeof v !== 'string') return '';
-  let s = v.replace(/\|/g, '').replace(/\{\{|\}\}/g, '').replace(/[*_`#]/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  let s = v.replace(/\|c[0-9a-fA-F]{8}/g, '').replace(/\|r/g, '').replace(/\|/g, '').replace(/\{\{|\}\}/g, '').replace(/[*_`#]/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   if (s.length <= max) return s;
   const cut = s.slice(0, max - 3);
   const space = cut.lastIndexOf(' ');
@@ -195,6 +210,7 @@ export function checkPlan(answer, plan) {
   const dropped = new Map();
   const drop = (why, n = 1) => dropped.set(why, (dropped.get(why) || 0) + n);
   const reason = (s) => plainText(s?.why ?? s?.reason, REASON_MAX) || undefined;
+  const how = (s) => plainText(s?.how, HOW_MAX) || undefined;
   const seen = new Set();
   let steps = [];
   for (const s of list(answer?.steps).slice(0, MAX_STEPS * 3)) {
@@ -206,20 +222,20 @@ export function checkPlan(answer, plan) {
       else if (seen.has(st.id)) drop('duplicate');
       else {
         seen.add(st.id);
-        steps.push({ kind: st.kind, stop: st.id, why: reason(s) });
+        steps.push({ kind: st.kind, stop: st.id, why: reason(s), how: how(s) });
       }
     } else if (kind === 'fly') {
       const a = flights.get(Number(s.from));
       const b = flights.get(Number(s.to));
       if (!a || !b) drop('unknown flight point');
       else if (a.id === b.id) drop('same flight point');
-      else steps.push({ kind: 'fly', from: Number(a.id), to: Number(b.id), why: reason(s) });
+      else steps.push({ kind: 'fly', from: Number(a.id), to: Number(b.id), why: reason(s), how: how(s) });
     } else if (kind === 'hearth') {
-      steps.push({ kind: 'hearth', why: reason(s) });
+      steps.push({ kind: 'hearth', why: reason(s), how: how(s) });
     } else if (kind === 'travel') {
       const zone = typeof s.zone === 'string' && zones.get(s.zone.toLowerCase());
       if (!zone) drop('unknown zone');
-      else steps.push({ kind: 'travel', zone, why: reason(s) });
+      else steps.push({ kind: 'travel', zone, why: reason(s), how: how(s) });
     } else if (QUEST_KINDS.has(kind)) {
       drop('unknown stop');
     } else {
@@ -282,6 +298,8 @@ export function buildRouteSystem(lang = 'en') {
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "localOrder": the order the addon worked out by distance. Improve it.
 - "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options.
+- "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
+The stops are already limited to about an hour of play near the character.
 
 ## Rules
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
@@ -290,7 +308,8 @@ export function buildRouteSystem(lang = 'en') {
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
 - Use the hearthstone only for a real long-distance skip (another zone, far beyond a short ride or flight) when "cooldownMin" is 0, and only when there is quest work to do at the bind point. Never use it just to go back and hand quests in: that is the player's choice.
-- Plan about one hour of play: the current zone and the zones the quest log points to. If it is time to move on to another zone after this, say which in the advice.
+- Plan about one hour of play, at most ${MAX_STEPS} steps: the current zone and the nearest zones the quest log points to. If it is time to move on to another zone after this, say which in the advice.
+- For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights". A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from. No invented NPCs or places: when unsure, give the direction and what to look for.
 - Leave out stops that do not fit that hour or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
 - ${LANGUAGE[lang] || LANGUAGE.en}
 
@@ -298,11 +317,11 @@ export function buildRouteSystem(lang = 'en') {
 Only one JSON object, no other text:
 {"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"..."}
 Steps, in order:
-- {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"..."}
-- {"kind":"fly","from":<flight point id>,"to":<flight point id>,"why":"..."}
-- {"kind":"hearth","why":"..."}
-- {"kind":"travel","zone":"<a zone name from the data>","why":"..."}
-"why": one short sentence (15 words at most) saying why this step comes here. "advice": one or two sentences, for example when to move on and to which zone.`;
+- {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"...","how":"..."}
+- {"kind":"fly","from":<flight point id>,"to":<flight point id>,"why":"...","how":"..."}
+- {"kind":"hearth","why":"...","how":"..."}
+- {"kind":"travel","zone":"<a zone name from the data>","why":"...","how":"..."}
+"why": 10 words at most, saying why this step comes here. "how": 35 words at most. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
 }
 
 // The message with the data.
@@ -313,8 +332,44 @@ export function buildRouteMessage(plan, character = {}) {
   return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(plan)}`;
 }
 
+// The chat's AI with the route's own room for an answer and patience
+// (config "route"): the output limit reaches the Claude API (max_tokens), the
+// OpenAI-compatible API (max_completion_tokens or max_tokens, providers.js)
+// and Claude Code (CLAUDE_CODE_MAX_OUTPUT_TOKENS). Codex has no output limit
+// to set: only the timeout applies there. No web search: everything the AI
+// needs is in the data.
+export function routeConfig(cfg = {}) {
+  const r = { ...DEFAULTS.route, ...(cfg.route || {}) };
+  return {
+    ...cfg,
+    webSearch: false,
+    timeoutMs: r.timeoutMs,
+    anthropic: { ...(cfg.anthropic || {}), maxTokens: r.maxTokens },
+    openai: { ...(cfg.openai || {}), maxTokens: r.maxTokens },
+    claudeCode: { ...(cfg.claudeCode || {}), maxTokens: r.maxTokens },
+    codex: { ...(cfg.codex || {}) },
+  };
+}
+
+// What is added to the message when a first answer was cut off.
+export const RETRY_NOTE = `Your previous answer was too long and was cut off. Answer again, shorter: at most ${RETRY_STEPS} steps, "why" of 6 words at most, "how" of 20 words at most, and at most 5 entries in "leftOut".`;
+
+// One line for the app's log about an answer that was not used: enough to
+// tell a cut-off answer from one that was not JSON. Only its end is shown.
+export function unusedLine(reply, attempt) {
+  const text = String(reply?.text || '');
+  const cut = reply?.truncated ? 'yes (the provider said so)' : opensUnclosed(text) ? 'probably (an object never closed)' : 'no';
+  return `Route: answer ${attempt} not used. ${text.length} characters, cut off: ${cut}, ends with: ${text.replace(/[\r\n]+/g, ' ').slice(-120)}`;
+}
+
+const sumUsage = (a, b) => (a && b ? { input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output } : a || b || null);
+
 // The plugin: createRoute({ ask }) -> { name, handle(req, env) }. `ask` is
 // the provider call (providers.js), replaceable in tests.
+//
+// At most two requests: when the first answer was cut off by the output limit
+// (the provider said so, or its JSON never closes), it is asked once more
+// for a shorter route; any other unusable answer is not asked again.
 export function createRoute({ ask = askProvider } = {}) {
   return {
     name: ROUTE_PLUGIN,
@@ -322,23 +377,39 @@ export function createRoute({ ask = askProvider } = {}) {
       const plan = req.context?.route_plan;
       if (!plan || typeof plan !== 'object' || !Array.isArray(plan.stops)) throw err('routeNoPlan');
       const lang = env.lang || 'en';
-      // No web search: everything the AI needs is in the data, and it is quicker.
-      const cfg = { ...(env.cfg || {}), webSearch: false };
-      const reply = await ask(cfg, buildRouteSystem(lang), [{ role: 'user', content: buildRouteMessage(plan, req.context?.character || {}) }], req);
-      const json = extractJson(reply?.text);
-      if (!json || !Array.isArray(json.steps)) {
-        env.log?.(`Route: answer not used (${String(reply?.text || '').length} characters, no JSON with "steps").`);
-        throw err('routeUnusable');
+      const cfg = routeConfig(env.cfg || {});
+      const system = buildRouteSystem(lang);
+      const message = buildRouteMessage(plan, req.context?.character || {});
+      let usage = null;
+      let cutOff = false;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const content = attempt === 1 ? message : `${message}\n\n${RETRY_NOTE}`;
+        let reply;
+        try {
+          reply = await ask(cfg, system, [{ role: 'user', content }], req);
+        } catch (e) {
+          // Claude Code and an OpenAI-compatible API without any text say it as an error.
+          if (!e?.truncated) throw e;
+          reply = { text: '', truncated: true };
+        }
+        usage = sumUsage(usage, reply.usage || null);
+        const json = extractJson(reply.text);
+        if (json && Array.isArray(json.steps)) {
+          const checked = checkPlan(json, plan);
+          const dropped = checked.dropped.reduce((n, d) => n + d.n, 0);
+          if (checked.dropped.length) env.log?.(`Route: the check changed ${dropped}: ${checked.dropped.map((d) => `${d.why} (${d.n})`).join(', ')}`);
+          return {
+            text: t('routePlanned', { steps: checked.steps.length, dropped }),
+            data: checked,
+            model: reply.model,
+            usage,
+          };
+        }
+        env.log?.(unusedLine(reply, attempt));
+        cutOff = !!reply.truncated || opensUnclosed(reply.text);
+        if (!cutOff) break;
       }
-      const checked = checkPlan(json, plan);
-      const dropped = checked.dropped.reduce((n, d) => n + d.n, 0);
-      if (checked.dropped.length) env.log?.(`Route: the check changed ${dropped}: ${checked.dropped.map((d) => `${d.why} (${d.n})`).join(', ')}`);
-      return {
-        text: t('routePlanned', { steps: checked.steps.length, dropped }),
-        data: checked,
-        model: reply.model,
-        usage: reply.usage,
-      };
+      throw err(cutOff ? 'routeTooLong' : 'routeUnusable');
     },
   };
 }

@@ -161,8 +161,20 @@ export const WORLD = `
     [1442] = { name = "Stonetalon Mountains", mapType = 3, parentMapID = 1414, ox = -6000, oy = 0 },
     [1441] = { name = "Thousand Needles", mapType = 3, parentMapID = 1414, ox = 0, oy = 16000 },
     [1454] = { name = "Orgrimmar", mapType = 3, parentMapID = 1414, ox = 8000, oy = 4000 },
+    [1444] = { name = "Feralas", mapType = 3, parentMapID = 1414, ox = -6000, oy = 16000 },
+    [1443] = { name = "Desolace", mapType = 3, parentMapID = 1414, ox = -10000, oy = 8000 },
+    [1446] = { name = "Tanaris", mapType = 3, parentMapID = 1414, ox = 4000, oy = 20000 },
+    -- A zone the game gives no world positions for.
+    [1999] = { name = "Hidden Valley", mapType = 3, parentMapID = 1414 },
+    -- Eastern Kingdoms: another continent (its own world).
+    [1415] = { name = "Eastern Kingdoms", mapType = 2 },
+    [1417] = { name = "Arathi Highlands", mapType = 3, parentMapID = 1415, ox = 0, oy = 0, c = 0 },
+    [1418] = { name = "Badlands", mapType = 3, parentMapID = 1415, ox = 4000, oy = 8000, c = 0 },
   }
-  local areas = { [331] = "Ashenvale", [17] = "The Barrens", [406] = "Stonetalon Mountains", [400] = "Thousand Needles", [1637] = "Orgrimmar" }
+  AREAS = { [331] = "Ashenvale", [17] = "The Barrens", [406] = "Stonetalon Mountains", [400] = "Thousand Needles", [1637] = "Orgrimmar",
+    [357] = "Feralas", [405] = "Desolace", [440] = "Tanaris", [45] = "Arathi Highlands", [3] = "Badlands" }
+  AREA_OF = { [1440] = 331, [1413] = 17, [1442] = 406, [1441] = 400, [1454] = 1637, [1444] = 357, [1443] = 405, [1446] = 440, [1417] = 45, [1418] = 3 }
+  local areas = AREAS
   function CreateVector2D(x, y) return { x = x, y = y, GetXY = function(self) return self.x, self.y end } end
   MAP, POS = 1440, { 0.5, 0.5 }
   WAYPOINT, SUPER = nil, false
@@ -172,9 +184,8 @@ export const WORLD = `
     GetBestMapForUnit = function() return MAP end,
     GetMapInfo = function(id) local m = MAPS[id]; return m and { name = m.name, mapType = m.mapType, parentMapID = m.parentMapID } end,
     GetMapChildrenInfo = function(id)
-      if id ~= 1414 then return {} end
       local out = {}
-      for mid, m in pairs(MAPS) do if m.parentMapID == 1414 then out[#out + 1] = { mapID = mid, name = m.name, mapType = 3 } end end
+      for mid, m in pairs(MAPS) do if m.parentMapID == id then out[#out + 1] = { mapID = mid, name = m.name, mapType = 3 } end end
       table.sort(out, function(a, b) return a.mapID < b.mapID end)
       return out
     end,
@@ -183,11 +194,27 @@ export const WORLD = `
       if map == 1414 then return 1, CreateVector2D(-10000 + v.x * 40000, -10000 + v.y * 40000) end
       local m = MAPS[map]
       if not m or not m.ox then return nil end
-      return 1, CreateVector2D(m.ox + v.x * 4000, m.oy + v.y * 4000)
+      return m.c or 1, CreateVector2D(m.ox + v.x * 4000, m.oy + v.y * 4000)
+    end,
+    GetMapInfoAtPosition = function(map, x, y)
+      -- The Crossroads: a town of its own in the Barrens.
+      if map == 1413 and math.abs(x - 0.515) < 0.03 and math.abs(y - 0.303) < 0.03 then return { name = "The Crossroads", mapType = 5 } end
+      -- On the continent: the zone under the point.
+      if map == 1414 then
+        local wx, wy = -10000 + x * 40000, -10000 + y * 40000
+        for _, z in pairs(MAPS) do
+          if z.parentMapID == 1414 and z.ox and wx >= z.ox and wx < z.ox + 4000 and wy >= z.oy and wy < z.oy + 4000 then
+            return { name = z.name, mapType = 3 }
+          end
+        end
+        return nil
+      end
+      local m = MAPS[map]
+      return m and { name = m.name, mapType = m.mapType }
     end,
     GetMapPosFromWorldPos = function(c, v, override)
       local m = MAPS[override]
-      if c ~= 1 or not m or not m.ox then return nil end
+      if not m or not m.ox or (m.c or 1) ~= c then return nil end
       return override, CreateVector2D((v.x - m.ox) / 4000, (v.y - m.oy) / 4000)
     end,
     CanSetUserWaypointOnMap = function(map) return not NO_WAYPOINT_MAPS[map] end,
@@ -226,6 +253,11 @@ export const WORLD = `
   ONMAP = { [1413] = { { questID = 850, x = 0.4, y = 0.2 } } }
   GetQuestUiMapID = function(id) return UIMAP[id] or 0 end
   GetQuestLogRewardXP = function() return 900 end
+  -- What the quest log says about a quest: goal text, objectives, the next waypoint's text.
+  GOALS = { [850] = "Kill the Kolkar leaders in the Barrens and return to Thork." }
+  OBJECTIVES = { [850] = { { text = "Barak Kodobane slain: 1/1", finished = true }, { text = "Verog the Dervish slain: 0/1", finished = false } } }
+  WAYPOINT_TEXT = { [850] = "Kolkar camp, west of the Crossroads" }
+  GetQuestLogQuestText = function(i) local e = LOG[i]; return "description", e and GOALS[e.id] end
   C_QuestLog = {
     GetNumQuestLogEntries = function() return #LOG end,
     GetInfo = function(i)
@@ -240,6 +272,8 @@ export const WORLD = `
     GetQuestTagInfo = function(id) return TAGS[id] end,
     GetNextWaypoint = function(id) local w = NEXT_WAYPOINT[id]; if w then return w[1], w[2], w[3] end end,
     GetQuestsOnMap = function(map) return ONMAP[map] or {} end,
+    GetQuestObjectives = function(id) return OBJECTIVES[id] or {} end,
+    GetNextWaypointText = function(id) return WAYPOINT_TEXT[id] end,
     GetDistanceSqToQuest = function() return nil, false end,
     GetTitleForQuestID = function() return nil end,
   }
@@ -290,7 +324,7 @@ export const WORLD = `
     [107] = q("Grey Errand", 331, 12, 901),
     [851] = q("Barrens Errand", 17, 24, 905),
   }
-  local npcs = {
+  NPCS = {
     [900] = { name = "Kuray'bin", friendlyToFaction = "H", spawns = { [331] = { { 60, 50 } } } },
     [901] = { name = "Mitsuwa", friendlyToFaction = "H", spawns = { [331] = { { 40, 40 } } } },
     [905] = { name = "Thork", friendlyToFaction = "H", spawns = { [17] = { { 51.5, 30.3 } } } },
@@ -302,7 +336,22 @@ export const WORLD = `
       GetAllIds = function() local ids = {} for id in pairs(rows) do ids[#ids + 1] = id end table.sort(ids) return ids end,
     }
   end
-  QuestDB, NpcDB, ObjectDB = entity(QUESTS), entity(npcs), entity({})
+  QuestDB, NpcDB, ObjectDB = entity(QUESTS), entity(NPCS), entity({})
+  -- A quest in the log, its objective area on a map (x, y: 0-1), and its
+  -- quest ender (in QuestieDB) a little east of it.
+  function ADD_QUEST(id, title, map, x, y, complete)
+    LOG[#LOG + 1] = { header = MAPS[map].name }
+    LOG[#LOG + 1] = { id = id, title = title, level = 25 }
+    UIMAP[id] = map
+    ONMAP[map] = ONMAP[map] or {}
+    table.insert(ONMAP[map], { questID = id, x = x, y = y })
+    QUESTS[id] = q(title, AREA_OF[map], 25, 9000 + id, { finishedBy = { { 9000 + id } } })
+    NPCS[9000 + id] = { name = "Ender " .. id, friendlyToFaction = "H", spawns = { [AREA_OF[map]] = { { x * 100 + 5, y * 100 } } } }
+    if complete then
+      COMPLETE[id] = true
+      NEXT_WAYPOINT[id] = { map, x + 0.05, y }
+    end
+  end
   LibQuestieDB = {
     RequireContract = function(v) return v >= 1 and v <= 4 end,
     Enum = { raceMaskById = { [5] = 16 }, classKeys = { PALADIN = 2 } },

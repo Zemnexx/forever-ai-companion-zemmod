@@ -22,7 +22,7 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
       left = ns.Route:ExcludedText(r) })`);
   assert.deepEqual(Object.keys(out.stops).sort(), ['o850', 'p100', 'p851', 't6571', 't850']);
   // Complete: handed in where the game's waypoint says.
-  assert.deepEqual(out.stops.t6571, { kind: 'turnin', q: 6571, title: 'Warsong Supplies', zone: 'Ashenvale', map: 1440, x: 60, y: 50, wx: 2400, xp: 900 });
+  assert.deepEqual(out.stops.t6571, { kind: 'turnin', q: 6571, title: 'Warsong Supplies', zone: 'Ashenvale', map: 1440, x: 60, y: 50, wx: 2400, xp: 900, giver: "Kuray'bin" });
   // Not complete: the area the game's map gives, and the quest ender QuestieDB knows.
   assert.equal(out.stops.o850.zone, 'The Barrens');
   assert.deepEqual([out.stops.o850.map, out.stops.o850.x, out.stops.o850.y], [1413, 40, 20]);
@@ -101,9 +101,8 @@ test('local order: picked up before the objective, objective before the turn-in,
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.walk, 'pickup:p9,objective:o9,turnin:t9,travel:The Barrens,pickup:p5');
   assert.equal(out.fly, 'pickup:p9,objective:o9,turnin:t9,fly:1>2,pickup:p5');
-  // Known ones only (Sun Rock Retreat is not), nearest first, on their zone's map (Durotar's
-  // isn't in this stand-in, so that one stays on the continent's).
-  assert.deepEqual(out.flightIds, ['1@Ashenvale:1440', '2@The Barrens:1413', '3@Durotar:1414']);
+  // Known ones only (Sun Rock Retreat is not), nearest first, on the map of the zone they stand in.
+  assert.deepEqual(out.flightIds, ['1@Ashenvale:1440', '2@The Barrens:1413', '3@Orgrimmar:1454']);
 });
 
 test('each step checks itself off: pickup, objective, turn-in, flight, out of order, and skip', () => {
@@ -334,14 +333,14 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.match(out.source, /^Planned at \d\d:\d\d · local order \(by distance\)$/);
   assert.equal(out.leftOut, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.progress, '0 of 6 steps done');
-  assert.deepEqual(out.rows[0], ['Turn in', 'Warsong Supplies', 'Ashenvale (60, 50)', '400 yd', 'current']);
+  assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
   assert.deepEqual(out.rows[2], ['Fly', 'Splintertree Post, Ashenvale to Crossroads, The Barrens', 'Ashenvale (70, 60)', '894 yd', 'todo']);
-  assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6812 yd', 'todo']);
-  assert.equal(out.viewTexts[1], 'Warsong Supplies');
+  assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd', 'todo']);
+  assert.equal(out.viewTexts[1], "Warsong Supplies (Kuray'bin)");
   assert.equal(out.viewTexts[2], 'Ashenvale (60, 50)');
   assert.equal(out.header, 'Route 0/6');
   assert.equal(out.trackerRows, 5);
-  assert.match(out.current, /Turn in\|r Warsong Supplies$/);
+  assert.match(out.current, /Turn in\|r Warsong Supplies \(Kuray'bin\)$/);
   assert.match(out.next1, /Pick up\|r Wood for the Front \(Kuray'bin\)$/);
   assert.equal(out.fading, true);
   assert.equal(out.faded, true);
@@ -411,7 +410,7 @@ test('the AI\'s answer is checked again in the addon: unknown stops, flights and
     'unknown stop': 1, duplicate: 1, 'unknown flight point': 1, 'same flight point': 1, 'unknown zone': 1, 'unknown kind': 1, 'order repaired': 1,
   });
   assert.deepEqual(out.mixed.kept, [{ stop: 'p851', why: 'Too far for this hour' }]);
-  assert.equal(out.why, 'Hand it in cffff0000nowr');
+  assert.equal(out.why, 'Hand it in now', 'color codes taken out');
   assert.match(out.hearthOk, /objective:o850,hearth:,pickup:p50/);
   assert.equal(out.notReady['hearthstone not ready'], 1);
   assert.equal(out.turnins['only turn-ins at the bind point'], 1);
@@ -446,4 +445,215 @@ test('QuestieDB still building its index right after login: the route says so in
   assert.equal(out.questie, false);
   assert.match(out.text, /QuestieDB was still loading, so only the quests in your log: plan again in a moment/);
   assert.equal(out.order, 'turnin:t6571,travel:The Barrens,objective:o850');
+});
+
+// The owner's case: in Thousand Needles next to Tanaris, with quests on both continents.
+const TWO_CONTINENTS = `
+  GO(1441, 0.6, 0.8, "Thousand Needles")
+  ADD_QUEST(2001, "Needles Done", 1441, 0.5, 0.6, true)
+  ADD_QUEST(2002, "Needles Task", 1441, 0.7, 0.5)
+  for i = 1, 9 do ADD_QUEST(2100 + i, "Tanaris Task " .. i, 1446, 0.2 + i * 0.05, 0.3) end
+  for i = 1, 3 do ADD_QUEST(2200 + i, "Feralas Task " .. i, 1444, 0.6, 0.2 + i * 0.1) end
+  for i = 1, 2 do ADD_QUEST(2300 + i, "Desolace Task " .. i, 1443, 0.5, 0.5) end
+  -- Done in Desolace, handed in here in Thousand Needles: its turn-in is not offered without its objective.
+  NPCS[9000 + 2301].spawns = { [400] = { { 55, 75 } } }
+  for i = 1, 4 do ADD_QUEST(2400 + i, "Arathi Task " .. i, 1417, 0.5, 0.5) end
+  for i = 1, 3 do ADD_QUEST(2500 + i, "Badlands Task " .. i, 1418, 0.5, 0.5) end
+`;
+
+test('about an hour: this continent, the nearest zones with work, 30 stops and 25 steps at most; the rest named in one line', () => {
+  const out = json(TWO_CONTINENTS + `
+    local r = PLAN(true)
+    local zones, ids, n = {}, {}, 0
+    for id, s in pairs(r.stops) do zones[s.zone] = true; ids[id] = true; n = n + 1 end
+    local list = {}
+    for z in pairs(zones) do list[#list + 1] = z end
+    table.sort(list)
+    -- Before the local order: what Select kept.
+    local built = ns.Route:Build()
+    local kept = ns.Route.Select(built.stops, ns.Route.Here())
+    local keptIds = {}
+    for _, s in ipairs(kept) do keptIds[s.id] = true end
+    local v = ns.RouteUI:ViewData()
+    RESULT = ns.Json.Encode({ steps = #r.steps, stops = n, zones = list, kept = #kept, t2301 = keptIds.t2301 or false,
+      t2101 = keptIds.t2101 or false, beyond = ns.Route.BeyondText(r.beyond), leftOut = v.leftOut,
+      notInRoute = ns.Route:Payload(r).notInRoute, first = KINDS(r):match("^[^,]+,[^,]+,[^,]+,[^,]+") })`);
+  assert.equal(out.steps, 25);
+  assert.ok(out.stops <= 25);
+  assert.equal(out.kept, 30, 'Select keeps 30 stops at most');
+  // Only Kalimdor, nearest first: Thousand Needles, Tanaris, Feralas (the Barrens' work did not fit the 25 steps).
+  assert.deepEqual(out.zones, ['Feralas', 'Tanaris', 'Thousand Needles']);
+  // A turn-in for a quest not complete yet only with its objective.
+  assert.equal(out.t2301, false);
+  assert.equal(out.t2101, true);
+  assert.equal(out.beyond, 'Not in this route: 7 quests in Eastern Kingdoms, 4 farther away in Ashenvale, Desolace, 4 nearby for the next route.');
+  assert.match(out.leftOut, /Not in this route: 7 quests in Eastern Kingdoms/);
+  assert.equal(out.notInRoute, out.beyond, 'the AI gets the same line');
+  assert.equal(out.first, 'turnin:t2001,objective:o2002,turnin:t2002,travel:Tanaris');
+});
+
+test('a travel row shows the distance to the first stop the route visits in that zone, never a made-up number', () => {
+  const out = json(TWO_CONTINENTS + `
+    local r = PLAN(true)
+    local rows = ns.Route:Rows()
+    local travel
+    for _, row in ipairs(rows) do if row.kind == "travel" then travel = row break end end
+    -- Rough guesses are not shown; estimates from the map are marked.
+    local P = ns.Route.Place
+    local a, b = P(1999, 10, 10), P(1999, 20, 10)
+    local d1, how1 = ns.Route.Distance(a, b)
+    local d2, how2 = ns.Route.Distance(a, P(1440, 50, 50))
+    RESULT = ns.Json.Encode({ travel = travel, est = ns.Route.DistanceText(d1, how1), rough = ns.Route.DistanceText(d2, how2) or "none" })`);
+  assert.equal(out.travel.title, 'Tanaris');
+  assert.equal(out.travel.place, 'Tanaris (25, 30)');
+  assert.equal(out.travel.distText, '3,280 yd');
+  assert.equal(out.est, '~350 yd');
+  assert.equal(out.rough, 'none');
+});
+
+test('directions in words, from the world positions; an estimate says so', () => {
+  const out = json(`
+    local P = ns.Route.Place
+    local from = P(1440, 50, 50)
+    local r = {}
+    for _, to in ipairs({ { 50, 40 }, { 60, 40 }, { 60, 50 }, { 60, 60 }, { 50, 60 }, { 40, 60 }, { 40, 50 }, { 40, 40 } }) do
+      r[#r + 1] = ns.Route.BearingText(from, P(1440, to[1], to[2]))
+    end
+    -- Into the next zone south (the Barrens): measured in the world.
+    r[#r + 1] = ns.Route.BearingText(from, P(1413, 50, 30))
+    -- A zone without world positions: estimated from the map, and said so.
+    r[#r + 1] = ns.Route.BearingText(P(1999, 10, 10), P(1999, 20, 10))
+    -- Only the zone is known.
+    r[#r + 1] = ns.Route.BearingText(from, { zone = "Desolace" })
+    -- Another continent.
+    r[#r + 1] = ns.Route.BearingText(from, P(1417, 50, 50))
+    RESULT = ns.Json.Encode(r)`);
+  assert.deepEqual(out, [
+    '400 yd to the north', '566 yd to the north-east', '400 yd to the east', '566 yd to the south-east',
+    '400 yd to the south', '566 yd to the south-west', '400 yd to the west', '566 yd to the north-west',
+    '7,200 yd to the south', 'about 350 yd to the east', 'no exact position: somewhere in Desolace', 'on another continent',
+  ]);
+  const es = json(`RESULT = ns.Json.Encode({ ns.Route.BearingText(ns.Route.Place(1440, 50, 50), ns.Route.Place(1413, 50, 30)) })`, { LOCALE: 'esMX' });
+  assert.deepEqual(es, ['7.200 m al sur']);
+});
+
+test('step details: what to do, where, and how to get there, for every kind of step', () => {
+  const out = json(`
+    local r = PLAN(true)
+    -- turnin t6571, pickup p100, fly 1>2, objective o850, turnin t850, pickup p851; then a hearthstone and a walk.
+    table.insert(r.steps, { kind = "hearth" })
+    table.insert(r.steps, { kind = "travel", zone = "Ashenvale" })
+    r.stops.p50 = nil
+    local d = {}
+    for i = 1, #r.steps do d[i] = ns.Route:Details(i) end
+    RESULT = ns.Json.Encode({ d = d, text = ns.Route:DetailsText(4) })`);
+  const [turnin, pickup, fly, objective, ender, , hearth, travel] = out.d;
+  assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.']);
+  assert.deepEqual(turnin.where, ['Where: Ashenvale (60, 50)', 'From you: 400 yd to the east']);
+  assert.equal(turnin.how, 'On foot: 400 yd to the east.');
+  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).']);
+  assert.deepEqual(fly.what, ['Fly from the flight master at Splintertree Post, Ashenvale to Crossroads, The Barrens.']);
+  assert.equal(fly.how, 'Go to the flight master at Splintertree Post, Ashenvale (566 yd to the south-east) and fly to Crossroads, The Barrens.');
+  // (From the step before it: Kuray'bin.)
+  // A quest in the log: its goal, its objectives with progress, the game's own waypoint text.
+  assert.equal(objective.goal, 'Kill the Kolkar leaders in the Barrens and return to Thork.');
+  assert.deepEqual(objective.objectives, [{ text: 'Barak Kodobane slain: 1/1', done: true }, { text: 'Verog the Dervish slain: 0/1', done: false }]);
+  assert.equal(objective.waypointText, 'Kolkar camp, west of the Crossroads');
+  assert.deepEqual(objective.where, [
+    'Where: The Barrens (40, 20)', 'From you: 6,812 yd to the south', 'Nearest flight point: Crossroads, The Barrens (you know it).',
+  ]);
+  assert.equal(objective.how, 'After landing at Crossroads, The Barrens: 566 yd to the north-west.');
+  assert.equal(objective.howIsAI, undefined);
+  // The subzone at the point, when the game has one there.
+  assert.equal(ender.where[0], 'Where: The Barrens, The Crossroads (52, 30)');
+  assert.deepEqual(ender.what, ['Hand it in to Thork.']);
+  assert.deepEqual(hearth.what, ['Use your hearthstone: it is bound to Orgrimmar.']);
+  assert.equal(hearth.how, 'Use your hearthstone to go to Orgrimmar.');
+  assert.deepEqual(travel.what, ['Go to Ashenvale.']);
+  assert.match(out.text, /^Kill the Kolkar leaders.*\n\|cff60c060- Barak Kodobane slain: 1\/1\|r\n.*\nWhere: The Barrens \(40, 20\)\n.*\nThe game says: Kolkar camp, west of the Crossroads\nGetting there: After landing/s);
+});
+
+test('the AI\'s "how" shows as the AI\'s, bounded; clicking a step opens its details in the view', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local long = string.rep("Follow the road south past the big tree ", 12)
+    local steps = ns.Route.CheckAnswer({ steps = {
+      { kind = "turnin", stop = "t6571", why = "Same NPC.", how = "Walk east along the |cffff0000road|r to Kuray'bin." },
+      { kind = "pickup", stop = "p100", how = long },
+    } }, r)
+    r.steps, r.source = steps, "ai"
+    local d1 = ns.Route:Details(1)
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    ns.RouteUI.rows[1].scripts.OnClick(ns.RouteUI.rows[1])
+    local opened = ns.RouteUI.rows[1].details.shown and ns.RouteUI.rows[1].details.text
+    ns.RouteUI.rows[1].scripts.OnClick(ns.RouteUI.rows[1])
+    RESULT = ns.Json.Encode({ how1 = d1.how, ai = d1.howIsAI, len2 = #steps[2].how, opened = opened,
+      closed = not ns.RouteUI.rows[1].details.shown, tracker = ns.Route:TrackerWay() })`);
+  assert.equal(out.how1, 'Walk east along the road to Kuray\'bin.');
+  assert.equal(out.ai, true);
+  assert.ok(out.len2 <= 220);
+  assert.match(out.opened, /AI: Walk east along the road to Kuray'bin\.$/);
+  assert.equal(out.closed, true);
+  // The tracker's line: direction and distance, then the way, cut to fit.
+  assert.match(out.tracker, /^400 yd to the east · Walk east along the road/);
+  assert.ok(out.tracker.length <= 90);
+});
+
+test('"Show on map" points the waypoint at that step until the current step changes', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local function wp() return WAYPOINT and (WAYPOINT.uiMapID .. ":" .. WAYPOINT.position.x .. "," .. WAYPOINT.position.y) or "none" end
+    local a = { first = wp() }
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    ns.RouteUI:ToggleDetails(4)
+    ns.RouteUI.rows[4].showOnMap.scripts.OnClick()
+    a.shown, a.said = wp(), ns.RouteUI.viewParts.status.text
+    -- Still the same current step: it stays.
+    RUN_FRAMES(70)
+    a.stays = wp()
+    -- The current step changes: back to the route's current step.
+    TURN_IN(6571)
+    a.back = wp()
+    -- The player's own waypoint is kept.
+    WAYPOINT = { uiMapID = 1440, position = CreateVector2D(0.1, 0.1) }
+    a.ownState = ns.RouteUI:ShowOnMap(4)
+    a.ownSaid = ns.RouteUI.viewParts.status.text
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.first, '1440:0.6,0.5');
+  assert.equal(out.shown, '1413:0.4,0.2');
+  assert.equal(out.said, 'Shown on the map until the current step changes.');
+  assert.equal(out.stays, '1413:0.4,0.2');
+  assert.equal(out.back, '1440:0.6,0.5');
+  assert.equal(out.ownState, "player's own");
+  assert.equal(out.ownSaid, 'Your own map waypoint is kept: remove it first.');
+});
+
+test('the window\'s button and the view are called "AI Quest Route" ("Ruta de misiones IA")', () => {
+  const en = json(`
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    RESULT = ns.Json.Encode({ button = ns.UI.routeButton.text, title = ns.RouteUI.viewParts.title.text })`);
+  assert.deepEqual(en, { button: 'AI Quest Route', title: 'AI Quest Route' });
+  const es = json(`
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    RESULT = ns.Json.Encode({ button = ns.UI.routeButton.text, title = ns.RouteUI.viewParts.title.text })`, { LOCALE: 'esES' });
+  assert.deepEqual(es, { button: 'Ruta de misiones IA', title: 'Ruta de misiones IA' });
+});
+
+test('an AI answer that comes after the addon stopped waiting still counts; the error shows the reason only', () => {
+  const out = json(`
+    local r = PLAN(true)
+    r.ai = { state = "asking", id = "42" }
+    ns.Route:OnResult({ id = "42", ok = false, timedOut = true, text = "Error: No answer arrived." })
+    local failed = ns.Route:SourceText(r)
+    ns.Route:OnResult({ id = "42", ok = true, model = "AI", data = { steps = { { kind = "pickup", stop = "p100", how = "Right behind you." } } } })
+    ns.RouteUI:RefreshTracker()
+    RESULT = ns.Json.Encode({ failed = failed, source = r.source, first = KINDS(r):match("^[^,]+"), way = ns.RouteUI.trackerParts.way.text })`);
+  assert.match(out.failed, /the AI's order could not be used \(No answer arrived\.\)/);
+  assert.equal(out.source, 'ai');
+  assert.equal(out.first, 'pickup:p100');
+  assert.match(out.way, /400 yd to the east · Right behind you\./);
 });

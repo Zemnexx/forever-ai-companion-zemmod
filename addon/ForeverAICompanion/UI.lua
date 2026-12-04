@@ -749,9 +749,23 @@ function UI:Build()
     if not (ns.Options and ns.Options:Open()) then UI:SetStatus(L.OPTIONS_UNAVAILABLE) end
   end)
   tooltip(gear, L.OPTIONS_TITLE, L.OPTIONS_TIP)
-  -- The quest route (RouteUI.lua): its view takes the place of the chat.
-  local routeBtn = panelButton(f, L.ROUTE_BUTTON, 70, 22)
+  -- The quest route (RouteUI.lua): its view takes the place of the chat. As
+  -- wide as its words need (its font doesn't follow A- / A+); the assistant's
+  -- name on the left gives way to it at the window's narrowest.
+  local routeBtn = panelButton(f, L.ROUTE_BUTTON, 150, 22)
+  local label = routeBtn.GetFontString and routeBtn:GetFontString()
+  local textW = label and label.GetStringWidth and label:GetStringWidth()
+  if type(textW) == "number" and textW > 0 then routeBtn:SetWidth(math.max(90, math.ceil(textW) + 26)) end
   routeBtn:SetPoint("RIGHT", gear, "LEFT", -8, 0)
+  onTheme(function()
+    who:SetPoint("RIGHT", routeBtn, "LEFT", -8, 0)
+    appName:SetPoint("RIGHT", who, "RIGHT")
+    tagline:SetPoint("RIGHT", who, "RIGHT")
+  end)
+  appName:SetJustifyH("LEFT")
+  tagline:SetJustifyH("LEFT")
+  if appName.SetWordWrap then appName:SetWordWrap(false) end
+  if tagline.SetWordWrap then tagline:SetWordWrap(false) end
   routeBtn:SetScript("OnClick", function() if ns.RouteUI then ns.RouteUI:ToggleView() end end)
   tooltip(routeBtn, L.ROUTE_TITLE, L.ROUTE_BUTTON_TIP)
   routeBtn:SetShown(ns.RouteUI ~= nil)

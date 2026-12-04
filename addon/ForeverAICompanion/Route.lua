@@ -28,8 +28,9 @@ local L = ns.L
 local Route = {}
 ns.Route = Route
 
-Route.MAX_STOPS = 60        -- stops in one plan (quests in the log first)
-Route.MAX_STEPS = 60        -- steps in one plan
+Route.MAX_STOPS = 30        -- stops offered for one plan: about an hour's reach
+Route.MAX_STEPS = 25        -- steps in one plan, the local order's and the AI's
+Route.MAX_ZONES = 4         -- the zone the character stands in and the nearest others with work
 Route.MAX_FLIGHTS = 30      -- known flight points sent to the AI (nearest first)
 Route.FLY_MIN = 1500        -- yards: a shorter leg is walked
 Route.ARRIVE = 60           -- yards from a travel step's place that count as there
@@ -37,9 +38,10 @@ Route.FLY_ARRIVE = 250      -- yards from the destination flight point
 Route.HEARTH_ARRIVE = 300   -- yards from where the hearthstone is bound
 Route.HEARTH_MIN = 3000     -- yards: the hearthstone only for a skip this long (or to another continent)
 Route.HEARTH_READY_MIN = 5  -- minutes of cooldown still counted as ready
-Route.AI_TIMEOUT = 300      -- seconds to wait for the AI's order
+Route.AI_TIMEOUT = 600      -- seconds to wait for the AI's order (the app may ask twice, 4 minutes each)
 Route.ABANDON_WAIT = 1      -- seconds a quest gone from the log waits for its turn-in event
-Route.REASON_MAX = 140      -- characters of a step's reason
+Route.REASON_MAX = 100      -- characters of a step's reason
+Route.HOW_MAX = 220         -- characters of a step's "how to get there"
 Route.ADVICE_MAX = 320      -- characters of the advice
 
 Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true }
@@ -65,7 +67,7 @@ local function now() return time() end
 -- at a word with "..." past `max`.
 local function clean(s, max)
   if type(s) ~= "string" then return nil end
-  s = s:gsub("|", ""):gsub("[%c]", " "):gsub("%s+", " ")
+  s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("[%c]", " "):gsub("%s+", " ")
   s = strtrim and strtrim(s) or s:gsub("^%s+", ""):gsub("%s+$", "")
   if s == "" then return nil end
   if #s > max then
@@ -158,14 +160,27 @@ local function mapByName(name)
         if type(k) == "table" and type(k.name) == "string" and num(k.mapID) then
           local had = mapsByName[k.name]
           if not had or (had.mapType ~= zoneType and k.mapType == zoneType) then
-            mapsByName[k.name] = { id = k.mapID, mapType = k.mapType }
+            mapsByName[k.name] = { id = k.mapID, mapType = k.mapType, continent = c }
           end
         end
       end
     end
   end
   local m = mapsByName[name]
-  return m and m.id or nil
+  return m and m.id or nil, m and m.continent or nil
+end
+
+-- The continent a map is on: its uiMapID and name (cached).
+local continents = {}
+local function continentOf(map)
+  if not num(map) then return nil end
+  if continents[map] == nil then
+    local id, name
+    if ns.Collect and ns.Collect.ContinentOf then id, name = safe(ns.Collect.ContinentOf, map) end
+    continents[map] = id and { id = id, name = name } or false
+  end
+  local c = continents[map]
+  if c then return c.id, c.name end
 end
 
 local function vector(x, y)
@@ -197,6 +212,11 @@ local function makePlace(map, x, y, zone)
   p.zone = zone or (p.map and zoneOf(p.map)) or nil
   if p.map and p.x and p.y then p.c, p.wx, p.wy = worldOf(p.map, p.x, p.y) end
   if p.wx then p.wx, p.wy = floor(p.wx + 0.5), floor(p.wy + 0.5) end
+  if p.map then p.cont, p.contName = continentOf(p.map) end
+  if not p.cont and p.zone then
+    local _, c = mapByName(p.zone)
+    if c then p.cont = c; p.contName = mapInfo(c) and mapInfo(c).name end
+  end
   return p
 end
 Route.Place = makePlace
@@ -215,16 +235,19 @@ end
 
 -- Yards between two places: in the world when both have world positions,
 -- else estimated from the same map (a zone map is a few thousand yards
--- across), else by zone. FAR for another continent, UNPLACED without a place.
+-- across: "map"), else a rough guess by zone ("rough"), which orders the
+-- route but is never shown. FAR for another continent, UNPLACED without a
+-- place. Returns the yards and how they were found (nil = measured).
 function Route.Distance(a, b)
-  if not placed(a) or not placed(b) then return UNPLACED end
+  if not placed(a) or not placed(b) then return UNPLACED, "rough" end
   if a.c and b.c and a.wx and b.wx then
     if a.c ~= b.c then return FAR end
     return sqrt((a.wx - b.wx) ^ 2 + (a.wy - b.wy) ^ 2)
   end
-  if a.map and a.map == b.map and a.x and b.x then return sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) * 35 end
-  if a.zone and a.zone == b.zone then return 1500 end
-  return 8000
+  if a.cont and b.cont and a.cont ~= b.cont then return FAR end
+  if a.map and a.map == b.map and a.x and b.x then return sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) * 35, "map" end
+  if a.zone and a.zone == b.zone then return 1500, "rough" end
+  return 8000, "rough"
 end
 local dist = Route.Distance
 
@@ -314,13 +337,17 @@ end
 -- Where a quest is handed in: the game's waypoint once it is complete (its
 -- quest ender), else the ender QuestieDB knows.
 local function turninPlace(q, onMap, finishers)
+  local f = finishers and finishers[q.id]
   if q.complete and C_QuestLog and C_QuestLog.GetNextWaypoint then
     local map, x, y = safe(C_QuestLog.GetNextWaypoint, q.id)
-    if num(map) and num(x) and num(y) and (x ~= 0 or y ~= 0) then return makePlace(map, x * 100, y * 100) end
-    local p = objectivePlace(q.id, onMap)
-    if p then return p end
+    local p
+    if num(map) and num(x) and num(y) and (x ~= 0 or y ~= 0) then p = makePlace(map, x * 100, y * 100) end
+    p = p or objectivePlace(q.id, onMap)
+    if p then
+      if type(f) == "table" then p.giver = f.name end -- who takes it, from QuestieDB
+      return p
+    end
   end
-  local f = finishers and finishers[q.id]
   if type(f) == "table" then
     local p = namedPlace(f.at)
     if p then p.giver = f.name end
@@ -367,9 +394,10 @@ local function questHelpForRoute(yield)
   end
 end
 
--- Builds the stops from the game (and QuestieDB through QuestHelp). yield:
--- called between pieces of work. Returns { stops (list), excluded = { reason
--- = count }, questie, logQuests = { questID = true }, level }.
+-- Builds every stop the game (and QuestieDB through QuestHelp) gives, before
+-- Route.Select keeps what an hour can reach. yield: called between pieces of
+-- work. Returns { stops (list), excluded = { reason = count }, questie,
+-- logQuests = { questID = true }, level }.
 function Route:Build(yield)
   yield = yield or function() end
   local opts = { group = self:Option("group"), grey = self:Option("grey") }
@@ -380,7 +408,6 @@ function Route:Build(yield)
   local function exclude(why) excluded[why] = (excluded[why] or 0) + 1 end
   local function add(s)
     if seen[s.id] then return end
-    if #stops >= self.MAX_STOPS then return exclude("limit") end
     seen[s.id] = true
     stops[#stops + 1] = s
   end
@@ -405,6 +432,8 @@ function Route:Build(yield)
       if p or q.complete then
         local t = stop("turnin", id, q.title, q.level, p or { zone = q.header })
         t.xp = xp
+        -- Not complete yet: only worth a stop when its objective is in the route (Route.Select).
+        if not q.complete then t.afterObjective = true end
         add(t)
       end
     end
@@ -426,6 +455,155 @@ function Route:Build(yield)
   -- QuestieDB there, but its index not built yet (the first seconds after login).
   local loading = not help and ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests, level = level }
+end
+
+-- About an hour ------------------------------------------------------------------------
+-- The stops are cut to what an hour can reach: the character's continent;
+-- the zone it stands in and the nearest other zones where the quest log has
+-- work (objectives, complete quests to hand in), MAX_ZONES in all, nearest
+-- first; quests to pick up in a zone only when it is the current zone or the
+-- route has other work there; a turn-in for a quest not complete yet only
+-- when its objective is in the route; MAX_STOPS at most, nearest first.
+-- What is left is counted by quest for one line ("Not in this route: ...").
+
+-- Where a stop's quest is left: { other = continent name } or { zone = name }.
+local function beyondKey(s, cont)
+  if s.cont and cont and s.cont ~= cont then return "other", s.contName or "?" end
+  return "zone", s.zone or "?"
+end
+
+-- stops: Build's list; here: where the character stands. Returns the stops
+-- kept (in Build's order) and `beyond` = { other = { name = { q = true } },
+-- zone = { name = { q = true } }, later = { q = true } }.
+function Route.Select(stops, here)
+  local cont = here and (here.cont or (here.map and continentOf(here.map)))
+  local hereZone = here and here.zone
+  local zones, order = {}, {}
+  for _, s in ipairs(stops) do
+    local sameContinent = not (cont and s.cont and s.cont ~= cont)
+    if sameContinent and s.zone then
+      local z = zones[s.zone]
+      if not z then
+        z = { name = s.zone, d = s.zone == hereZone and 0 or UNPLACED, work = false }
+        zones[s.zone] = z
+        order[#order + 1] = z
+      end
+      if s.kind == "objective" or (s.kind == "turnin" and not s.afterObjective) then z.work = true end
+      if s.zone ~= hereZone and placed(s) then
+        local d = dist(here, s)
+        if d < z.d then z.d = d end
+      end
+    end
+  end
+  table.sort(order, function(a, b)
+    if a.d ~= b.d then return a.d < b.d end
+    return a.name < b.name
+  end)
+  local chosen, n = {}, 0
+  for _, z in ipairs(order) do
+    if n >= Route.MAX_ZONES then break end
+    if z.work or z.name == hereZone then chosen[z.name] = true; n = n + 1 end
+  end
+  local turnins = {}
+  for _, s in ipairs(stops) do if s.kind == "turnin" and s.afterObjective then turnins[s.q] = s end end
+  local candidates = {}
+  for _, s in ipairs(stops) do
+    local z = s.zone and zones[s.zone]
+    local ok = z and chosen[s.zone] and not s.afterObjective
+    if ok and s.kind == "pickup" and not (z.work or s.zone == hereZone) then ok = false end
+    if ok then candidates[#candidates + 1] = s end
+  end
+  table.sort(candidates, function(a, b)
+    local da, db = placed(a) and dist(here, a) or UNPLACED, placed(b) and dist(here, b) or UNPLACED
+    if da ~= db then return da < db end
+    return a.id < b.id
+  end)
+  local keep, count = {}, 0
+  for _, s in ipairs(candidates) do
+    local t = s.kind == "objective" and turnins[s.q] or nil
+    if t and t.cont and cont and t.cont ~= cont then t = nil end
+    local need = t and 2 or 1
+    if count + need <= Route.MAX_STOPS then
+      keep[s.id] = true
+      if t then keep[t.id] = true end
+      count = count + need
+    end
+  end
+  local kept, beyond, has = {}, { other = {}, zone = {}, later = {} }, {}
+  for _, s in ipairs(stops) do
+    if keep[s.id] then kept[#kept + 1] = s; has[s.q] = true end
+  end
+  -- Each quest left out counts once: where its work is (its objective or
+  -- pickup), not where it is handed in.
+  local where = {}
+  for _, s in ipairs(stops) do
+    if not has[s.q] and (not where[s.q] or where[s.q].turnin) then
+      local kind, name = beyondKey(s, cont)
+      where[s.q] = { kind = kind, name = name, turnin = s.kind == "turnin" }
+    end
+  end
+  for q, w in pairs(where) do
+    beyond[w.kind][w.name] = beyond[w.kind][w.name] or {}
+    beyond[w.kind][w.name][q] = true
+  end
+  return kept, beyond
+end
+
+local function count(set)
+  local n = 0
+  for _ in pairs(set) do n = n + 1 end
+  return n
+end
+
+-- The stops the local order did not reach are left for a later route.
+local function prune(stops, steps, beyond)
+  local used, has = {}, {}
+  for _, st in ipairs(steps) do if st.stop then used[st.stop] = true end end
+  for id, s in pairs(stops) do if used[id] then has[s.q] = true end end
+  for id, s in pairs(stops) do
+    if not used[id] then
+      stops[id] = nil
+      if not has[s.q] then beyond.later[s.q] = true end
+    end
+  end
+end
+
+-- What is not in this route, in short: { other = { { name, quests } },
+-- zones = { { name, quests } }, later = n } (most quests first).
+function Route.BeyondSummary(beyond)
+  if type(beyond) ~= "table" then return nil end
+  local function list(t)
+    local out = {}
+    for name, set in pairs(type(t) == "table" and t or {}) do out[#out + 1] = { name = name, quests = count(set) } end
+    table.sort(out, function(a, b)
+      if a.quests ~= b.quests then return a.quests > b.quests end
+      return a.name < b.name
+    end)
+    return out
+  end
+  local s = { other = list(beyond.other), zones = list(beyond.zone), later = count(beyond.later or {}) }
+  if #s.other == 0 and #s.zones == 0 and s.later == 0 then return nil end
+  return s
+end
+
+-- "Not in this route: 14 quests in Eastern Kingdoms, 5 farther away in
+-- Feralas, Desolace, 2 for the next route." or nil.
+function Route.BeyondText(summary)
+  if not summary then return nil end
+  local parts = {}
+  for _, e in ipairs(summary.other) do parts[#parts + 1] = string.format(L.ROUTE_BEYOND_OTHER, e.quests, e.name) end
+  if #summary.zones > 0 then
+    local n, names = 0, {}
+    for i, e in ipairs(summary.zones) do
+      n = n + e.quests
+      if i <= 3 then names[#names + 1] = e.name end
+    end
+    local where = table.concat(names, ", ")
+    if #summary.zones > 3 then where = where .. " " .. string.format(L.ROUTE_AND_MORE, #summary.zones - 3) end
+    parts[#parts + 1] = string.format(L.ROUTE_BEYOND_FARTHER, n, where)
+  end
+  if summary.later > 0 then parts[#parts + 1] = string.format(L.ROUTE_BEYOND_LATER, summary.later) end
+  return string.format(L.ROUTE_BEYOND, table.concat(parts, ", "))
 end
 
 -- Flight points and the hearthstone -------------------------------------------------
@@ -563,7 +741,7 @@ local function movement(steps, from, to, flights)
     end
   end
   if to.zone and from.zone and to.zone ~= from.zone then
-    steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y }
+    steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y, c = to.c, wx = to.wx, wy = to.wy }
   end
 end
 
@@ -605,8 +783,12 @@ function Route.LocalOrder(stops, start, flights)
       end
     end
     if not best then break end
+    -- The way there and the stop itself must both fit in MAX_STEPS.
+    local way = {}
+    if placed(best) or (cur and best.zone) then movement(way, cur, best, flights) end
+    if #steps + #way + 1 > Route.MAX_STEPS then break end
     table.remove(left, bestI)
-    if placed(best) or (cur and best.zone) then movement(steps, cur, best, flights) end
+    for _, w in ipairs(way) do steps[#steps + 1] = w end
     steps[#steps + 1] = { kind = best.kind, stop = best.id }
     done[best.id] = true
     if placed(best) then cur = best elseif best.zone then cur = { zone = best.zone } end
@@ -648,11 +830,21 @@ end
 
 -- Where the player goes to do a step: its place, except for a flight (the
 -- flight master it leaves from) and the hearthstone (used anywhere).
-function Route:TargetOf(step, r)
+-- A travel step leads to the first stop the route visits in its zone (i: the
+-- step's index), else to its own place when it has a measured one.
+function Route:TargetOf(step, r, i)
   r = r or self:Current()
   if not step or not r then return nil end
   if step.kind == "fly" then return r.flights and r.flights[step.from] end
   if step.kind == "hearth" then return nil end
+  if step.kind == "travel" then
+    for j = (i or #r.steps) + 1, #r.steps do
+      local s = r.steps[j].stop and r.stops[r.steps[j].stop]
+      if s and s.zone == step.zone and placed(s) then return s end
+    end
+    if step.wx or step.map then return step end
+    return nil
+  end
   return self:PlaceOf(step, r)
 end
 
@@ -723,6 +915,7 @@ function Route.CheckAnswer(data, r)
   local function drop(why) dropped[why] = (dropped[why] or 0) + 1 end
   local zones = knownZones(r)
   local function reason(s) return clean(type(s) == "table" and (s.why or s.reason) or nil, Route.REASON_MAX) end
+  local function how(s) return clean(type(s) == "table" and s.how or nil, Route.HOW_MAX) end
   for _, s in ipairs(type(data) == "table" and type(data.steps) == "table" and data.steps or {}) do
     if type(s) ~= "table" then
       drop("not a step")
@@ -732,23 +925,20 @@ function Route.CheckAnswer(data, r)
       elseif seen[st.id] then drop("duplicate")
       else
         seen[st.id] = true
-        steps[#steps + 1] = { kind = st.kind, stop = st.id, why = reason(s), added = s.added and true or nil }
+        steps[#steps + 1] = { kind = st.kind, stop = st.id, why = reason(s), how = how(s), added = s.added and true or nil }
       end
     elseif s.kind == "fly" then
       local a, b = r.flights and r.flights[tonumber(s.from)], r.flights and r.flights[tonumber(s.to)]
       if not (a and b) then drop("unknown flight point")
       elseif a.id == b.id then drop("same flight point")
-      else steps[#steps + 1] = { kind = "fly", from = a.id, to = b.id, why = reason(s) } end
+      else steps[#steps + 1] = { kind = "fly", from = a.id, to = b.id, why = reason(s), how = how(s) } end
     elseif s.kind == "hearth" then
-      steps[#steps + 1] = { kind = "hearth", why = reason(s) }
+      steps[#steps + 1] = { kind = "hearth", why = reason(s), how = how(s) }
     elseif s.kind == "travel" then
       local zone = type(s.zone) == "string" and zones[s.zone:lower()]
       if not zone then drop("unknown zone")
       else
-        local step = { kind = "travel", zone = zone, why = reason(s) }
-        for _, st in pairs(r.stops) do
-          if st.zone == zone and placed(st) then step.map, step.x, step.y = st.map, st.x, st.y break end
-        end
+        local step = { kind = "travel", zone = zone, why = reason(s), how = how(s) }
         steps[#steps + 1] = step
       end
     else
@@ -815,12 +1005,15 @@ end
 function Route:NewPlan(built)
   local at = Route.Here()
   local flights = Route.KnownFlights(at)
+  local kept, beyond = Route.Select(built.stops, at)
   local stops = {}
-  for _, s in ipairs(built.stops) do stops[s.id] = s end
+  for _, s in ipairs(kept) do stops[s.id] = s end
   local byId = {}
   for _, f in ipairs(flights) do byId[f.id] = f end
-  local steps = Route.LocalOrder(built.stops, at, flights)
+  local steps = Route.LocalOrder(kept, at, flights)
+  prune(stops, steps, beyond)
   local r = {
+    beyond = Route.BeyondSummary(beyond),
     v = 1, plannedAt = now(), level = built.level, source = "local", at = at,
     stops = stops, flights = byId, hearth = Route.Hearth(),
     steps = numberSteps(steps), localOrder = ids(steps),
@@ -896,6 +1089,7 @@ function Route:Payload(r)
     stops = stops, flights = flights, localOrder = localSteps,
     hearth = h and { bind = h.bind, zone = h.zone, c = h.c, wx = h.wx, wy = h.wy, cooldownMin = h.cooldownMin, missing = h.missing } or nil,
     excluded = r.excluded, questie = r.questie or false,
+    notInRoute = Route.BeyondText(r.beyond),
   }
 end
 
@@ -928,7 +1122,11 @@ function Route:OnResult(res)
   local r = self:Current()
   if type(res) ~= "table" or not r or not r.ai or r.ai.id ~= res.id then return end
   if not res.ok then
-    r.ai = { state = "failed", error = clean(res.text, 200) or L.NO_ANSWER }
+    -- The reason only, without the "Error:" an exception's text starts with.
+    local why = clean(res.text, 200)
+    why = why and (why:gsub("^Error:%s*", "")) or L.NO_ANSWER
+    -- Kept: an answer that is only late (two rounds with the AI) still counts.
+    r.ai = { state = "failed", id = res.id, error = why }
     self:Changed()
     return
   end
@@ -1238,7 +1436,13 @@ function Route:UpdateWaypoint()
   end
   if not (C_Map and C_Map.SetUserWaypoint) then self.waypointState = "unavailable" return end
   local cur = self:CurrentIndex(r)
-  local p = cur and self:TargetOf(r.steps[cur], r)
+  -- "Show on map" points at another step until the current step changes.
+  local pick = r.pointAt
+  if pick and (pick.cur ~= cur or not r.steps[pick.step] or r.steps[pick.step].state) then
+    r.pointAt, pick = nil, nil
+  end
+  local i = pick and pick.step or cur
+  local p = i and self:TargetOf(r.steps[i], r, i)
   if not (p and num(p.map) and num(p.x) and num(p.y)) then
     self:ClearWaypoint()
     self.waypointState = "no place"
@@ -1275,17 +1479,40 @@ function Route:UpdateWaypoint()
   self.waypointState = "set"
 end
 
+-- Points the map waypoint at step i (the view's "Show on map"), under the
+-- same rules, until the current step changes. Returns the waypoint's state.
+function Route:PointAt(i)
+  local r = self:Current()
+  if not r or not r.steps[i] then return "none" end
+  r.pointAt = { step = i, cur = self:CurrentIndex(r) }
+  self:UpdateWaypoint()
+  self:Changed()
+  return self.waypointState
+end
+
 -- What the player sees -----------------------------------------------------------------
 
 local KIND_TEXT = { pickup = "ROUTE_KIND_PICKUP", objective = "ROUTE_KIND_OBJECTIVE", turnin = "ROUTE_KIND_TURNIN",
   fly = "ROUTE_KIND_FLY", hearth = "ROUTE_KIND_HEARTH", travel = "ROUTE_KIND_TRAVEL" }
 
 -- "450 yd", "far", "other continent" or nil.
-function Route.DistanceText(d)
-  if not d or d >= UNPLACED then return nil end
+-- 1180 -> "1,180" ("1.180" in Spanish).
+local function thousands(n)
+  local s = tostring(floor(n + 0.5))
+  local out = s:reverse():gsub("(%d%d%d)", "%1" .. L.ROUTE_THOUSANDS):reverse()
+  if out:sub(1, #L.ROUTE_THOUSANDS) == L.ROUTE_THOUSANDS then out = out:sub(#L.ROUTE_THOUSANDS + 1) end
+  return out
+end
+Route.Thousands = thousands
+
+-- "450 yd", "~450 yd" (estimated from the map), "far", "other continent", or
+-- nil when only a rough guess exists (never shown as a number).
+function Route.DistanceText(d, approx)
+  if not d or d >= UNPLACED or approx == "rough" then return nil end
   if d >= FAR then return L.ROUTE_OTHER_CONTINENT end
   if d >= 10000 then return L.ROUTE_FAR end
-  return string.format(L.ROUTE_YARDS, floor(d + 0.5))
+  local text = string.format(L.ROUTE_YARDS, thousands(d))
+  return approx == "map" and ("~" .. text) or text
 end
 
 local function placeText(p)
@@ -1309,11 +1536,12 @@ function Route:Row(st, r, here, cur, i)
   else
     row.title = string.format(L.ROUTE_TRAVEL_TO, st.zone or "?")
   end
-  local p = self:TargetOf(st, r)
+  local p = self:TargetOf(st, r, i)
   row.place = st.kind == "hearth" and (r.hearth and r.hearth.bind) or placeText(p)
-  local d = here and p and dist(here, p)
-  row.dist = d and d < UNPLACED and floor(d + 0.5) or nil
-  row.distText = Route.DistanceText(d)
+  local d, approx
+  if here and p then d, approx = dist(here, p) end
+  row.dist = d and d < UNPLACED and approx ~= "rough" and floor(d + 0.5) or nil
+  row.distText = Route.DistanceText(d, approx)
   row.state = st.state or (i == cur and "current" or "todo")
   return row
 end
@@ -1351,9 +1579,252 @@ function Route:Progress()
   return n, #r.steps
 end
 
+-- Step details --------------------------------------------------------------------------
+-- Clicking a step in the view shows what to do there, where it is, and how
+-- to get there. The first two always come from the game; "how" is the AI's
+-- (marked as such) when the plan is the AI's, else a line this code writes.
+
+local atan2 = math.atan2 or math.atan
+local COMPASS = { "ROUTE_DIR_N", "ROUTE_DIR_NE", "ROUTE_DIR_E", "ROUTE_DIR_SE", "ROUTE_DIR_S", "ROUTE_DIR_SW", "ROUTE_DIR_W", "ROUTE_DIR_NW" }
+
+-- Which way east and south point in world yards on a map, found from where
+-- the game puts the map's corners (so no guess about the world's axes).
+local axes = {}
+local function mapAxes(map)
+  if not num(map) then return nil end
+  if axes[map] == nil then
+    axes[map] = false
+    local c0, x0, y0 = worldOf(map, 0, 0)
+    local c1, xe, ye = worldOf(map, 100, 0)
+    local c2, xs, ys = worldOf(map, 0, 100)
+    if c0 and c1 and c2 then
+      local le, ls = sqrt((xe - x0) ^ 2 + (ye - y0) ^ 2), sqrt((xs - x0) ^ 2 + (ys - y0) ^ 2)
+      if le > 0 and ls > 0 then
+        axes[map] = { ex = (xe - x0) / le, ey = (ye - y0) / le, sx = (xs - x0) / ls, sy = (ys - y0) / ls }
+      end
+    end
+  end
+  return axes[map] or nil
+end
+
+-- From a to b: yards, the compass word's locale key, and how the yards were
+-- found (nil = measured, "map" = estimated from the map, "rough" = only a
+-- guess by zone). No direction for another continent or a rough guess.
+function Route.Bearing(a, b)
+  if not (placed(a) and placed(b)) then return nil end
+  local d, approx = dist(a, b)
+  if d >= FAR or approx == "rough" then return d, nil, approx end
+  local east, south
+  local ax = a.wx and b.wx and a.c == b.c and mapAxes(a.map)
+  if ax then
+    local dx, dy = b.wx - a.wx, b.wy - a.wy
+    east, south = dx * ax.ex + dy * ax.ey, dx * ax.sx + dy * ax.sy
+  elseif a.map and a.map == b.map and a.x and b.x then
+    east, south = b.x - a.x, b.y - a.y
+  end
+  if not east or (abs(east) < 0.001 and abs(south) < 0.001) then return d, nil, approx end
+  local angle = atan2(east, -south) -- 0 = north, clockwise
+  if angle < 0 then angle = angle + 2 * math.pi end
+  return d, COMPASS[floor(angle / (2 * math.pi) * 8 + 0.5) % 8 + 1], approx
+end
+
+-- "1,180 yd to the north-east", "about 450 yd to the east", "on another
+-- continent", or a rough note; nil without places.
+function Route.BearingText(a, b)
+  if not (placed(a) and placed(b)) then
+    return b and b.zone and string.format(L.ROUTE_ROUGH, b.zone) or nil
+  end
+  local d, dir, approx = Route.Bearing(a, b)
+  if not d then return nil end
+  if d >= FAR then return L.ROUTE_ON_OTHER_CONTINENT end
+  if approx == "rough" then return b.zone and string.format(L.ROUTE_ROUGH, b.zone) or nil end
+  local yards = string.format(L.ROUTE_YARDS, thousands(d))
+  local text = dir and string.format(L.ROUTE_TOWARD, yards, L[dir]) or yards
+  if d < 20 then text = L.ROUTE_HERE end
+  return approx == "map" and string.format(L.ROUTE_ABOUT, text) or text
+end
+
+-- The flight point nearest to a place on its continent (any the map lists
+-- for the player's faction or neutral), and whether the character knows it.
+function Route.NearestFlightPoint(p)
+  if not (placed(p) and num(p.cont) and C_TaxiMap and C_TaxiMap.GetTaxiNodesForMap) then return nil end
+  local list = safe(C_TaxiMap.GetTaxiNodesForMap, p.cont)
+  local data = charData()
+  local rec = data and type(data.flights) == "table" and data.flights[p.cont]
+  local known = {}
+  for _, e in ipairs(type(rec) == "table" and type(rec.known) == "table" and rec.known or {}) do
+    if type(e) == "table" and num(e.id) then known[e.id] = true end
+  end
+  local faction = UnitFactionGroup and safe(UnitFactionGroup, "player")
+  local other = (faction == "Alliance" and 1) or (faction == "Horde" and 2) or nil
+  local best, bestD
+  for _, n in ipairs(type(list) == "table" and list or {}) do
+    local x, y = xy(type(n) == "table" and n.position)
+    if x and type(n.name) == "string" and n.name:sub(1, 2):lower() ~= "zz" and not (other and n.faction == other) then
+      local d = dist(p, makePlace(p.cont, x * 100, y * 100))
+      if d < FAR and (not bestD or d < bestD) then best, bestD = n, d end
+    end
+  end
+  if not best then return nil end
+  return { id = best.nodeID, name = best.name, known = known[best.nodeID] or false, dist = bestD }
+end
+
+-- What the quest log says about a quest: its goal text, its objectives with
+-- progress, and the game's "next waypoint" text. nil when it is not in the log.
+function Route.QuestLogDetails(id)
+  local log = Route.Log()
+  local e = log[id]
+  if not e then return nil end
+  local d = { objectives = {} }
+  if C_QuestLog and C_QuestLog.GetInfo and GetQuestLogQuestText then
+    local _, goal = safe(GetQuestLogQuestText, e.index)
+    d.goal = clean(goal, 400)
+  elseif SelectQuestLogEntry and GetQuestLogQuestText then
+    local selected = GetQuestLogSelection and safe(GetQuestLogSelection)
+    safe(SelectQuestLogEntry, e.index)
+    local _, goal = safe(GetQuestLogQuestText)
+    d.goal = clean(goal, 400)
+    if selected then safe(SelectQuestLogEntry, selected) end
+  end
+  local objectives = C_QuestLog and C_QuestLog.GetQuestObjectives and safe(C_QuestLog.GetQuestObjectives, id)
+  if type(objectives) == "table" then
+    for _, o in ipairs(objectives) do
+      if type(o) == "table" and clean(o.text, 120) then d.objectives[#d.objectives + 1] = { text = clean(o.text, 120), done = o.finished and true or false } end
+    end
+  elseif GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
+    for j = 1, num(safe(GetNumQuestLeaderBoards, e.index)) or 0 do
+      local text, _, finished = safe(GetQuestLogLeaderBoard, j, e.index)
+      if clean(text, 120) then d.objectives[#d.objectives + 1] = { text = clean(text, 120), done = finished and true or false } end
+    end
+  end
+  if C_QuestLog and C_QuestLog.GetNextWaypointText then d.waypointText = clean(safe(C_QuestLog.GetNextWaypointText, id), 200) end
+  d.complete = e.complete
+  return d
+end
+
+-- The subzone at a point, when the game has a smaller map there.
+local function subzoneAt(p)
+  if not (p and num(p.map) and p.x and C_Map and C_Map.GetMapInfoAtPosition) then return nil end
+  local info = safe(C_Map.GetMapInfoAtPosition, p.map, p.x / 100, p.y / 100)
+  local name = type(info) == "table" and info.name or nil
+  if name and name ~= p.zone then return name end
+end
+
+-- The way to step i from where the route stands before it (the character
+-- for the current step), written by this code: on foot with direction and
+-- distance, a flight and the walk after it, or another continent.
+function Route:WayText(i, r)
+  r = r or self:Current()
+  local st = r and r.steps[i]
+  if not st then return nil end
+  if st.kind == "hearth" then return string.format(L.ROUTE_WAY_HEARTH, r.hearth and r.hearth.bind or "?") end
+  local target = self:TargetOf(st, r, i)
+  local prev = i > 1 and r.steps[i - 1] or nil
+  local isCurrent = self:CurrentIndex(r) == i
+  if st.kind == "fly" then
+    local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
+    local from = isCurrent and Route.Here() or (prev and self:PlaceOf(prev, r)) or Route.Here()
+    local walk = a and Route.BearingText(from, a)
+    return string.format(L.ROUTE_WAY_FLY, a and a.name or "?", walk or "?", b and b.name or "?")
+  end
+  if prev and prev.kind == "fly" and not isCurrent then
+    local b = r.flights and r.flights[prev.to]
+    local after = b and target and Route.BearingText(b, target)
+    if b and after then return string.format(L.ROUTE_WAY_AFTER_FLIGHT, b.name, after) end
+  end
+  local from = isCurrent and Route.Here() or (prev and self:PlaceOf(prev, r)) or Route.Here()
+  if not placed(from) then from = Route.Here() end
+  if not target then return nil end
+  if placed(from) and placed(target) and dist(from, target) >= FAR then return L.ROUTE_WAY_OTHER_CONTINENT end
+  local way = Route.BearingText(from, target)
+  return way and string.format(L.ROUTE_WAY_FOOT, way) or nil
+end
+
+-- Everything the details of step i show: { what = { lines }, goal,
+-- objectives = { { text, done } }, where = { lines }, waypointText, how,
+-- howIsAI }.
+function Route:Details(i)
+  local r = self:Current()
+  local st = r and r.steps[i]
+  if not st then return nil end
+  local s = st.stop and r.stops[st.stop]
+  local d = { what = {}, where = {}, objectives = {} }
+  local function what(line) d.what[#d.what + 1] = line end
+  local function where(line) if line then d.where[#d.where + 1] = line end end
+  -- What to do.
+  if s and (st.kind == "objective" or st.kind == "turnin") then
+    local q = Route.QuestLogDetails(s.q)
+    if q then d.goal, d.objectives, d.waypointText = q.goal, q.objectives, q.waypointText end
+    if st.kind == "turnin" then what(s.giver and string.format(L.ROUTE_D_ENDER, s.giver) or L.ROUTE_D_ENDER_UNKNOWN) end
+  elseif s and st.kind == "pickup" then
+    what(string.format(L.ROUTE_D_GIVER, s.giver or "?", tostring(s.lvl or "?")))
+  elseif st.kind == "fly" then
+    local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
+    what(string.format(L.ROUTE_D_FLY, a and a.name or "?", b and b.name or "?"))
+  elseif st.kind == "hearth" then
+    local h = r.hearth
+    what(string.format(L.ROUTE_D_HEARTH, h and h.bind or "?"))
+  elseif st.kind == "travel" then
+    what(string.format(L.ROUTE_D_TRAVEL, st.zone or "?"))
+  end
+  -- Where.
+  local p = self:TargetOf(st, r, i)
+  if p then
+    local sub = subzoneAt(p)
+    if p.zone and p.x then where(string.format(L.ROUTE_D_PLACE, p.zone .. (sub and (", " .. sub) or ""), p.x, p.y))
+    elseif p.zone then where(p.zone) end
+    local here = Route.Here()
+    local from = Route.BearingText(here, p)
+    if from then where(string.format(L.ROUTE_D_FROM_HERE, from)) end
+    if p.zone and here.zone and p.zone ~= here.zone and st.kind ~= "fly" then
+      local f = Route.NearestFlightPoint(p)
+      if f then where(string.format(f.known and L.ROUTE_D_FLIGHT_KNOWN or L.ROUTE_D_FLIGHT_UNKNOWN, f.name)) end
+    end
+  end
+  -- How to get there.
+  if st.how and r.source == "ai" then
+    d.how, d.howIsAI = st.how, true
+  else
+    d.how = self:WayText(i, r)
+  end
+  return d
+end
+
+-- The details as lines of text, for the view.
+function Route:DetailsText(i)
+  local d = self:Details(i)
+  if not d then return nil end
+  local lines = {}
+  for _, l in ipairs(d.what) do lines[#lines + 1] = l end
+  if d.goal then lines[#lines + 1] = d.goal end
+  for _, o in ipairs(d.objectives) do lines[#lines + 1] = (o.done and "|cff60c060" or "|cffd0d0d0") .. "- " .. o.text .. "|r" end
+  for _, l in ipairs(d.where) do lines[#lines + 1] = l end
+  if d.waypointText then lines[#lines + 1] = string.format(L.ROUTE_D_GAME_SAYS, d.waypointText) end
+  if d.how then lines[#lines + 1] = d.howIsAI and string.format(L.ROUTE_D_HOW_AI, d.how) or string.format(L.ROUTE_D_HOW, d.how) end
+  return table.concat(lines, "\n"), d
+end
+
+-- The tracker's line under the current step: direction and distance, then
+-- the way there, cut to fit.
+Route.TRACKER_WAY_MAX = 90
+function Route:TrackerWay()
+  local r = self:Current()
+  local i = r and self:CurrentIndex(r)
+  if not i then return nil end
+  local st = r.steps[i]
+  local parts = {}
+  local p = self:TargetOf(st, r, i)
+  local bearing = p and Route.BearingText(Route.Here(), p)
+  if bearing then parts[#parts + 1] = bearing end
+  local how = (st.how and r.source == "ai") and st.how or nil
+  if how then parts[#parts + 1] = how end
+  if #parts == 0 then return nil end
+  return clean(table.concat(parts, " · "), self.TRACKER_WAY_MAX)
+end
+
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", limit = "ROUTE_EX_LIMIT" }
-local EXCLUDED_ORDER = { "group", "elite", "dungeon", "raid", "grey", "failed", "limit" }
+  grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED" }
+local EXCLUDED_ORDER = { "group", "elite", "dungeon", "raid", "grey", "failed" }
 
 -- "3 group quests, 2 grey quests left out", or nil.
 function Route:ExcludedText(r)

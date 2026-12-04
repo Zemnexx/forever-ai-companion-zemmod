@@ -73,10 +73,17 @@ function RouteUI:ViewData()
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
   left[#left + 1] = Route:ExcludedText(r)
+  left[#left + 1] = Route.BeyondText(r.beyond)
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
   d.rows = Route:Rows()
+  -- The step whose details are open.
+  if self.expanded and d.rows[self.expanded] then
+    d.rows[self.expanded].details = Route:DetailsText(self.expanded)
+  else
+    self.expanded = nil
+  end
   local done, total = Route:Progress()
   d.progress = string.format(L.ROUTE_PROGRESS, done, total)
   if total > 0 and done == total then d.finished = L.ROUTE_FINISHED end
@@ -88,7 +95,7 @@ function RouteUI:TrackerData()
   local r = Route:Current()
   if not r then return nil end
   local done, total = Route:Progress()
-  local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows() }
+  local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows(), way = Route:TrackerWay() }
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
   if #d.rows == 0 then d.finished = L.ROUTE_FINISHED end
   return d
@@ -206,8 +213,10 @@ function RouteUI:ViewRow(i)
   if row then return row end
   local K = ns.UI.Kit
   local list = self.viewParts.list
-  row = CreateFrame("Frame", nil, list)
+  -- A click opens the step's details under it (and closes them again).
+  row = CreateFrame("Button", nil, list)
   row:SetHeight(ROW_H)
+  row:SetScript("OnClick", function(self) RouteUI:ToggleDetails(self.step) end)
   local bg = row:CreateTexture(nil, "BACKGROUND")
   bg:SetAllPoints()
   bg:SetColorTexture(1, 0.82, 0, 0.08)
@@ -243,6 +252,17 @@ function RouteUI:ViewRow(i)
   sub:SetJustifyH("LEFT")
   if sub.SetWordWrap then sub:SetWordWrap(false) end
   row.sub = sub
+  local details = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  details:SetPoint("TOPLEFT", 24, -ROW_H + 2)
+  details:SetPoint("RIGHT", -8, 0)
+  details:SetJustifyH("LEFT")
+  details:Hide()
+  row.details = details
+  local showOnMap = K.linkButton(row, L.ROUTE_SHOW_ON_MAP, 130, 18)
+  showOnMap:SetPoint("TOPLEFT", details, "BOTTOMLEFT", -4, -2)
+  showOnMap:SetScript("OnClick", function() RouteUI:ShowOnMap(row.step) end)
+  showOnMap:Hide()
+  row.showOnMap = showOnMap
   self.rows[i] = row
   return row
 end
@@ -283,11 +303,26 @@ function RouteUI:RefreshView()
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
   if not width or width < 100 then width = 400 end
   p.list:SetWidth(width)
+  local y = 0
   for i, data in ipairs(d.rows) do
     local row = self:ViewRow(i)
+    row.step = data.n
     row:ClearAllPoints()
-    row:SetPoint("TOPLEFT", 0, -(i - 1) * ROW_H)
+    row:SetPoint("TOPLEFT", 0, -y)
     row:SetPoint("RIGHT", p.list, "RIGHT", 0, 0)
+    -- Open details make the row taller: the text, then "Show on map".
+    local h = ROW_H
+    if data.details then
+      row.details:SetText(data.details)
+      row.details:Show()
+      row.showOnMap:Show()
+      h = ROW_H + math.max(12, (row.details.GetStringHeight and row.details:GetStringHeight()) or 12) + 26
+    else
+      row.details:Hide()
+      row.showOnMap:Hide()
+    end
+    row:SetHeight(h)
+    y = y + h
     local c = KIND_COLOR[data.kind] or KIND_COLOR.travel
     row.marker:SetText(hex(c) .. data.marker .. "|r")
     local dim = data.state == "done" or data.state == "skipped" or data.state == "gone"
@@ -303,7 +338,21 @@ function RouteUI:RefreshView()
     row:Show()
   end
   for i = #d.rows + 1, #self.rows do self.rows[i]:Hide() end
-  p.list:SetHeight(math.max(10, #d.rows * ROW_H))
+  p.list:SetHeight(math.max(10, y))
+end
+
+-- Opens step n's details (closing any other), or closes them.
+function RouteUI:ToggleDetails(n)
+  self.expanded = (self.expanded ~= n) and n or nil
+  self:RefreshView()
+end
+
+-- "Show on map": the waypoint points at that step, under the route's rules.
+local MAP_MESSAGES = { set = "ROUTE_SHOWN_ON_MAP", ["player's own"] = "ROUTE_MAP_OWN", off = "ROUTE_MAP_OFF" }
+function RouteUI:ShowOnMap(n)
+  local state = Route:PointAt(n)
+  self:Say(L[MAP_MESSAGES[state] or "ROUTE_MAP_NOT_SET"])
+  return state
 end
 
 function RouteUI:ShowView()
@@ -421,11 +470,17 @@ function RouteUI:BuildTracker()
   detail:SetPoint("RIGHT", -10, 0)
   detail:SetJustifyH("LEFT")
   if detail.SetWordWrap then detail:SetWordWrap(false) end
+  -- Which way and how far, then how to get there (cut to fit).
+  local way = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  way:SetPoint("TOPLEFT", 28, -58)
+  way:SetPoint("RIGHT", -10, 0)
+  way:SetJustifyH("LEFT")
+  if way.SetWordWrap then way:SetWordWrap(false) end
 
   local nextLines = {}
   for i = 1, Route.TRACKER_NEXT do
     local line = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    line:SetPoint("TOPLEFT", 28, -48 - i * 14)
+    line:SetPoint("TOPLEFT", 28, -62 - i * 14)
     line:SetPoint("RIGHT", -10, 0)
     line:SetJustifyH("LEFT")
     if line.SetWordWrap then line:SetWordWrap(false) end
@@ -460,7 +515,7 @@ function RouteUI:BuildTracker()
   end)
 
   self.tracker = t
-  self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail,
+  self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
     next = nextLines, fade = fade, lock = lock, skip = skip, close = close }
   return t
 end
@@ -482,12 +537,14 @@ function RouteUI:RefreshTracker()
     p.current:SetText(hex(c) .. cur.marker .. "|r " .. cur.title)
     p.distance:SetText(cur.distText or "")
     p.detail:SetText(rowSub(cur))
+    p.way:SetText(d.way and ("|cffffd100" .. d.way .. "|r") or "")
     stateIcon(p.icon, "current")
     p.skip:Show()
   else
     p.current:SetText(d.finished or "")
     p.distance:SetText("")
     p.detail:SetText("")
+    p.way:SetText("")
     p.icon:Hide()
     p.skip:Hide()
   end
@@ -500,7 +557,7 @@ function RouteUI:RefreshTracker()
       line:Hide()
     end
   end
-  t:SetHeight(64 + math.max(0, #d.rows - 1) * 14)
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14)
   t:Show()
 end
 

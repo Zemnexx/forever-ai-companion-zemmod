@@ -115,6 +115,7 @@ const MESSAGES = {
     // The quest route (route.js).
     routeNoPlan: 'No route data arrived from the game. Plan again.',
     routeUnusable: 'The AI did not answer with a route the app could read.',
+    routeTooLong: 'The AI\'s answer was too long and was cut off.',
     routePlanned: 'Route planned: {steps} steps ({dropped} dropped or repaired by the check).',
     unreadable: 'The request could not be read: something was covering the top-left corner of the screen.',
     unreadableScreen: 'I could not read the question on the screen: something was covering the top edge of the game window.',
@@ -228,6 +229,7 @@ const MESSAGES = {
     armoryNoPets: 'El daño de tu mascota todavía no se simula: los números son solo los tuyos.',
     routeNoPlan: 'No llegaron los datos de la ruta desde el juego. Planea de nuevo.',
     routeUnusable: 'La IA no respondió con una ruta que la app pudiera leer.',
+    routeTooLong: 'La respuesta de la IA fue demasiado larga y quedó cortada.',
     routePlanned: 'Ruta planeada: {steps} pasos ({dropped} descartados o corregidos por la comprobación).',
     unreadable: 'La captura con la pregunta no se pudo leer: algo tapaba la esquina superior izquierda de la pantalla.',
     unreadableScreen: 'No pude leer la pregunta en la pantalla: algo tapaba el borde superior de la ventana del juego.',

@@ -138,13 +138,13 @@ test('reasons and advice are short plain text; the route is at most MAX_STEPS lo
     advice: long,
   }, PLAN());
   assert.ok(r.steps[0].why.length <= REASON_MAX);
-  assert.match(r.steps[0].why, /^Bold cffff0000redr item:1x next word/);
+  assert.match(r.steps[0].why, /^Bold red item:1x next word/);
   assert.ok(r.steps[0].why.endsWith('...'));
   assert.ok(r.advice.length <= ADVICE_MAX);
   const many = { ...PLAN(), stops: Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, kind: 'pickup', quest: i, zone: 'Ashenvale' })), localOrder: [] };
   const capped = checkPlan({ steps: many.stops.map((s) => ({ stop: s.id })) }, many);
   assert.equal(capped.steps.length, MAX_STEPS);
-  assert.equal(dropped(capped)['too many steps'], 20);
+  assert.equal(dropped(capped)['too many steps'], 80 - MAX_STEPS);
 });
 
 test('the JSON is found in an answer with words around it', () => {
@@ -239,7 +239,7 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.equal(req.question, 'Plan my questing route');
   const plan = req.context.route_plan;
   assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
-  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900 });
+  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin" });
   assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
   assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
   assert.equal(plan.localOrder.length, 6);
@@ -319,6 +319,106 @@ test('game to app and back: an AI that fails leaves the local order, and says wh
     RESULT = ns.Json.Encode({ source = r.source, text = ns.Route:SourceText(r), order = KINDS(r) })
   `, { SAVED: sent.saved, INBOX: inbox }, ROUTE_FILES, ROUTE_PRELUDE));
   assert.equal(got.source, 'local');
-  assert.match(got.text, /the AI's order could not be used \(Error: The AI did not answer with a route the app could read\.\), so the local order stays/);
+  // The reason only, without "Error:".
+  assert.match(got.text, /the AI's order could not be used \(The AI did not answer with a route the app could read\.\), so the local order stays/);
   assert.equal(got.order, 'turnin:t6571,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+});
+
+// The route's own room for an answer --------------------------------------------------
+
+import { ask as askProvider, claudeCodeEnv, openaiLimit } from '../src/providers.js';
+import { DEFAULTS } from '../src/config.js';
+import { HOW_MAX, RETRY_NOTE, routeConfig, unusedLine } from '../src/route.js';
+
+test('the route has its own output limit and patience, for each provider; the chat keeps its own', () => {
+  const chat = loadConfig(path.join(os.tmpdir(), 'no-config.json'));
+  const cfg = routeConfig(chat);
+  assert.equal(DEFAULTS.route.maxTokens, 16000);
+  assert.equal(cfg.anthropic.maxTokens, 16000, 'Claude API: max_tokens');
+  assert.equal(cfg.openai.maxTokens, 16000);
+  assert.equal(cfg.claudeCode.maxTokens, 16000);
+  assert.equal(cfg.codex.maxTokens, undefined, 'Codex has no output limit to set');
+  assert.equal(cfg.timeoutMs, DEFAULTS.route.timeoutMs);
+  assert.equal(cfg.webSearch, false);
+  assert.equal(chat.anthropic.maxTokens, 2000, 'the chat\'s limit is unchanged');
+  assert.equal(chat.timeoutMs, 180000);
+  // A route limit saved in config.json wins.
+  assert.equal(routeConfig({ ...chat, route: { maxTokens: 9000 } }).anthropic.maxTokens, 9000);
+  // OpenAI's own API takes max_completion_tokens, the other compatible ones max_tokens; the chat sends none.
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://api.openai.com/v1' }), { max_completion_tokens: 16000 });
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }), { max_tokens: 16000 });
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'http://localhost:11434/v1' }), { max_tokens: 16000 });
+  assert.deepEqual(openaiLimit(chat.openai), {});
+  // Claude Code: through its environment variable.
+  assert.deepEqual(claudeCodeEnv(cfg.claudeCode), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '16000' });
+  assert.equal(claudeCodeEnv(chat.claudeCode), null);
+});
+
+test('the OpenAI-compatible request carries the route\'s limit, and a cut-off answer is known as one', async (t) => {
+  const bodies = [];
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return new Response(JSON.stringify({ model: 'gpt-x', choices: [{ message: { content: '{"steps":[{"stop":"t6' }, finish_reason: 'length' }] }), { status: 200 });
+  };
+  const chat = { ...loadConfig(path.join(os.tmpdir(), 'no-config.json')), provider: 'openai' };
+  const reply = await askProvider(routeConfig(chat), 'system', [{ role: 'user', content: 'x' }], {});
+  assert.equal(bodies[0].max_completion_tokens, 16000);
+  assert.equal(reply.truncated, true);
+  await askProvider(chat, 'system', [{ role: 'user', content: 'x' }], {});
+  assert.equal(bodies[1].max_completion_tokens, undefined, 'the chat sends no limit');
+  assert.equal(bodies[1].max_tokens, undefined);
+});
+
+test('a cut-off answer is recognized, asked once more for a shorter route, and logged', async () => {
+  const good = JSON.stringify({ steps: [{ stop: 't6571', why: 'Here.', how: 'Walk east to Kuray\'bin.' }], leftOut: PLAN().stops.slice(1).map((s) => ({ stop: s.id })) });
+  const req = { id: '1', ext: { name: 'route', kind: 'plan' }, context: { route_plan: PLAN() } };
+  const run = async (replies) => {
+    const asked = [];
+    const logs = [];
+    const route = createRoute({ ask: async (cfg, system, messages) => { asked.push(messages[0].content); return replies[asked.length - 1](); } });
+    let result;
+    let error;
+    try { result = await runInLang('en', () => route.handle(req, { cfg: {}, log: (m) => logs.push(m) })); } catch (e) { error = e.message; }
+    return { asked, logs, result, error };
+  };
+  // Cut off (the provider said so), then a good one: two requests, the second asking for fewer steps.
+  const a = await run([() => ({ text: '{"steps":[{"stop":"t6571","why":"x"},{"st', truncated: true, usage: { input: 10, cached: 0, output: 5 } }),
+    () => ({ text: good, model: 'AI', usage: { input: 10, cached: 0, output: 5 } })]);
+  assert.equal(a.asked.length, 2);
+  assert.ok(!a.asked[0].includes(RETRY_NOTE));
+  assert.ok(a.asked[1].endsWith(RETRY_NOTE));
+  assert.match(RETRY_NOTE, /at most 15 steps/);
+  assert.equal(a.result.data.steps[0].how, 'Walk east to Kuray\'bin.');
+  assert.deepEqual(a.result.usage, { input: 20, cached: 0, output: 10 });
+  assert.match(a.logs[0], /^Route: answer 1 not used\. 41 characters, cut off: yes \(the provider said so\), ends with: \{"steps".*\{"st$/);
+  // Cut off twice: never a third request, and the reason says so.
+  const b = await run([() => ({ text: '{"steps":[', truncated: true }), () => ({ text: '{"steps":[{', truncated: false })]);
+  assert.equal(b.asked.length, 2);
+  assert.equal(b.error, 'The AI\'s answer was too long and was cut off.');
+  assert.match(b.logs[1], /answer 2 not used\. 11 characters, cut off: probably \(an object never closed\)/);
+  // Claude Code reports it as an error: retried too.
+  const cc = await run([() => { const e = new Error('Claude\'s response exceeded the 16000 output token maximum.'); e.truncated = true; throw e; }, () => ({ text: good })]);
+  assert.equal(cc.asked.length, 2);
+  assert.equal(cc.result.data.steps.length, 1);
+  // An answer in plain words: not cut off, so not asked again.
+  const prose = await run([() => ({ text: 'Go north.' }), () => ({ text: good })]);
+  assert.equal(prose.asked.length, 1);
+  assert.equal(prose.error, 'The AI did not answer with a route the app could read.');
+  assert.match(prose.logs[0], /cut off: no, ends with: Go north\./);
+  assert.match(unusedLine({ text: 'a\nb' }, 1), /ends with: a b$/);
+});
+
+test('the prompt asks for at most 25 steps, short reasons, and a "how" that invents nothing', () => {
+  const en = buildRouteSystem('en');
+  assert.match(en, /at most 25 steps/);
+  assert.match(en, /"why": 10 words at most/);
+  assert.match(en, /"how": one or two short sentences on the way there from the step before/);
+  assert.match(en, /A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from/);
+  assert.match(en, /when unsure, give the direction and what to look for/);
+  assert.match(en, /"notInRoute": what the addon kept for a later route/);
+  const r = checkPlan({ steps: [{ stop: 't6571', how: `|cff00ff00Take|r the road ${'south '.repeat(80)}` }] }, PLAN());
+  assert.ok(r.steps[0].how.length <= HOW_MAX);
+  assert.match(r.steps[0].how, /^Take the road south/);
 });
