@@ -900,6 +900,13 @@ local function finisher(db, id)
   end
 end
 
+-- Where a quest is handed in (for a quest picked up after the route was
+-- planned): { name, at = { zone, x, y } } or nil without QuestieDB.
+function QuestHelp.Finisher(id)
+  local db = database()
+  return db and finisher(db, id) or nil
+end
+
 QuestHelp.ROUTE_HERE = 15     -- quests to pick up in the current zone, for the route
 QuestHelp.ROUTE_ZONES = 4     -- other zones the quest log points to...
 QuestHelp.ROUTE_PER_ZONE = 6  -- ...and quests to pick up in each

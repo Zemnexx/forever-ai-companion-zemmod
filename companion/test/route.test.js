@@ -55,6 +55,8 @@ test('options bring group, dungeon and grey quests back', () => {
 test('without QuestieDB: only the quest log, and a turn-in is added once the game shows where it goes', () => {
   const out = json(`
     LibQuestieDB, QuestDB, Questie, QuestieLoader = nil, nil, nil, nil
+    -- Re-sorting off: the order stays as planned (see the re-sort tests below).
+    ns.Route:SetOption("resort", false)
     local r = PLAN(true)
     local a = { order = KINDS(r), questie = r.questie, source = ns.Route:SourceText(r), diag = ns.Route:Diagnostics().questie }
     -- Kolkar Leaders is done: the game's waypoint now points at its quest ender.
@@ -105,8 +107,10 @@ test('local order: picked up before the objective, objective before the turn-in,
   assert.deepEqual(out.flightIds, ['1@Ashenvale:1440', '2@The Barrens:1413', '3@Orgrimmar:1454']);
 });
 
-test('each step checks itself off: pickup, objective, turn-in, flight, out of order, and skip', () => {
+test('each step checks itself off: pickup, objective, turn-in, flight, out of order, and skip (re-sorting off: today\'s order kept)', () => {
   const out = json(`
+    -- Re-sorting off: the order stays as planned (see the re-sort tests below).
+    ns.Route:SetOption("resort", false)
     local r = PLAN(true)
     local a = {}
     -- Turned in.
@@ -187,6 +191,8 @@ test('travel and hearthstone steps check off on arriving; moving steps before a 
 
 test('out of date: a quest picked up that the route does not have, one abandoned, a level gained', () => {
   const out = json(`
+    -- Re-sorting off: the order stays as planned (see the re-sort tests below).
+    ns.Route:SetOption("resort", false)
     local r = PLAN(true)
     local a = {}
     ACCEPT(999, "Unexpected Errand")
@@ -656,4 +662,165 @@ test('an AI answer that comes after the addon stopped waiting still counts; the 
   assert.equal(out.source, 'ai');
   assert.equal(out.first, 'pickup:p100');
   assert.match(out.way, /400 yd to the east · Right behind you\./);
+});
+
+// Re-sorting the remaining steps around the character ------------------------------------
+
+const SECONDS = (n) => `RUN_FRAMES(${Math.ceil(n / 0.016)})`;
+
+test('re-sort: a step done ahead of the current one orders the rest again from here; done and skipped steps keep their state', () => {
+  const out = json(`
+    local r = PLAN(true)
+    -- An AI plan, with its reasons and its ways there.
+    for _, st in ipairs(r.steps) do st.why = "why " .. (st.stop or st.kind) ; st.how = "how " .. (st.stop or st.kind) end
+    r.source, r.model = "ai", "AI"
+    ns.Route:Skip(2) -- Wood for the Front skipped by hand
+    local a = { before = KINDS(r) }
+    -- In order: no re-sort.
+    TURN_IN(6571)
+    a.inOrder = r.resorted == nil
+    -- In the Barrens without taking the flight: Barrens Errand picked up while the flight is the current step.
+    GO(1413, 0.6, 0.35, "The Barrens")
+    ACCEPT(851, "Barrens Errand", 24)
+    a.after = KINDS(r)
+    a.resorted = { trigger = r.resorted and r.resorted.trigger, moved = r.resorted and r.resorted.moved }
+    a.texts = {}
+    for _, st in ipairs(r.steps) do a.texts[#a.texts + 1] = (st.stop or st.kind) .. "|" .. tostring(st.why) .. "|" .. tostring(st.how) end
+    a.source = ns.Route:SourceText(r)
+    a.note = ns.RouteUI:TrackerData().note
+    a.diag = ns.Route:Diagnostics().plan.resorted
+    a.status = ns.Route:StatusLine()
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.before, 'turnin:t6571,pickup:p100=skipped,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+  assert.equal(out.inOrder, true, 'a step done in order re-sorts nothing');
+  // Done and skipped steps first, as they were; the rest from where the character stands: the
+  // flight is no longer needed, and Kolkar Leaders' objective still comes before its turn-in.
+  assert.equal(out.after, 'turnin:t6571=done,pickup:p100=skipped,pickup:p851=done,objective:o850,turnin:t850');
+  assert.deepEqual(out.resorted, { trigger: 'out of order', moved: 3 });
+  // The AI's reasons stay with their steps; its "how" only where the step before is the same.
+  assert.deepEqual(out.texts, [
+    't6571|why t6571|how t6571', 'p100|why p100|how p100', 'p851|why p851|how p851',
+    // The step before Kolkar Leaders was the flight, now it is Barrens Errand: its "how" goes.
+    'o850|why o850|nil',
+    // The step before the turn-in is still the objective: its "how" stays.
+    't850|why t850|how t850',
+  ]);
+  assert.match(out.source, /order by the AI \(AI\), re-sorted around you at \d\d:\d\d/);
+  assert.equal(out.note, 'Re-sorted around you');
+  assert.match(out.diag, /^\d\d:\d\d out of order, 3 moved$/);
+  assert.match(out.status, /, last re-sort \d\d:\d\d out of order, 3 moved$/);
+});
+
+test('re-sort: the quest order is kept, the details stay open on their step, and the waypoint follows', () => {
+  const out = json(`
+    local r = PLAN(true)
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    ns.RouteUI:ToggleDetails(5) -- Kolkar Leaders' turn-in
+    -- Standing at the Crossroads: the pickup there is done first, ahead of the plan.
+    GO(1413, 0.515, 0.303, "The Barrens")
+    ACCEPT(851, "Barrens Errand", 24)
+    local order = KINDS(r)
+    local open = ns.RouteUI.expanded and r.steps[ns.RouteUI.expanded].stop
+    local wp = WAYPOINT and (WAYPOINT.uiMapID .. ":" .. WAYPOINT.position.x .. "," .. WAYPOINT.position.y)
+    RESULT = ns.Json.Encode({ order = order, open = open, wp = wp, trigger = r.resorted.trigger })`);
+  // From the Crossroads: Kolkar Leaders' objective before its turn-in, even though the turn-in is
+  // nearer; then back north by air for Kuray'bin.
+  assert.equal(out.order, 'pickup:p851=done,objective:o850,turnin:t850,fly:2>1,turnin:t6571,pickup:p100');
+  assert.equal(out.trigger, 'out of order');
+  assert.equal(out.open, 't850', 'the open details follow their step');
+  assert.equal(out.wp, '1413:0.4,0.2', 'the waypoint points at the new current step');
+});
+
+test('re-sort: a quest picked up outside the route joins it; one out of reach marks the route out of date; abandoning re-sorts', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local a = {}
+    -- A new quest here in Ashenvale: its objective and its ender (QuestieDB) join the route.
+    ADD_QUEST(777, "Ashenvale Hunt", 1440, 0.45, 0.5)
+    table.remove(LOG) ; table.remove(LOG) -- (ADD_QUEST put it in the log: take it out to accept it)
+    LOG[#LOG + 1] = { id = 777, title = "Ashenvale Hunt", level = 25 }
+    FIRE("QUEST_ACCEPTED", 777)
+    FIRE("QUEST_LOG_UPDATE")
+    a.added = KINDS(r)
+    a.stale = r.stale ~= nil
+    a.trigger = r.resorted and r.resorted.trigger
+    a.left = ns.RouteUI:ViewData().leftOut
+    -- One on the other continent: not placeable here, so the route is out of date.
+    ADD_QUEST(778, "Arathi Errand", 1417, 0.5, 0.5)
+    FIRE("QUEST_LOG_UPDATE")
+    a.far = ns.Route:StaleText(r)
+    r.stale = nil
+    -- Abandoned: its steps go and the rest is re-sorted, not out of date.
+    ABANDON(850)
+    RUN_FRAMES(130)
+    a.abandoned = KINDS(r)
+    a.abandonTrigger = r.resorted.trigger
+    a.staleAfter = r.stale ~= nil
+    RESULT = ns.Json.Encode(a)`);
+  assert.match(out.added, /objective:o777\+?/);
+  assert.match(out.added, /turnin:t777/);
+  assert.ok(out.added.indexOf('o777') < out.added.indexOf('t777'));
+  assert.equal(out.stale, false);
+  assert.equal(out.trigger, 'picked up');
+  assert.match(out.left, /Added on the way: Ashenvale Hunt\./);
+  assert.equal(out.far, 'Out of date: you picked up Arathi Errand, which is not in the route. Plan again to include it.');
+  assert.match(out.abandoned, /objective:o850=gone,turnin:t850=gone/);
+  assert.equal(out.abandonTrigger, 'abandoned');
+  assert.equal(out.staleAfter, false);
+});
+
+test('re-sort: gone elsewhere, held for a few seconds, at most once in 30 seconds, never on a taxi', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local a = {}
+    -- Off to the Barrens without flying: the current step stays in Ashenvale, Barrens stops are much nearer.
+    ONTAXI = true
+    UnitOnTaxi = function() return ONTAXI end
+    GO(1413, 0.45, 0.25, "The Barrens")
+    a.zoneAlone = r.resorted == nil
+    ${SECONDS(12)}
+    a.onTaxi = r.resorted == nil
+    ONTAXI = false
+    ${SECONDS(4)}
+    a.notHeldYet = r.resorted == nil
+    ${SECONDS(8)}
+    a.resorted = r.resorted and r.resorted.trigger
+    a.order = KINDS(r)
+    -- Straight back to Ashenvale: much nearer again, but not within 30 seconds of the last re-sort.
+    GO(1440, 0.6, 0.52, "Ashenvale")
+    local at = r.resorted.at
+    ${SECONDS(20)}
+    a.limited = r.resorted.at == at and KINDS(r) == a.order
+    ${SECONDS(20)}
+    a.again = KINDS(r) ~= a.order
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.zoneAlone, true, 'a zone change by itself re-sorts nothing');
+  assert.equal(out.onTaxi, true, 'not on a taxi');
+  assert.equal(out.notHeldYet, true, 'held for a few seconds first');
+  assert.equal(out.resorted, 'elsewhere');
+  assert.match(out.order, /^objective:o850/);
+  assert.equal(out.limited, true, 'at most once in 30 seconds');
+  assert.equal(out.again, true);
+});
+
+test('re-sort off: exactly the planned order, and an estimate never counts as "elsewhere"', () => {
+  const out = json(`
+    ns.Route:SetOption("resort", false)
+    local r = PLAN(true)
+    COMPLETE[850] = true
+    FIRE("QUEST_LOG_UPDATE")
+    GO(1413, 0.45, 0.25, "The Barrens")
+    ${SECONDS(15)}
+    local off = { order = KINDS(r), resorted = r.resorted == nil, diag = ns.Route:Diagnostics().resort }
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    off.box = ns.RouteUI.viewParts.resort.checked
+    off.label = ns.RouteUI.viewParts.resort.label.text
+    RESULT = ns.Json.Encode(off)`);
+  assert.equal(out.order, 'turnin:t6571,pickup:p100,fly:1>2=done,objective:o850=done,turnin:t850,pickup:p851');
+  assert.equal(out.resorted, true);
+  assert.equal(out.diag, false);
+  assert.equal(out.box, false);
+  assert.equal(out.label, 'Re-sort the remaining steps around me');
 });

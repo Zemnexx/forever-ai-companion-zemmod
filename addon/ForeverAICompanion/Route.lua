@@ -44,7 +44,15 @@ Route.REASON_MAX = 100      -- characters of a step's reason
 Route.HOW_MAX = 220         -- characters of a step's "how to get there"
 Route.ADVICE_MAX = 320      -- characters of the advice
 
-Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true }
+Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true, resort = true }
+
+-- Re-sorting the remaining steps around the character (Route:Resort).
+Route.ELSEWHERE_EVERY = 3     -- seconds between checks that the player went elsewhere
+Route.ELSEWHERE_HOLD = 6      -- seconds the other stop must stay much nearer
+Route.ELSEWHERE_RATIO = 0.5   -- ...at most this share of the current step's distance
+Route.ELSEWHERE_GAP = 300     -- ...and at least this many yards nearer
+Route.RESORT_GAP = 30         -- seconds: at most one "gone elsewhere" re-sort in this long
+Route.NOTE_SECONDS = 5        -- how long the tracker says it re-sorted
 
 local HEARTHSTONE = 6948
 local FAR = 100000          -- another continent
@@ -1256,11 +1264,12 @@ function Route:Check()
   local log = Route.Log()
   self:AddTurnIns(r, log)
   local cur = self:CurrentIndex(r)
-  local doneNow = {}
+  local doneNow, ahead = {}, false
   for i, st in ipairs(r.steps) do
     if not st.state and self:StepDone(st, i == cur, log, r) then
       st.state, st.doneAt = "done", now()
       doneNow[#doneNow + 1] = st
+      if i ~= cur and st.stop then ahead = true end
       -- The moving steps that led here were passed.
       for j = i - 1, 1, -1 do
         local before = r.steps[j]
@@ -1273,6 +1282,9 @@ function Route:Check()
     end
   end
   if #doneNow > 0 then
+    -- A quest step done ahead of the current one (which is still to do): the
+    -- player went another way, so the rest is ordered again from here.
+    if ahead and cur and not r.steps[cur].state then self:Resort("out of order") end
     self:UpdateWaypoint()
     for _, st in ipairs(doneNow) do
       if self.onStepDone then pcall(self.onStepDone, st) end
@@ -1334,10 +1346,21 @@ function Route:OnLogChanged(newLevel)
   if not r then return end
   local log = Route.Log()
   r.quests = r.quests or {}
+  local resort = self:Option("resort")
+  local added = false
   for id, q in pairs(log) do
     if not r.quests[id] then
       r.quests[id] = true
-      if r.stops["p" .. id] then
+      local inRoute = r.stops["p" .. id] ~= nil
+      -- Re-sorting: the quest's own stops join the route when they fit it.
+      if resort and self:AddQuest(r, q) then
+        added = true
+        r.added = r.added or {}
+        r.added[#r.added + 1] = q.title
+      elseif resort and inRoute then
+        r.notAdded = r.notAdded or {}
+        r.notAdded[#r.notAdded + 1] = q.title
+      elseif inRoute then
         r.pickedUp = (r.pickedUp or 0) + 1
       else
         markStale(r, "accepted", q.title)
@@ -1346,7 +1369,10 @@ function Route:OnLogChanged(newLevel)
   end
   local level = num(newLevel) or num(safe(UnitLevel, "player"))
   if level and r.level and level > r.level then markStale(r, "level", level) end
+  local last = r.resorted
   self:Check()
+  -- (Unless picking it up already re-sorted the route: a pickup done ahead.)
+  if added and r.resorted == last then self:Resort("picked up") end
   self:Changed()
 end
 
@@ -1371,7 +1397,11 @@ function Route:Abandoned(id)
   end
   -- A quest the route left out (a group quest...) changes nothing in it.
   if not title then return end
-  markStale(r, "abandoned", title)
+  if self:Option("resort") then
+    self:Resort("abandoned")
+  else
+    markStale(r, "abandoned", title)
+  end
   self:UpdateWaypoint()
   self:Changed()
 end
@@ -1392,8 +1422,185 @@ function Route:Tick()
   local st = cur and r.steps[cur]
   if st and st.kind == "fly" and UnitOnTaxi and safe(UnitOnTaxi, "player") then st.flew = true end
   if st and not st.stop then self:Check() end
+  self:CheckElsewhere(t)
   self:UpdateWaypoint()
   if self.onTick then pcall(self.onTick) end
+end
+
+-- Re-sorting around the character -------------------------------------------------------
+-- With the option on (the default), the steps still to do are ordered again
+-- from where the character stands, by the local planner's rules, when there
+-- is a real reason:
+--   - a quest step was done ahead of the current one ("out of order");
+--   - a quest the route did not have was picked up and its stops joined the
+--     route ("picked up"), or a quest of the route was abandoned;
+--   - the player went elsewhere ("elsewhere", Route:CheckElsewhere).
+-- Never on a step done in order, nor on a zone change by itself. Done,
+-- skipped and gone steps keep their state and their order, ahead of the
+-- rest; the moving steps still to do (travel, fly, hearthstone) are dropped
+-- and worked out again. An AI plan keeps each step's reason; its "how to get
+-- there" only where the step before is still the same one.
+
+-- What identifies a step across a re-sort.
+local function stepKey(st)
+  if st.stop then return st.stop end
+  if st.kind == "fly" then return "fly:" .. tostring(st.from) .. ">" .. tostring(st.to) end
+  return st.kind .. ":" .. tostring(st.zone or "")
+end
+
+function Route:Resort(trigger)
+  local r = self:Current()
+  if not r or not self:Option("resort") then return false end
+  local history, stops, old, oldPrev = {}, {}, {}, {}
+  local before = {}
+  for i, st in ipairs(r.steps) do
+    local key = stepKey(st)
+    oldPrev[key] = i > 1 and stepKey(r.steps[i - 1]) or ""
+    if st.state then history[#history + 1] = st
+    elseif st.stop and r.stops[st.stop] then
+      stops[#stops + 1] = r.stops[st.stop]
+      old[st.stop] = st
+      before[#before + 1] = key
+    elseif not st.stop then
+      old[key] = old[key] or st
+      before[#before + 1] = key
+    end
+  end
+  if #stops == 0 then return false end
+  local flights = {}
+  for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
+  table.sort(flights, function(a, b) return a.id < b.id end)
+  local order = Route.LocalOrder(stops, Route.Here(), flights)
+  local steps = {}
+  for _, st in ipairs(history) do steps[#steps + 1] = st end
+  local after = {}
+  for _, st in ipairs(order) do
+    local key = stepKey(st)
+    -- The same step as before keeps its table (its reason, "added", details).
+    local was = old[key]
+    old[key] = nil
+    if was then
+      if not was.stop then
+        for k, v in pairs(st) do was[k] = v end
+      end
+      st = was
+    end
+    local prev = #steps > 0 and stepKey(steps[#steps]) or ""
+    if st.how and oldPrev[key] ~= prev then st.how = nil end
+    steps[#steps + 1] = st
+    after[#after + 1] = key
+  end
+  -- Stops the new order had no room for (MAX_STEPS) wait for the next route.
+  local placedNow, lost = {}, {}
+  for _, key in ipairs(after) do placedNow[key] = true end
+  for _, s in ipairs(stops) do
+    if not placedNow[s.id] then
+      r.stops[s.id] = nil
+      lost[s.q] = true
+    end
+  end
+  for _ in pairs(lost) do
+    r.beyond = r.beyond or { other = {}, zones = {}, later = 0 }
+    r.beyond.later = (r.beyond.later or 0) + 1
+  end
+  -- Steps still to do whose place in the order changed.
+  local moved = 0
+  for i = 1, math.max(#before, #after) do if before[i] ~= after[i] then moved = moved + 1 end end
+  r.steps = numberSteps(steps)
+  r.pointAt = nil
+  r.resorted = { at = now(), trigger = trigger, moved = moved }
+  self.resortedAt = GetTime()
+  self.elsewhereSince = nil
+  self:UpdateWaypoint()
+  if self.onResort then pcall(self.onResort, trigger, moved) end
+  self:Changed()
+  return true
+end
+
+-- A quest picked up after the plan: its objective (and its turn-in, when
+-- known) join the route under the same rules as the plan's stops (not left
+-- out by the options; this continent; one of the route's zones or the
+-- current one; MAX_STOPS). Returns true when something was added.
+function Route:AddQuest(r, q)
+  local opts = { group = self:Option("group"), grey = self:Option("grey") }
+  local level = num(safe(UnitLevel, "player")) or 1
+  local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
+  local grey = q.level and q.level > 0 and q.level < level - greenRange()
+  if q.failed or leftOutWhy(kind, grey, opts) then return false end
+  local here = Route.Here()
+  local cont = here.cont or (here.map and continentOf(here.map))
+  local zones, n = {}, 0
+  for _, s in pairs(r.stops) do zones[s.zone or ""] = true; n = n + 1 end
+  if here.zone then zones[here.zone] = true end
+  local function fits(p)
+    if not (p and p.zone and zones[p.zone]) then return false end
+    return not (cont and p.cont and p.cont ~= cont)
+  end
+  local new = {}
+  if not q.complete then
+    local p = objectivePlace(q.id, {})
+    if not fits(p) then return false end
+    local o = stop("objective", q.id, q.title, q.level, p)
+    o.xp = rewardXp(q.id)
+    new[#new + 1] = o
+  end
+  local f = ns.QuestHelp and ns.QuestHelp.Finisher and ns.QuestHelp.Finisher(q.id)
+  local t = turninPlace(q, {}, f and { [q.id] = f } or nil)
+  if t and (q.complete and fits(t) or (not q.complete and not (cont and t.cont and t.cont ~= cont))) then
+    local ts = stop("turnin", q.id, q.title, q.level, t)
+    ts.xp = rewardXp(q.id)
+    new[#new + 1] = ts
+  end
+  if #new == 0 or n + #new > self.MAX_STOPS then return false end
+  for _, s in ipairs(new) do
+    r.stops[s.id] = s
+    r.steps[#r.steps + 1] = { kind = s.kind, stop = s.id, added = true }
+  end
+  return true
+end
+
+-- Has the player clearly gone elsewhere? Checked every ELSEWHERE_EVERY
+-- seconds, never on a taxi, at most one such re-sort in RESORT_GAP seconds:
+-- the nearest stop that may come next (its pickup or objective not still to
+-- do) is less than ELSEWHERE_RATIO as far as the current step's place and at
+-- least ELSEWHERE_GAP yards nearer, held for ELSEWHERE_HOLD seconds. Only
+-- distances measured in the world count, never estimates.
+function Route:CheckElsewhere(t)
+  local r = self:Current()
+  if not r or not self:Option("resort") then self.elsewhereSince = nil return end
+  if t - (self.elsewhereCheckedAt or -1e9) < self.ELSEWHERE_EVERY then return end
+  self.elsewhereCheckedAt = t
+  if (UnitOnTaxi and safe(UnitOnTaxi, "player")) or t - (self.resortedAt or -1e9) < self.RESORT_GAP then
+    self.elsewhereSince = nil
+    return
+  end
+  local cur = self:CurrentIndex(r)
+  local st = cur and r.steps[cur]
+  local target = st and st.stop and r.stops[st.stop]
+  local here = Route.Here()
+  local dc, how = nil, "rough"
+  if target then dc, how = dist(here, target) end
+  if not dc or how ~= nil or dc >= FAR then self.elsewhereSince = nil return end
+  -- The current step's stop takes part in the quest order (its turn-in waits for it).
+  local left = {}
+  for i = cur, #r.steps do
+    local s = not r.steps[i].state and r.steps[i].stop and r.stops[r.steps[i].stop]
+    if s then left[#left + 1] = s end
+  end
+  local prereq = prerequisites(left)
+  local nearest
+  for _, s in ipairs(left) do
+    if not prereq(s) and s.id ~= target.id then
+      local d, approx = dist(here, s)
+      if approx == nil and d < FAR and (not nearest or d < nearest) then nearest = d end
+    end
+  end
+  if nearest and nearest < dc * self.ELSEWHERE_RATIO and dc - nearest >= self.ELSEWHERE_GAP then
+    self.elsewhereSince = self.elsewhereSince or t
+    if t - self.elsewhereSince >= self.ELSEWHERE_HOLD then self:Resort("elsewhere") end
+  else
+    self.elsewhereSince = nil
+  end
 end
 
 -- The map waypoint ----------------------------------------------------------------------
@@ -1856,6 +2063,7 @@ function Route:SourceText(r)
   if not r then return L.ROUTE_NONE end
   local when = date("%H:%M", r.plannedAt or now())
   local how = r.source == "ai" and string.format(L.ROUTE_SOURCE_AI, r.model or "AI") or L.ROUTE_SOURCE_LOCAL
+  if r.resorted then how = how .. string.format(L.ROUTE_RESORTED_AT, date("%H:%M", r.resorted.at or now())) end
   local text = string.format(L.ROUTE_PLANNED, when, how)
   local ai = r.ai
   if ai and ai.state == "asking" then text = text .. " · " .. L.ROUTE_ASKING
@@ -1885,7 +2093,9 @@ function Route:Diagnostics()
     source = r.source, steps = total, done = done, plannedAt = date("%Y-%m-%d %H:%M", r.plannedAt or 0),
     dropped = r.dropped, ai = r.ai and (r.ai.state .. (r.ai.error and (": " .. r.ai.error) or "")) or nil,
     stale = r.stale and r.stale.why or nil, questieAtPlan = r.questie,
+    resorted = r.resorted and string.format("%s %s, %d moved", date("%H:%M", r.resorted.at or 0), tostring(r.resorted.trigger), r.resorted.moved or 0) or nil,
   }
+  d.resort = self:Option("resort")
   return d
 end
 
@@ -1896,8 +2106,10 @@ function Route:StatusLine()
   local s = d.stops
   local dropped = 0
   for _, n in pairs(d.plan.dropped or {}) do dropped = dropped + n end
-  return string.format(L.STATUS_ROUTE, s.pickup or 0, s.objective or 0, s.turnin or 0,
+  local line = string.format(L.STATUS_ROUTE, s.pickup or 0, s.objective or 0, s.turnin or 0,
     d.plan.source, d.plan.done, d.plan.steps, dropped, d.questie and L.YES or L.NO, d.waypoint)
+  if d.plan.resorted then line = line .. string.format(L.STATUS_ROUTE_RESORTED, d.plan.resorted) end
+  return line
 end
 
 -- Something changed: the view and the tracker redraw (RouteUI.lua).
