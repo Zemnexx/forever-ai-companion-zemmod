@@ -76,13 +76,20 @@ function RouteUI:ViewData()
   left[#left + 1] = Route.BeyondText(r.beyond)
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
+  if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
+  if r.notAdded and #r.notAdded > 0 then left[#left + 1] = string.format(L.ROUTE_NOT_ADDED, table.concat(r.notAdded, ", ")) end
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
   d.rows = Route:Rows()
-  -- The step whose details are open.
+  -- The step whose details are open: followed by the step itself, so it
+  -- stays open where a re-sort moves it.
+  self.expanded = nil
+  for i, st in ipairs(r.steps) do
+    if st == self.expandedStep then self.expanded = i end
+  end
   if self.expanded and d.rows[self.expanded] then
     d.rows[self.expanded].details = Route:DetailsText(self.expanded)
   else
-    self.expanded = nil
+    self.expandedStep = nil
   end
   local done, total = Route:Progress()
   d.progress = string.format(L.ROUTE_PROGRESS, done, total)
@@ -96,6 +103,8 @@ function RouteUI:TrackerData()
   if not r then return nil end
   local done, total = Route:Progress()
   local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows(), way = Route:TrackerWay() }
+  -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
+  if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
   if #d.rows == 0 then d.finished = L.ROUTE_FINISHED end
   return d
@@ -164,7 +173,7 @@ function RouteUI:BuildView()
   local opts = CreateFrame("Frame", nil, v)
   opts:SetPoint("BOTTOMLEFT", 10, 8)
   opts:SetPoint("BOTTOMRIGHT", -10, 8)
-  opts:SetHeight(48)
+  opts:SetHeight(72)
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
@@ -178,6 +187,8 @@ function RouteUI:BuildView()
   tracker:SetPoint("TOPLEFT", 250, -24)
   local lock = checkbox(opts, L.ROUTE_OPT_LOCK, function(on) RouteUI:SetLocked(on) end)
   lock:SetPoint("LEFT", tracker.label, "RIGHT", 10, -1)
+  local resort = option("resort", L.ROUTE_OPT_RESORT)
+  resort:SetPoint("TOPLEFT", 0, -48)
 
   local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
@@ -201,7 +212,7 @@ function RouteUI:BuildView()
   self.viewParts = {
     title = title, source = source, stale = stale, advice = advice, leftOut = leftOut, empty = empty,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
-    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock,
+    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort,
   }
   self.rows = {}
   return v
@@ -299,6 +310,7 @@ function RouteUI:RefreshView()
   p.grey:SetChecked(Route:Option("grey"))
   p.waypoint:SetChecked(Route:Option("waypoint"))
   p.tracker:SetChecked(Route:Option("tracker"))
+  p.resort:SetChecked(Route:Option("resort"))
   p.lock:SetChecked(trackerStore().locked and true or false)
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
   if not width or width < 100 then width = 400 end
@@ -343,7 +355,9 @@ end
 
 -- Opens step n's details (closing any other), or closes them.
 function RouteUI:ToggleDetails(n)
-  self.expanded = (self.expanded ~= n) and n or nil
+  local r = Route:Current()
+  local st = r and r.steps[n]
+  self.expandedStep = (st and st ~= self.expandedStep) and st or nil
   self:RefreshView()
 end
 
@@ -529,7 +543,7 @@ function RouteUI:RefreshTracker()
   end
   local t = self:BuildTracker()
   local p = self.trackerParts
-  p.header:SetText(d.header .. (d.stale and ("  " .. STALE_COLOR .. d.stale .. "|r") or ""))
+  p.header:SetText(d.header .. ((d.note and ("  |cff66ccff" .. d.note .. "|r")) or (d.stale and ("  " .. STALE_COLOR .. d.stale .. "|r")) or ""))
   p.lock.label:SetText(trackerStore().locked and L.ROUTE_UNLOCK or L.ROUTE_LOCK)
   local cur = d.rows[1]
   if cur then
@@ -596,6 +610,9 @@ Route.onChange = function(message)
 end
 Route.onTick = function() RouteUI:Refresh() end
 Route.onStepDone = function(step) RouteUI:Animate(step) end
+Route.onResort = function()
+  RouteUI.noteUntil = GetTime() + Route.NOTE_SECONDS
+end
 
 -- The tracker comes back after /reload when a route is kept.
 local events = CreateFrame and CreateFrame("Frame")
