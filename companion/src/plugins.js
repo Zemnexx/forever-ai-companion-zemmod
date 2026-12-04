@@ -16,11 +16,13 @@
 //         usage: { input, cached, output } tokens, when an AI was asked.
 
 import { createArmory } from './armory/index.js';
+import { createRoute } from './route.js';
 
 // The plugins this app carries: functions that make one from the options
 // createPlugins() was given.
 const BUILT_IN = [
   (options) => createArmory(options.armory), // character builds (src/armory)
+  (options) => createRoute(options.route), // the addon's own quest route (route.js)
 ];
 
 export function createPlugins(options = {}) {

@@ -745,7 +745,7 @@ test('the Armory answers through the app\'s plugin route, and what it returns lo
   const echo = { ...loadConfig(path.join(os.tmpdir(), 'no-config.json')), wowDir: wow, slots: 2, signals: 5, provider: 'echo' };
   const p = install(echo, { log: () => {}, resetState: false });
   const plugins = createPlugins({ armory: { store: tmpStore() } });
-  assert.deepEqual(Object.keys(plugins), ['armory']);
+  assert.deepEqual(Object.keys(plugins), ['armory', 'route']);
   const env = () => ({ cfg: echo, paths: wowPaths(wow), state: { nextSig: 1, answers: [], processed: [] }, plugins, save: () => {} });
 
   const answer = await handlePluginRequest(request('talents'), env());

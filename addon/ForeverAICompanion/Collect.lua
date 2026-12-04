@@ -2275,5 +2275,10 @@ function Collect:Snapshot()
   local snap, _, errs = self:Gather()
   -- Why a section is missing (read by the companion's log, not by the AI).
   if next(errs) then snap.diagnostics = errs end
+  -- The quest route's state (Route.lua): here only, never sent with a question.
+  if ns.Route and ns.Route.Diagnostics then
+    local ok, d = pcall(ns.Route.Diagnostics, ns.Route)
+    snap.routeDiagnostics = ok and d or { error = tostring(d):sub(1, 120) }
+  end
   return snap
 end

@@ -547,6 +547,14 @@ local function tooltip(frame, title, text)
   frame:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 end
 
+-- The window's building blocks, for the parts built in other files (the
+-- Route view and tracker in RouteUI.lua), so they look the same in both looks.
+UI.Kit = {
+  panelButton = panelButton, linkButton = linkButton, themedPanel = themedPanel, themedScroll = themedScroll,
+  tooltip = tooltip, onTheme = onTheme, flat = flat, textColor = textColor, newFrame = newFrame,
+  FLAT = FLAT, GOLD = GOLD, EDGE_GOLD = EDGE_GOLD,
+}
+
 local function stamp(t)
   if not t then return "" end
   return date("%H:%M", t)
@@ -741,6 +749,13 @@ function UI:Build()
     if not (ns.Options and ns.Options:Open()) then UI:SetStatus(L.OPTIONS_UNAVAILABLE) end
   end)
   tooltip(gear, L.OPTIONS_TITLE, L.OPTIONS_TIP)
+  -- The quest route (RouteUI.lua): its view takes the place of the chat.
+  local routeBtn = panelButton(f, L.ROUTE_BUTTON, 70, 22)
+  routeBtn:SetPoint("RIGHT", gear, "LEFT", -8, 0)
+  routeBtn:SetScript("OnClick", function() if ns.RouteUI then ns.RouteUI:ToggleView() end end)
+  tooltip(routeBtn, L.ROUTE_TITLE, L.ROUTE_BUTTON_TIP)
+  routeBtn:SetShown(ns.RouteUI ~= nil)
+  self.routeButton = routeBtn
   -- Flat: the tools line up with the plain close button, the gear in grey.
   onTheme(function(isFlat)
     bigger:ClearAllPoints()
@@ -763,6 +778,7 @@ function UI:Build()
   local newChat = panelButton(side, L.NEW_CHAT_BUTTON, SIDEBAR_W - 20, 26)
   newChat:SetPoint("TOP", 0, -10)
   newChat:SetScript("OnClick", function()
+    UI:ShowChat()
     ns.Chats:New()
     UI.choosing = false
     UI:Refresh()
@@ -1178,6 +1194,7 @@ function UI:Row(i)
   x:HookScript("OnLeave", function() if not row:IsMouseOver() then hover(false) end end)
 
   row:SetScript("OnClick", function(self)
+    UI:ShowChat()
     ns.Chats:Select(self.chatId)
     UI.choosing = false
     UI.renameBox:Hide()
@@ -1782,6 +1799,11 @@ end
 function UI:Show()
   self:Build()
   self.frame:Show()
+end
+
+-- Back to the chat from the Route view (RouteUI.lua).
+function UI:ShowChat()
+  if ns.RouteUI and ns.RouteUI.HideView then ns.RouteUI:HideView() end
 end
 
 function UI:Toggle()

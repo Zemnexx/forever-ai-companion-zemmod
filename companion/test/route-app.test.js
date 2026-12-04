@@ -1,0 +1,324 @@
+// The quest route in the app (route.js): the prompt, the check on the AI's
+// answer, the plugin, and the whole round trip through the real addon
+// (Route.lua and Plugins.lua over the invisible voice) and back.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { loadConfig, wowPaths } from '../src/config.js';
+import { install } from '../src/install.js';
+import { handlePluginRequest, parseRequest } from '../src/watcher.js';
+import { createAssembler } from '../src/voice-inbox.js';
+import { createPlugins } from '../src/plugins.js';
+import { runInLang } from '../src/i18n.js';
+import {
+  ADVICE_MAX, HEARTH_MIN_YARDS, MAX_STEPS, REASON_MAX, buildRouteMessage, buildRouteSystem, checkPlan, createRoute, extractJson,
+} from '../src/route.js';
+import { runLua } from './helpers.js';
+import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
+
+// What the addon sends (Route:Payload), small: Ashenvale and the Barrens.
+const at = (zone, wx, wy) => ({ zone, c: 1, wx, wy });
+const PLAN = () => ({
+  v: 1,
+  level: 25,
+  at: { ...at('Ashenvale', 2000, 2000), x: 50, y: 50 },
+  stops: [
+    { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', ...at('Ashenvale', 2400, 2000) },
+    { id: 'p100', kind: 'pickup', quest: 100, title: 'Wood for the Front', ...at('Ashenvale', 2400, 2000) },
+    { id: 'o850', kind: 'objective', quest: 850, title: 'Kolkar Leaders', ...at('The Barrens', 1600, 8800) },
+    { id: 't850', kind: 'turnin', quest: 850, title: 'Kolkar Leaders', ...at('The Barrens', 2060, 9212) },
+    { id: 'p851', kind: 'pickup', quest: 851, title: 'Barrens Errand', ...at('The Barrens', 2060, 9212) },
+    { id: 'p50', kind: 'pickup', quest: 50, title: 'Orgrimmar Errand', ...at('Orgrimmar', 9800, 6400) },
+    { id: 't51', kind: 'turnin', quest: 51, title: 'Orgrimmar Delivery', ...at('Orgrimmar', 9800, 6400) },
+  ],
+  flights: [
+    { id: 1, name: 'Splintertree Post, Ashenvale', ...at('Ashenvale', 2800, 2400) },
+    { id: 2, name: 'Crossroads, The Barrens', ...at('The Barrens', 2000, 9200) },
+  ],
+  hearth: { bind: 'Orgrimmar', ...at('Orgrimmar', 9800, 6400), cooldownMin: 0 },
+  localOrder: [
+    { kind: 'turnin', stop: 't6571' }, { kind: 'pickup', stop: 'p100' }, { kind: 'fly', from: 1, to: 2 },
+    { kind: 'objective', stop: 'o850' }, { kind: 'turnin', stop: 't850' }, { kind: 'pickup', stop: 'p851' },
+    { kind: 'pickup', stop: 'p50' }, { kind: 'turnin', stop: 't51' },
+  ],
+  excluded: { group: 1 },
+  questie: true,
+});
+const order = (r) => r.steps.map((s) => `${s.kind}:${s.stop ?? s.zone ?? (s.from ? `${s.from}>${s.to}` : '')}${s.added ? '+' : ''}`).join(',');
+const dropped = (r) => Object.fromEntries(r.dropped.map((d) => [d.why, d.n]));
+
+test('the check drops stops, flight points and zones that were not sent, and keeps the rest', () => {
+  const r = checkPlan({
+    steps: [
+      { kind: 'turnin', stop: 't6571', why: 'Right here.' },
+      { kind: 'pickup', stop: 'p100' },
+      { kind: 'pickup', stop: 'p404', why: 'Invented' },
+      { kind: 'objective', stop: 'p100' },
+      { kind: 'fly', from: 1, to: 9 },
+      { kind: 'fly', from: 2, to: '2' },
+      { kind: 'fly', from: '1', to: 2, why: 'Long leg.' },
+      { kind: 'travel', zone: 'Atlantis' },
+      { kind: 'travel', zone: 'the barrens' },
+      { kind: 'objective' },
+      { kind: 'teleport' },
+      'nonsense',
+      { kind: 'objective', stop: 'o850' }, { kind: 'turnin', stop: 't850' }, { kind: 'pickup', stop: 'p851' },
+    ],
+    leftOut: [{ stop: 'p50', why: 'Another zone.' }, { stop: 't51', why: 'Later.' }, { stop: 'zzz', why: 'x' }],
+    advice: 'Move on to Stonetalon after this.',
+  }, PLAN());
+  assert.equal(order(r), 'turnin:t6571,pickup:p100,fly:1>2,travel:The Barrens,objective:o850,turnin:t850,pickup:p851');
+  assert.deepEqual(dropped(r), {
+    'unknown stop': 2, duplicate: 1, 'unknown flight point': 1, 'same flight point': 1, 'unknown zone': 1, 'unknown kind': 1, 'not a step': 1,
+  });
+  assert.equal(r.steps[2].why, 'Long leg.');
+  assert.equal(r.steps[2].from, 1, 'flight ids as numbers');
+  assert.deepEqual(r.leftOut, [{ stop: 'p50', why: 'Another zone.' }, { stop: 't51', why: 'Later.' }]);
+  assert.equal(r.advice, 'Move on to Stonetalon after this.');
+});
+
+test('the check repairs each quest\'s order and adds what the AI forgot, in the local order, marked', () => {
+  const r = checkPlan({
+    steps: [
+      { kind: 'turnin', stop: 't850', why: 'First?' },
+      { kind: 'objective', stop: 'o850' },
+      { kind: 'pickup', stop: 'p851' },
+    ],
+  }, PLAN());
+  // The turn-in waits for its objective; the forgotten stops come after, in the addon's order.
+  assert.equal(order(r), 'objective:o850,turnin:t850,pickup:p851,turnin:t6571+,pickup:p100+,pickup:p50+,turnin:t51+');
+  assert.deepEqual(dropped(r), { "added: not in the AI's plan": 4, 'order repaired': 1 });
+});
+
+test('the hearthstone: kept for a long skip with quest work at the bind point, dropped otherwise', () => {
+  const hearthAfter = (before, after, change = (p) => p) => checkPlan({
+    steps: [...before.map((stop) => ({ stop })), { kind: 'hearth', why: 'Skip the run.' }, ...after.map((stop) => ({ stop }))],
+    leftOut: PLAN().stops.map((s) => ({ stop: s.id, why: 'x' })),
+  }, change(PLAN()));
+  // From the Barrens to Orgrimmar (about 8,000 yards), to pick up there.
+  const ok = hearthAfter(['o850'], ['p50', 't51']);
+  assert.equal(order(ok), 'objective:o850,hearth:,pickup:p50,turnin:t51');
+  assert.equal(ok.steps[1].why, 'Skip the run.');
+  // Not ready (more than 5 minutes left).
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], (p) => ({ ...p, hearth: { ...p.hearth, cooldownMin: 12 } }))), { 'hearthstone not ready': 1 });
+  // Ready in 5 minutes: counts as ready.
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], (p) => ({ ...p, hearth: { ...p.hearth, cooldownMin: 5 } }))), {});
+  // No hearthstone in the bags.
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], (p) => ({ ...p, hearth: { ...p.hearth, missing: true } }))), { 'hearthstone not ready': 1 });
+  // Where it is bound is not known.
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], (p) => ({ ...p, hearth: { bind: 'Orgrimmar', cooldownMin: 0 } }))), { 'bind place unknown': 1 });
+  // Only turn-ins at the bind point: handing quests in is the player's call.
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['t51'])), { 'only turn-ins at the bind point': 1 });
+  // Nothing to do there.
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['t850'])), { 'nothing to do at the bind point': 1 });
+  // Not a long skip: within the bind zone, or closer than the threshold.
+  assert.deepEqual(dropped(hearthAfter(['p50'], ['t51'])), { 'not a long skip': 1 });
+  const near = (p) => ({ ...p, hearth: { ...p.hearth, zone: 'Durotar', wx: 1600 + HEARTH_MIN_YARDS - 100, wy: 8800 } });
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], near)), { 'not a long skip': 1 });
+  // No world positions to measure with: not kept.
+  const blind = (p) => ({ ...p, stops: p.stops.map(({ wx, ...s }) => s), at: { zone: 'Ashenvale' } });
+  assert.deepEqual(dropped(hearthAfter(['o850'], ['p50'], blind)), { 'not a long skip': 1 });
+  // From the character's position when it is the first step; another continent counts as long.
+  const otherContinent = (p) => ({ ...p, hearth: { ...p.hearth, c: 0 } });
+  assert.equal(order(hearthAfter([], ['p50'], otherContinent)), 'hearth:,pickup:p50');
+  // Once per route.
+  const twice = checkPlan({
+    steps: [{ stop: 'o850' }, { kind: 'hearth' }, { stop: 'p50' }, { kind: 'hearth' }, { stop: 'p100' }],
+    leftOut: PLAN().stops.map((s) => ({ stop: s.id })),
+  }, PLAN());
+  assert.equal(dropped(twice)['hearthstone used already'], 1);
+});
+
+test('reasons and advice are short plain text; the route is at most MAX_STEPS long', () => {
+  const long = 'word '.repeat(80);
+  const r = checkPlan({
+    steps: [{ stop: 't6571', why: `**Bold** |cffff0000red|r {{item:1|x}}\nnext ${long}` }],
+    advice: long,
+  }, PLAN());
+  assert.ok(r.steps[0].why.length <= REASON_MAX);
+  assert.match(r.steps[0].why, /^Bold cffff0000redr item:1x next word/);
+  assert.ok(r.steps[0].why.endsWith('...'));
+  assert.ok(r.advice.length <= ADVICE_MAX);
+  const many = { ...PLAN(), stops: Array.from({ length: 80 }, (_, i) => ({ id: `p${i}`, kind: 'pickup', quest: i, zone: 'Ashenvale' })), localOrder: [] };
+  const capped = checkPlan({ steps: many.stops.map((s) => ({ stop: s.id })) }, many);
+  assert.equal(capped.steps.length, MAX_STEPS);
+  assert.equal(dropped(capped)['too many steps'], 20);
+});
+
+test('the JSON is found in an answer with words around it', () => {
+  assert.deepEqual(extractJson('Here is the route:\n```json\n{"steps":[{"stop":"p1"}],"advice":"Go {north}",}\n```\nEnjoy!'), {
+    steps: [{ stop: 'p1' }], advice: 'Go {north}',
+  });
+  assert.equal(extractJson('no json here'), null);
+});
+
+test('the prompt states the rules, in the player\'s language', () => {
+  const en = buildRouteSystem('en');
+  for (const rule of [
+    /Never invent a quest, an NPC, a place or a flight point/,
+    /picked up before its objective, and its objective is done before it is handed in/,
+    /Group stops that share an area/,
+    /Before leaving a town or camp/,
+    /prefer a flight between two known flight points/,
+    /Never use it just to go back and hand quests in/,
+    /Plan about one hour of play/,
+    /Only one JSON object/,
+  ]) assert.match(en, rule);
+  assert.match(en, /in English/);
+  assert.match(buildRouteSystem('es'), /in Spanish/);
+  const msg = buildRouteMessage(PLAN(), { name: 'Thrall', level: 25, class: 'Paladin' });
+  assert.match(msg, /^Character: \{"name":"Thrall","level":25,"class":"Paladin"\}/);
+  assert.match(msg, /"id":"t6571"/);
+});
+
+test('the plugin asks the chosen AI without web search, checks the answer, and says what it did', async () => {
+  const calls = [];
+  const ask = async (cfg, system, messages, req) => {
+    calls.push({ cfg, system, messages, req });
+    return { text: 'Sure! {"steps":[{"kind":"pickup","stop":"p100","why":"Grab it first."},{"kind":"turnin","stop":"t6571"},{"kind":"pickup","stop":"nope"}],"leftOut":[{"stop":"p50","why":"Far."},{"stop":"t51","why":"Far."}],"advice":"Then go to Stonetalon."}', model: 'Test AI', usage: { input: 100, cached: 0, output: 50 } };
+  };
+  const route = createRoute({ ask });
+  const logs = [];
+  const req = { id: '1', question: 'Plan', ext: { name: 'route', kind: 'plan' }, context: { route_plan: PLAN(), character: { name: 'Thrall', level: 25 } } };
+  const out = await runInLang('en', () => route.handle(req, { cfg: { provider: 'anthropic', webSearch: true }, lang: 'es', log: (m) => logs.push(m) }));
+  assert.equal(calls[0].cfg.webSearch, false);
+  assert.equal(calls[0].cfg.provider, 'anthropic');
+  assert.match(calls[0].system, /in Spanish/);
+  assert.match(calls[0].messages[0].content, /"title":"Warsong Supplies"/);
+  assert.equal(order(out.data), 'pickup:p100,turnin:t6571,objective:o850+,turnin:t850+,pickup:p851+');
+  assert.equal(out.data.advice, 'Then go to Stonetalon.');
+  assert.equal(out.text, 'Route planned: 5 steps (4 dropped or repaired by the check).');
+  assert.equal(out.model, 'Test AI');
+  assert.deepEqual(out.usage, { input: 100, cached: 0, output: 50 });
+  assert.ok(logs.some((l) => /unknown stop \(1\)/.test(l)));
+  // No route in the request, or no usable answer: an error the addon shows.
+  await assert.rejects(route.handle({ context: {} }, {}), /No route data arrived/);
+  const prose = createRoute({ ask: async () => ({ text: 'I would go north first.', model: 'x' }) });
+  await assert.rejects(prose.handle(req, {}), /did not answer with a route/);
+  assert.equal(typeof createPlugins().route.handle, 'function');
+});
+
+// Game to app and back -------------------------------------------------------------
+
+const tempWow = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faic-route-'));
+  fs.mkdirSync(path.join(dir, 'Interface', 'AddOns'), { recursive: true });
+  return dir;
+};
+
+function heard(spoken) {
+  const assembler = createAssembler();
+  let payload = null;
+  for (const text of spoken) payload = assembler.add(text) || payload;
+  assert.ok(payload, 'the spoken parts make a complete frame');
+  return parseRequest(payload);
+}
+
+test('game to app and back: "Plan again" sends the stops, the AI\'s order comes back checked twice', async (t) => {
+  const wow = tempWow();
+  t.after(() => fs.rmSync(wow, { recursive: true, force: true }));
+  const cfg = { ...loadConfig(path.join(os.tmpdir(), 'no-config.json')), wowDir: wow, slots: 2, signals: 5, provider: 'echo' };
+  const p = install(cfg, { log: () => {}, resetState: false });
+
+  // In the game: plan, which shows the local order and asks the AI.
+  const sent = JSON.parse(runLua(BOOT + `
+    local r = PLAN(false)
+    for i = 1, 300 do
+      if r.ai and r.ai.state == "asking" and not ns.Core.working then break end
+      RUN_FRAMES(1)
+    end
+    RESULT = ns.Json.Encode({ spoken = SPOKEN, ai = r.ai, order = KINDS(r), source = ns.Route:SourceText(r), saved = SERIALIZE(ForeverAICompanion_DB) })
+  `, {}, ROUTE_FILES, ROUTE_PRELUDE));
+  assert.equal(sent.ai.state, 'asking');
+  assert.match(sent.source, /asking the AI for a better order/);
+  const req = heard(sent.spoken);
+  assert.equal(req.id, sent.ai.id);
+  assert.deepEqual(req.ext, { name: 'route', kind: 'plan', v: 1 });
+  assert.equal(req.question, 'Plan my questing route');
+  const plan = req.context.route_plan;
+  assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
+  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900 });
+  assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
+  assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
+  assert.equal(plan.localOrder.length, 6);
+  assert.deepEqual(plan.localOrder[2], { kind: 'fly', from: 1, to: 2 });
+  assert.equal(plan.level, 25);
+  assert.equal(plan.at.zone, 'Ashenvale');
+  assert.deepEqual(plan.excluded, { group: 1, dungeon: 1, grey: 2 });
+  assert.equal(req.context.character.name, 'Thrall');
+  assert.deepEqual(Object.keys(req.context).filter((k) => k !== 'diagnostics').sort(), ['character', 'route_plan']);
+
+  // In the app: the AI answers (a stand-in), the plugin checks it.
+  const ask = async () => ({
+    model: 'Test AI',
+    text: JSON.stringify({
+      steps: [
+        { kind: 'pickup', stop: 'p100', why: 'Grab it while here.' },
+        { kind: 'turnin', stop: 't6571', why: 'Same NPC.' },
+        { kind: 'fly', from: 1, to: 2, why: 'Long way south.' },
+        { kind: 'pickup', stop: 'p851', why: 'At the Crossroads.' },
+        { kind: 'turnin', stop: 't850' },
+        { kind: 'objective', stop: 'o850', why: 'Kolkar camp.' },
+        { kind: 'fly', from: 3, to: 99 },
+      ],
+      advice: 'After this, head to Stonetalon.',
+    }),
+  });
+  const state = { nextSig: 1, answers: [], processed: [] };
+  const answer = await handlePluginRequest(req, {
+    cfg, paths: wowPaths(wow), state, plugins: { route: createRoute({ ask }) }, save: () => {}, log: () => {},
+  });
+  assert.equal(answer.ok, true);
+  assert.equal(answer.ext, 'route');
+  assert.equal(order(answer.data), 'pickup:p100,turnin:t6571,fly:1>2,pickup:p851,objective:o850,turnin:t850');
+  assert.deepEqual(dropped(answer.data), { 'unknown flight point': 1, 'order repaired': 1 });
+
+  // Back in the game: the mailbox is read and the route takes the AI's order.
+  const inbox = fs.readFileSync(path.join(p.slotDir(1), 'Inbox.lua'), 'utf8');
+  const got = JSON.parse(runLua('ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n' + BOOT + `
+    assert(load(INBOX))()
+    ns.Core:ApplyInbox(ForeverAICompanion_Inbox)
+    local r = ns.Route:Current()
+    local v = ns.RouteUI:ViewData()
+    RESULT = ns.Json.Encode({ order = KINDS(r), source = r.source, advice = v.advice, sourceText = v.source,
+      why = v.rows[3].why, dropped = r.dropped, ai = r.ai })
+  `, { SAVED: sent.saved, INBOX: inbox }, ROUTE_FILES, ROUTE_PRELUDE));
+  assert.equal(got.order, 'pickup:p100,turnin:t6571,fly:1>2,pickup:p851,objective:o850,turnin:t850');
+  assert.equal(got.source, 'ai');
+  assert.equal(got.ai.state, 'done');
+  assert.equal(got.advice, 'Advice: After this, head to Stonetalon.');
+  assert.match(got.sourceText, /order by the AI \(Test AI\)/);
+  assert.equal(got.why, 'Long way south.');
+  assert.deepEqual(got.dropped, { 'unknown flight point': 1, 'order repaired': 1 });
+});
+
+test('game to app and back: an AI that fails leaves the local order, and says why', async (t) => {
+  const wow = tempWow();
+  t.after(() => fs.rmSync(wow, { recursive: true, force: true }));
+  const cfg = { ...loadConfig(path.join(os.tmpdir(), 'no-config.json')), wowDir: wow, slots: 2, signals: 5, provider: 'echo' };
+  const p = install(cfg, { log: () => {}, resetState: false });
+  const sent = JSON.parse(runLua(BOOT + `
+    local r = PLAN(false)
+    for i = 1, 300 do
+      if r.ai and r.ai.state == "asking" and not ns.Core.working then break end
+      RUN_FRAMES(1)
+    end
+    RESULT = ns.Json.Encode({ spoken = SPOKEN, saved = SERIALIZE(ForeverAICompanion_DB) })
+  `, {}, ROUTE_FILES, ROUTE_PRELUDE));
+  const state = { nextSig: 1, answers: [], processed: [] };
+  // The echo "AI" answers in prose: no route in it.
+  const answer = await handlePluginRequest(heard(sent.spoken), { cfg, paths: wowPaths(wow), state, plugins: createPlugins(), save: () => {}, log: () => {} });
+  assert.equal(answer.ok, false);
+  const inbox = fs.readFileSync(path.join(p.slotDir(1), 'Inbox.lua'), 'utf8');
+  const got = JSON.parse(runLua('ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n' + BOOT + `
+    assert(load(INBOX))()
+    ns.Core:ApplyInbox(ForeverAICompanion_Inbox)
+    local r = ns.Route:Current()
+    RESULT = ns.Json.Encode({ source = r.source, text = ns.Route:SourceText(r), order = KINDS(r) })
+  `, { SAVED: sent.saved, INBOX: inbox }, ROUTE_FILES, ROUTE_PRELUDE));
+  assert.equal(got.source, 'local');
+  assert.match(got.text, /the AI's order could not be used \(Error: The AI did not answer with a route the app could read\.\), so the local order stays/);
+  assert.equal(got.order, 'turnin:t6571,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+});

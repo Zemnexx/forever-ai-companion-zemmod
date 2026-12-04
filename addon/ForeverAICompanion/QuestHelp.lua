@@ -404,7 +404,9 @@ local function available(db, id, p, area)
   local maxLevel = num(get(Q, id, "requiredMaxLevel")) or 0
   if maxLevel > 0 and p.level > maxLevel then return nil end
   local level = num(get(Q, id, "questLevel")) or 0
-  if level > 0 and (level < p.minQuestLevel or level - p.level >= QuestHelp.RED) then return nil end
+  -- Grey quests are left out, unless the route asks to see them (marked).
+  local grey = level > 0 and level < p.minQuestLevel
+  if (grey and not p.keepGrey) or (level > 0 and level - p.level >= QuestHelp.RED) then return nil end
   local races = num(get(Q, id, "requiredRaces")) or 0
   if races ~= 0 and not (p.raceBit and hasBit(races, p.raceBit)) then return nil end
   local classes = num(get(Q, id, "requiredClasses")) or 0
@@ -454,7 +456,7 @@ local function available(db, id, p, area)
   if not giver then return nil end
   return {
     id = id, name = name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
-    giver = giver.name, at = giver.at, dist = giver.dist,
+    giver = giver.name, at = giver.at, dist = giver.dist, grey = grey or nil,
   }
 end
 
@@ -831,4 +833,109 @@ function QuestHelp:ForQuestion(text, yield, linked)
   end
   if #zones == 0 and #quests == 0 then return nil end
   return { zones = #zones > 0 and zones or nil, quests = #quests > 0 and quests or nil }
+end
+
+-- For the quest route (Route.lua) ------------------------------------------------
+
+-- Questie's own QuestieDB module, when Questie is loaded (internal to Questie:
+-- every use is guarded).
+local function questieModule()
+  if type(QuestieLoader) ~= "table" or type(QuestieLoader.ImportModule) ~= "function" then return nil end
+  local ok, mod = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieDB")
+  return ok and type(mod) == "table" and mod or nil
+end
+
+-- The game's quest tags (Enum.QuestTag) the route leaves out by default.
+local TAG_KIND = { [1] = "group", [62] = "raid", [81] = "dungeon", [85] = "dungeon", [88] = "raid", [89] = "raid" }
+
+-- What kind of quest it is, for the route: "raid", "dungeon", "group",
+-- "elite", or nil for a normal one. The game's quest tag first (it knows the
+-- quests in the log, and may know others), then the quest log's suggested
+-- group size, then Questie's own checks when Questie is loaded.
+function QuestHelp.Kind(id, suggestedGroup)
+  if C_QuestLog and C_QuestLog.GetQuestTagInfo then
+    local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)
+    if ok and type(tag) == "table" then
+      if TAG_KIND[tag.tagID] then return TAG_KIND[tag.tagID] end
+      if tag.isElite then return "elite" end
+    end
+  end
+  if num(suggestedGroup) and suggestedGroup > 1 then return "group" end
+  local mod = questieModule()
+  if not mod then return nil end
+  if type(mod.GetQuestTagInfo) == "function" then
+    local ok, tagId = pcall(mod.GetQuestTagInfo, id)
+    if ok and TAG_KIND[tagId] then return TAG_KIND[tagId] end
+  end
+  if type(mod.IsRaidQuest) == "function" then
+    local ok, yes = pcall(mod.IsRaidQuest, id)
+    if ok and yes == true then return "raid" end
+  end
+  if type(mod.IsDungeonQuest) == "function" then
+    local ok, yes = pcall(mod.IsDungeonQuest, id)
+    if ok and yes == true then return "dungeon" end
+  end
+  return nil
+end
+
+-- Who a quest is handed in to and where (QuestieDB's finishedBy: NPCs, then
+-- objects), in the quest's own zone when they stand there.
+local function finisher(db, id)
+  local by = get(db.quest, id, "finishedBy")
+  if type(by) ~= "table" then return nil end
+  local area = num(get(db.quest, id, "zoneOrSort"))
+  local function place(name, spawns)
+    local zone, x, y = spawnIn(spawns, area)
+    if type(name) == "string" and zone and x then
+      return { name = name, at = { zone = (index and index.names[zone]) or areaName(zone), x = round1(x), y = round1(y) } }
+    end
+  end
+  for _, npc in ipairs(list(by[1])) do
+    local f = place(get(db.npc, npc, "name"), get(db.npc, npc, "spawns"))
+    if f then return f end
+  end
+  for _, object in ipairs(list(by[2])) do
+    local f = place(get(db.object, object, "name"), get(db.object, object, "spawns"))
+    if f then return f end
+  end
+end
+
+QuestHelp.ROUTE_HERE = 15     -- quests to pick up in the current zone, for the route
+QuestHelp.ROUTE_ZONES = 4     -- other zones the quest log points to...
+QuestHelp.ROUTE_PER_ZONE = 6  -- ...and quests to pick up in each
+
+-- The quests the route can pick up: in the current zone and the zones the
+-- quest log points to, grey ones included and marked (the route decides),
+-- each with its kind (QuestHelp.Kind); and where each quest in the log is
+-- handed in. nil without QuestieDB, or before its index is built (the first
+-- seconds after login). yield: called between pieces of work.
+function QuestHelp:ForRoute(yield)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  local area = currentArea(p)
+  p.area = area
+  local zones = {}
+  local function add(a, max)
+    local z = zoneList(db, a, p, max, yield)
+    if not z then return false end
+    for _, q in ipairs(z.quests) do q.kind = QuestHelp.Kind(q.id) end
+    zones[#zones + 1] = z
+    return true
+  end
+  if area then add(area, self.ROUTE_HERE) end
+  local others = 0
+  for _, header in ipairs(nearestZones(p)) do
+    local a = areaFor(header)
+    if a and a ~= area and others < self.ROUTE_ZONES and add(a, self.ROUTE_PER_ZONE) then others = others + 1 end
+  end
+  local finishers = {}
+  for id in pairs(p.log) do
+    finishers[id] = finisher(db, id)
+    yield()
+  end
+  return { zones = zones, finishers = finishers }
 end

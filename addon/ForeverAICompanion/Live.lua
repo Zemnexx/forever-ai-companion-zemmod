@@ -628,5 +628,9 @@ function Live:Status()
       last.bytes, last.cols, last.rows, tostring(last.shownFrames))
   end
   if ns.Fade and ns.Fade.lastError then s = s .. string.format(L.STATUS_FADE_ERROR, ns.Fade.lastError) end
+  if ns.Route and ns.Route.StatusLine then
+    local ok, line = pcall(ns.Route.StatusLine, ns.Route)
+    if ok and line then s = s .. line end
+  end
   return s
 end

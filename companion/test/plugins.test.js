@@ -388,8 +388,8 @@ test('a plugin the app does not have, and a plugin that fails, are answered with
   install(cfg, { log: () => {}, resetState: false });
   const fresh = () => ({ nextSig: 1, answers: [], processed: [] });
   const base = { cfg, paths: wowPaths(wow), plugins: { demo }, save: () => {} };
-  // The plugins this app carries.
-  assert.deepEqual(Object.keys(createPlugins()), ['armory']);
+  // The plugins this app carries: the Armory, and the addon's own quest route.
+  assert.deepEqual(Object.keys(createPlugins()), ['armory', 'route']);
   const unknown = await handlePluginRequest({ id: '1', question: 'x', lang: 'es', ext: { name: 'nope', kind: 'k' } }, { ...base, state: fresh() });
   assert.equal(unknown.ok, false);
   assert.match(unknown.answer, /no tiene el plugin "nope"/, 'in the game\'s language');
