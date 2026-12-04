@@ -25,7 +25,6 @@ local TRACKER_W = 280
 local FADE_SECONDS = 0.9
 local READY = "Interface\\RaidFrame\\ReadyCheck-Ready"
 local NOT_READY = "Interface\\RaidFrame\\ReadyCheck-NotReady"
-local WAITING = "Interface\\RaidFrame\\ReadyCheck-Waiting"
 local KIND_COLOR = {
   pickup = { 1, 0.82, 0 }, objective = { 0.45, 0.8, 1 }, turnin = { 0.35, 0.9, 0.35 },
   fly = { 0.8, 0.6, 1 }, hearth = { 1, 0.55, 0.25 }, travel = { 0.8, 0.8, 0.8 },
@@ -232,13 +231,18 @@ function RouteUI:ViewRow(i)
   bg:SetAllPoints()
   bg:SetColorTexture(1, 0.82, 0, 0.08)
   row.bg = bg
+  -- The state (done, skipped, or the arrow of the current step), then the kind's icon.
   local check = row:CreateTexture(nil, "ARTWORK")
-  check:SetSize(16, 16)
-  check:SetPoint("TOPLEFT", 4, -4)
+  check:SetSize(14, 14)
+  check:SetPoint("TOPLEFT", 4, -5)
   row.check = check
+  local kindIcon = row:CreateTexture(nil, "ARTWORK")
+  kindIcon:SetSize(16, 16)
+  kindIcon:SetPoint("TOPLEFT", 20, -4)
+  row.kindIcon = kindIcon
   local marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  marker:SetPoint("TOPLEFT", 24, -5)
-  marker:SetWidth(78)
+  marker:SetPoint("TOPLEFT", 40, -5)
+  marker:SetWidth(66)
   marker:SetJustifyH("LEFT")
   row.marker = marker
   local skip = K.linkButton(row, L.ROUTE_SKIP, 64, 18)
@@ -258,13 +262,13 @@ function RouteUI:ViewRow(i)
   if title.SetWordWrap then title:SetWordWrap(false) end
   row.title = title
   local sub = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  sub:SetPoint("TOPLEFT", 24, -21)
+  sub:SetPoint("TOPLEFT", 40, -21)
   sub:SetPoint("RIGHT", -4, 0)
   sub:SetJustifyH("LEFT")
   if sub.SetWordWrap then sub:SetWordWrap(false) end
   row.sub = sub
   local details = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  details:SetPoint("TOPLEFT", 24, -ROW_H + 2)
+  details:SetPoint("TOPLEFT", 40, -ROW_H + 2)
   details:SetPoint("RIGHT", -8, 0)
   details:SetJustifyH("LEFT")
   details:Hide()
@@ -278,12 +282,31 @@ function RouteUI:ViewRow(i)
   return row
 end
 
+-- The state mark: a checkmark when done, a cross when skipped or gone, a
+-- small arrow for the current step (never a question mark: in this game a
+-- yellow "?" means a quest to hand in).
 local function stateIcon(tex, state)
   if state == "done" then tex:SetTexture(READY) tex:Show()
   elseif state == "skipped" or state == "gone" then tex:SetTexture(NOT_READY) tex:Show()
-  elseif state == "current" then tex:SetTexture(WAITING) tex:Show()
+  elseif state == "current" then tex:SetTexture(Route.CURRENT_ICON) tex:Show()
   else tex:Hide() end
 end
+
+-- The kind's icon on a texture: dimmed for a step that is over. A texture
+-- the game can't load (SetTexture answers false) is hidden, leaving the
+-- coloured kind word. Returns whether it shows.
+local function kindIcon(tex, icon, dim)
+  if not icon then tex:Hide() return false end
+  local ok, set = pcall(tex.SetTexture, tex, icon)
+  if not ok or set == false then tex:Hide() return false end
+  if tex.SetDesaturated then tex:SetDesaturated(dim and true or false) end
+  tex:SetAlpha(dim and 0.45 or 1)
+  tex:Show()
+  return true
+end
+RouteUI.KindIconOn = kindIcon
+
+
 
 -- One row's texts (shared by the view and the tracker).
 local function rowSub(row)
@@ -338,7 +361,10 @@ function RouteUI:RefreshView()
     local c = KIND_COLOR[data.kind] or KIND_COLOR.travel
     row.marker:SetText(hex(c) .. data.marker .. "|r")
     local dim = data.state == "done" or data.state == "skipped" or data.state == "gone"
-    row.title:SetText(dim and ("|cff808080" .. data.title .. "|r") or data.title)
+    -- The current step's title is the brightest; the rest a little softer.
+    local color = dim and "|cff808080" or (data.state == "current" and "|cffffffff" or "|cffc8c8c8")
+    row.title:SetText(color .. data.title .. "|r")
+    kindIcon(row.kindIcon, data.icon, dim)
     row.distance:SetText(not dim and data.distText or "")
     row.sub:SetText(rowSub(data))
     stateIcon(row.check, data.state)
@@ -499,6 +525,12 @@ function RouteUI:BuildTracker()
     line:SetJustifyH("LEFT")
     if line.SetWordWrap then line:SetWordWrap(false) end
     line:SetAlpha(0.8)
+    -- The kind's icon on a texture of its own (one the game can't load is
+    -- hidden and the coloured word shows instead, never a blank square).
+    local lineIcon = t:CreateTexture(nil, "ARTWORK")
+    lineIcon:SetSize(12, 12)
+    lineIcon:SetPoint("RIGHT", line, "LEFT", -3, 0)
+    line.icon = lineIcon
     nextLines[i] = line
   end
 
@@ -548,11 +580,14 @@ function RouteUI:RefreshTracker()
   local cur = d.rows[1]
   if cur then
     local c = KIND_COLOR[cur.kind] or KIND_COLOR.travel
+    -- The kind's icon in front (the coloured word when there is none), and the
+    -- word after it: the tracker is wide enough for both.
+    local shown = kindIcon(p.icon, cur.icon, false)
     p.current:SetText(hex(c) .. cur.marker .. "|r " .. cur.title)
     p.distance:SetText(cur.distText or "")
     p.detail:SetText(rowSub(cur))
     p.way:SetText(d.way and ("|cffffd100" .. d.way .. "|r") or "")
-    stateIcon(p.icon, "current")
+    if not shown then stateIcon(p.icon, "current") end
     p.skip:Show()
   else
     p.current:SetText(d.finished or "")
@@ -565,10 +600,12 @@ function RouteUI:RefreshTracker()
   for i, line in ipairs(p.next) do
     local row = d.rows[i + 1]
     if row then
-      line:SetText(hex(KIND_COLOR[row.kind] or KIND_COLOR.travel) .. row.marker .. "|r " .. row.title)
+      local shown = kindIcon(line.icon, row.icon, false)
+      line:SetText(shown and row.title or (hex(KIND_COLOR[row.kind] or KIND_COLOR.travel) .. row.marker .. "|r " .. row.title))
       line:Show()
     else
       line:Hide()
+      line.icon:Hide()
     end
   end
   t:SetHeight(78 + math.max(0, #d.rows - 1) * 14)

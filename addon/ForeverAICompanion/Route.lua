@@ -1728,10 +1728,47 @@ local function placeText(p)
   return p.zone
 end
 
+-- The icon in front of a step says its kind, in the game's own language
+-- where it has one (each is a texture the game's interface uses itself):
+--   pickup    the yellow "!" of a quest to pick up (QuestUtils.lua, gossip frame)
+--   turnin    the yellow "?" of a quest to hand in (QuestUtils.lua)
+--   objective crossed swords (Blizzard_ChallengesUI.lua)
+--   fly       the flight point on a flight master's map (TaxiFrame.lua, FlightMap)
+--   hearth    the hearthstone's own item icon, from the game
+--   travel    a map (Blizzard_AdventureMap.lua, CommunitiesFrame.xml)
+-- nil when the game doesn't have it: the coloured kind word stays alone.
+Route.KIND_ICONS = {
+  pickup = "Interface\\GossipFrame\\AvailableQuestIcon",
+  turnin = "Interface\\GossipFrame\\ActiveQuestIcon",
+  objective = "Interface\\Icons\\Ability_DualWield",
+  fly = "Interface\\TaxiFrame\\UI-Taxi-Icon-Green",
+  travel = "Interface\\Icons\\inv_misc_map02",
+}
+-- "Current": a small arrow (the menus' submenu arrow, MenuVariants.lua).
+Route.CURRENT_ICON = "Interface\\ChatFrame\\ChatFrameExpandArrow"
+
+local iconCache = {}
+function Route.KindIcon(kind)
+  if iconCache[kind] == nil then
+    local icon
+    if kind == "hearth" then
+      local get = (C_Item and C_Item.GetItemIconByID) or GetItemIcon
+      icon = get and safe(get, HEARTHSTONE) or nil
+    else
+      icon = Route.KIND_ICONS[kind]
+      -- A file the client doesn't have is left out (where the game can tell).
+      if icon and GetFileIDFromPath and safe(GetFileIDFromPath, icon) == nil then icon = nil end
+    end
+    iconCache[kind] = icon or false
+  end
+  return iconCache[kind] or nil
+end
+
 -- One step as the view and the tracker show it.
 function Route:Row(st, r, here, cur, i)
   local s = st.stop and r.stops[st.stop]
-  local row = { n = i, kind = st.kind, marker = L[KIND_TEXT[st.kind] or "ROUTE_KIND_TRAVEL"], why = st.why, added = st.added }
+  local row = { n = i, kind = st.kind, marker = L[KIND_TEXT[st.kind] or "ROUTE_KIND_TRAVEL"], why = st.why, added = st.added,
+    icon = Route.KindIcon(st.kind) }
   if s then
     row.title = s.title or ("#" .. tostring(s.q))
     if s.giver and st.kind ~= "objective" then row.title = row.title .. " (" .. s.giver .. ")" end
