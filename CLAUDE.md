@@ -8,6 +8,13 @@ Standing rules from the owner of this fork. They apply to every session on this 
 - **Coding tasks are done by an Opus subagent.** The main session hands each one over with what to change, the files involved and how to check it, and reviews the result before it is committed.
 - The main session may still read code, run tests, build and make the commit. Documentation such as this file is not a coding task.
 
+## Branches
+
+- **`main`** is the released app, without the Armory. It is only updated when the owner asks.
+- **`armory-addon`** is `main` plus the Armory: the plugin API in the main addon, `companion/src/armory` in the app, and the copy of the Armory addon the app carries. Armory work goes there. The Armory addon itself lives in its own repository (`Zemnexx/forever-ai-companion-armory`, branch `work-branch`).
+- **A change that is not about the Armory** (the app, the main addon, the guides) goes on a branch made from `main`. When the owner has it merged to `main`, `main` is merged into `armory-addon` so the Armory branch never misses a core change. Nothing flows from `armory-addon` to `main` until the owner decides the Armory is ready; then `armory-addon` is merged into `main` and there is one line.
+- **One working session.** This repository and the Armory's are worked on from a single session, so a change on one branch is known when the other is touched. A session that finds a branch it does not know asks the owner before building on it or deleting it.
+
 ## Delivering a test build
 
 When the user asks for a build to test:
