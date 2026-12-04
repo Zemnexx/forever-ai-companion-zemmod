@@ -90,8 +90,33 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
   - **App:** `VERSION` in `companion/src/app/controller.js`, and `version` in `companion/package.json` and the first two `"version"` lines of `companion/package-lock.json`.
   - **Main addon:** `## Version` in `addon/ForeverAICompanion/ForeverAICompanion.toc`.
 - `CHANGELOG.md` gets the entry, headed with both numbers.
-- The app replaces an installed addon whose files differ from the ones it carries, so a hotfix reaches the game without a new number.
+- **The main addon is the exception to "a hotfix keeps the number".** The app reinstalls the main addon only when its `## Version` differs from the installed one (`install.js`), so every change to the main addon needs a new number, a hotfix included; otherwise the owner has to click Reinstall on the dashboard.
+- The Armory addon's copy is replaced whenever its files differ (a build id in its `.toc`), so an Armory hotfix reaches the game without a new number.
 - The Armory addon's version follows the same rule, in its own repository's `CLAUDE.md`.
+
+## Done by hand
+
+- **Releases:** none has been published from this fork and the remote has no tags. Signed app updates and signed guide downloads are off by the owner's choice (2026-11-27): `TRUSTED_KEYS` in `companion/src/signing.js` is empty and no signing key exists. The README's signing steps (`sign.js`, a local key or Key Vault) have not been tried on this fork. The README's download links still point at upstream's releases, while `RELEASE_REPO` points at this fork.
+- **Updating the game guide:** edit `companion/knowledge-builtin/wow-forever.md` and `wow-forever-topics.md`, including the header's date, version and build; update the build number checked in `companion/test/guide.test.js`; rebuild the exe (with signed downloads off, a guide only reaches players in a new build). The guide counts as stale after 21 days. The last update was researched by two agents: one for news since the guide's date, one checking the items marked "per guides".
+
+## Pitfalls
+
+- **Make the working branch before starting.** A guide update once landed on the wrong branch.
+- **`main` moves.** Others push to it: fetch and check that a sync is a fast-forward, and never force-push.
+- **The tests are not the game.** They run Lua 5.3 (fengari) and the game runs Lua 5.1: avoid the bare `unpack`, and check syntax with `luac5.1 -p` (`apt-get install -y lua5.1`). The fake UI returns no-op functions for missing keys, which are truthy, and that once hid a bug. A game function the addon stores when it loads has to be faked in the test prelude.
+- **What the owner sends back:** `/ia datos` output and screenshots. A diagnostic `/run` line has to stay under 255 characters.
+- **After a scripted edit of several files, read the diff.** One was once applied to some files and not others.
+- **A fact about the live client:** `C_TaxiMap.GetTaxiNodesForMap` always reports `isUndiscovered` false on Forever; only the state from `GetAllTaxiNodes` (2 means undiscovered) tells known flight points from unknown ones.
+
+## Open items handed over on 2026-12-04
+
+From the session that worked on `main` until then. Remove an item when it is settled.
+
+- **Spell ranks (`c412630`, main addon 1.17.2) are not confirmed in the game.** The fix rests on an inference from the owner's data: that Forever's spellbook lists every rank of a spell that costs mana, lowest first. `/ia datos` should show the highest rank under `spells` and a rank on each bar spell. If it still shows Rank 1, the owner runs this and sends what it prints:
+  `/run local n=0 for i=1,300 do local s=C_SpellBook.GetSpellBookItemInfo(i,0) if s and s.name=="Holy Light" then n=n+1 print(i,s.spellID,s.subName,s.itemType) end end print("Holy Light entries:",n)`
+- Whether Forever moves a bar button to a new rank by itself is not known; the AI is given what is on the button.
+- The guide of 2026-11-27 runs in the owner's build, but answers have not been checked against it. It goes stale on 2026-12-18.
+- Not taken up, so not owed: a search count on the dashboard, and dashboard settings for the voice limits. If `talk.maxSeconds` is ever raised past about 35, the addon's 40-second `LISTEN_TIMEOUT` has to rise with it.
 
 ## Commits
 
