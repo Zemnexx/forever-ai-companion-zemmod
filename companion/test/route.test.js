@@ -342,12 +342,13 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
   assert.deepEqual(out.rows[2], ['Fly', 'Splintertree Post, Ashenvale to Crossroads, The Barrens', 'Ashenvale (70, 60)', '894 yd', 'todo']);
   assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd', 'todo']);
-  assert.equal(out.viewTexts[1], "Warsong Supplies (Kuray'bin)");
+  assert.equal(out.viewTexts[1], "|cffffffffWarsong Supplies (Kuray'bin)|r", 'the current step\'s title is the brightest');
   assert.equal(out.viewTexts[2], 'Ashenvale (60, 50)');
   assert.equal(out.header, 'Route 0/6');
   assert.equal(out.trackerRows, 5);
   assert.match(out.current, /Turn in\|r Warsong Supplies \(Kuray'bin\)$/);
-  assert.match(out.next1, /Pick up\|r Wood for the Front \(Kuray'bin\)$/);
+  // (Its kind shows as an icon next to the line: see the icon tests.)
+  assert.equal(out.next1, "Wood for the Front (Kuray'bin)");
   assert.equal(out.fading, true);
   assert.equal(out.faded, true);
   assert.match(out.currentAfter, /Wood for the Front/);
@@ -823,4 +824,81 @@ test('re-sort off: exactly the planned order, and an estimate never counts as "e
   assert.equal(out.diag, false);
   assert.equal(out.box, false);
   assert.equal(out.label, 'Re-sort the remaining steps around me');
+});
+
+test('the icon in front of a step says its kind: "!" to pick up, "?" to hand in; the current step gets an arrow, never a "?"', () => {
+  const out = json(`
+    local r = PLAN(true)
+    table.insert(r.steps, { kind = "hearth" })
+    table.insert(r.steps, { kind = "travel", zone = "Ashenvale" })
+    GetItemIcon = function(id) return id == 6948 and 134414 or nil end
+    ns.Route:Skip(2)
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    local rows = {}
+    for _, row in ipairs(ns.Route:Rows()) do rows[#rows + 1] = { row.kind, row.icon, row.state } end
+    local view = {}
+    for i = 1, 3 do
+      local row = ns.RouteUI.rows[i]
+      view[i] = { state = row.check.shown and row.check.texture or "none", kind = row.kindIcon.shown and row.kindIcon.texture or "none",
+        dimmed = row.kindIcon.alpha < 1, title = row.title.text }
+    end
+    local t = ns.RouteUI.trackerParts
+    RESULT = ns.Json.Encode({ rows = rows, view = view, trackerIcon = t.icon.texture, trackerCurrent = t.current.text,
+      next1 = t.next[1].text, next1Icon = t.next[1].icon.shown and t.next[1].icon.texture or "none" })`);
+  assert.deepEqual(out.rows, [
+    ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'current'],
+    ['pickup', 'Interface\\GossipFrame\\AvailableQuestIcon', 'skipped'],
+    ['fly', 'Interface\\TaxiFrame\\UI-Taxi-Icon-Green', 'todo'],
+    ['objective', 'Interface\\Icons\\Ability_DualWield', 'todo'],
+    ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'todo'],
+    ['pickup', 'Interface\\GossipFrame\\AvailableQuestIcon', 'todo'],
+    ['hearth', 134414, 'todo'],
+    ['travel', 'Interface\\Icons\\inv_misc_map02', 'todo'],
+  ]);
+  // The view: the state mark first (an arrow for the current step), then the kind's icon.
+  assert.equal(out.view[0].state, 'Interface\\ChatFrame\\ChatFrameExpandArrow');
+  assert.equal(out.view[0].kind, 'Interface\\GossipFrame\\ActiveQuestIcon');
+  assert.equal(out.view[0].dimmed, false);
+  // Skipped: its cross, and its kind still told apart, dimmed.
+  assert.equal(out.view[1].state, 'Interface\\RaidFrame\\ReadyCheck-NotReady');
+  assert.equal(out.view[1].kind, 'Interface\\GossipFrame\\AvailableQuestIcon');
+  assert.equal(out.view[1].dimmed, true);
+  assert.equal(out.view[2].state, 'none');
+  assert.match(out.view[2].title, /^\|cffc8c8c8/);
+  // Nothing uses the ready-check "waiting" question mark any more.
+  assert.ok(!JSON.stringify(out).includes('ReadyCheck-Waiting'));
+  // The tracker: the kind's icon and word for the current step; icons for the next ones.
+  assert.equal(out.trackerIcon, 'Interface\\GossipFrame\\ActiveQuestIcon');
+  assert.match(out.trackerCurrent, /Turn in\|r Warsong Supplies/);
+  assert.equal(out.next1Icon, 'Interface\\TaxiFrame\\UI-Taxi-Icon-Green');
+  assert.equal(out.next1, 'Splintertree Post, Ashenvale to Crossroads, The Barrens');
+});
+
+test('an icon the game does not have, or cannot load, leaves the coloured kind word, never a blank square', () => {
+  const out = json(`
+    -- The client lacks the objective's icon file, and fails to load the flight point's.
+    GetFileIDFromPath = function(path) if path:find("DualWield") then return nil end return 1 end
+    local r = PLAN(true)
+    ns.Route:Skip(1)
+    ns.Route:Skip(2)
+    local rows = ns.Route:Rows()
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    local t = ns.RouteUI.trackerParts
+    -- The tracker's current step is the flight: its texture fails to load.
+    t.icon.SetTexture = function(self, v) if tostring(v):find("Taxi") then return false end self.texture = v return true end
+    ns.RouteUI:RefreshTracker()
+    local objRow = ns.RouteUI.rows[4]
+    RESULT = ns.Json.Encode({ icon = rows[4].icon or "none", viewIcon = objRow.kindIcon.shown, viewWord = objRow.marker.text,
+      trackerIcon = t.icon.texture, trackerText = t.current.text, next1 = t.next[1].text, next1Icon = t.next[1].icon.shown })`);
+  assert.equal(out.icon, 'none');
+  assert.equal(out.viewIcon, false);
+  assert.match(out.viewWord, /Do\|r$/);
+  // The flight's texture failed: the arrow shows instead, and the word is there.
+  assert.equal(out.trackerIcon, 'Interface\\ChatFrame\\ChatFrameExpandArrow');
+  assert.match(out.trackerText, /Fly\|r Splintertree Post/);
+  // The objective has no icon: its line on the tracker starts with the coloured word.
+  assert.match(out.next1, /^\|cff[0-9a-f]{6}Do\|r Kolkar Leaders$/);
+  assert.equal(out.next1Icon, false);
 });
