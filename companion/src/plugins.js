@@ -15,9 +15,13 @@
 //         addon's status line); data: a plain object for the plugin's addon;
 //         usage: { input, cached, output } tokens, when an AI was asked.
 
+import { createRoute } from './route.js';
+
 // The plugins this app carries: functions that make one from the options
 // createPlugins() was given.
-const BUILT_IN = [];
+const BUILT_IN = [
+  (options) => createRoute(options.route), // the addon's own quest route (route.js)
+];
 
 export function createPlugins(options = {}) {
   const plugins = {};

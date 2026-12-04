@@ -387,8 +387,8 @@ test('a plugin the app does not have, and a plugin that fails, are answered with
   install(cfg, { log: () => {}, resetState: false });
   const fresh = () => ({ nextSig: 1, answers: [], processed: [] });
   const base = { cfg, paths: wowPaths(wow), plugins: { demo }, save: () => {} };
-  // This app carries no plugins of its own.
-  assert.deepEqual(createPlugins(), {});
+  // This app carries one plugin of its own: the addon's quest route.
+  assert.deepEqual(Object.keys(createPlugins()), ['route']);
   const unknown = await handlePluginRequest({ id: '1', question: 'x', lang: 'es', ext: { name: 'nope', kind: 'k' } }, { ...base, state: fresh() });
   assert.equal(unknown.ok, false);
   assert.match(unknown.answer, /no tiene el plugin "nope"/, 'in the game\'s language');
