@@ -107,8 +107,20 @@ async function anthropic(cfg, system, messages) {
   }
   // With web search the answer comes in several text blocks (one per citation).
   let text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  if (response.stop_reason === 'max_tokens') text += ' [...]';
-  return { text, model: response.model, usage };
+  // Cut off by the output limit: the chat shows it with "[...]", the route needs to know.
+  const truncated = response.stop_reason === 'max_tokens';
+  if (truncated) text += ' [...]';
+  return { text, model: response.model, usage, truncated };
+}
+
+// An output limit for the OpenAI-compatible API, only when one is set (the
+// chat sends none, so the server's own applies). OpenAI's own API takes
+// max_completion_tokens (its reasoning models refuse max_tokens); Gemini,
+// Ollama, LM Studio and OpenRouter take max_tokens.
+export function openaiLimit(c) {
+  const n = Number(c?.maxTokens);
+  if (!Number.isFinite(n) || n <= 0) return {};
+  return /(^|\/\/)api\.openai\.com(\/|$)/.test(String(c.baseUrl || '')) ? { max_completion_tokens: n } : { max_tokens: n };
 }
 
 async function openaiCompatible(cfg, system, messages) {
@@ -117,7 +129,7 @@ async function openaiCompatible(cfg, system, messages) {
   const res = await fetch(`${c.baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ model: c.model, messages: [{ role: 'system', content: system }, ...messages] }),
+    body: JSON.stringify({ model: c.model, messages: [{ role: 'system', content: system }, ...messages], ...openaiLimit(c) }),
     signal: AbortSignal.timeout(cfg.timeoutMs),
   });
   if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[_ ]?key/i.test(await res.clone().text()))) {
@@ -127,15 +139,19 @@ async function openaiCompatible(cfg, system, messages) {
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const json = await res.json();
   const text = json.choices?.[0]?.message?.content;
-  if (!text) throw err('noText');
+  const truncated = json.choices?.[0]?.finish_reason === 'length';
+  if (!text) {
+    if (truncated) { const e = err('noText'); e.truncated = true; throw e; }
+    throw err('noText');
+  }
   const u = json.usage;
   const usage = u ? tokenUsage(u.prompt_tokens, u.prompt_tokens_details?.cached_tokens, u.completion_tokens) : null;
-  return { text, model: json.model || c.model, usage };
+  return { text, model: json.model || c.model, usage, truncated };
 }
 
-function run(bin, args, input, timeoutMs, cwd, shell = process.platform === 'win32') {
+function run(bin, args, input, timeoutMs, cwd, shell = process.platform === 'win32', extraEnv = null) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, shell, windowsHide: true });
+    const child = spawn(bin, args, { cwd, shell, windowsHide: true, ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}) });
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -214,7 +230,7 @@ async function claudeCode(cfg, system, messages) {
   const args = claudeCodeArgs(c, systemFile, shell, { webSearch: canSearch(cfg) });
   let out;
   try {
-    out = await run(file, args, flattenPrompt(null, messages), cfg.timeoutMs, sandboxDir(), shell);
+    out = await run(file, args, flattenPrompt(null, messages), cfg.timeoutMs, sandboxDir(), shell, claudeCodeEnv(c));
   } catch (e) {
     // claude -p exits with 1 on errors but still prints its JSON result.
     out = e.stdout;
@@ -232,14 +248,25 @@ async function claudeCode(cfg, system, messages) {
     if (/not logged in|\/login/i.test(json.result || '')) {
       throw err('claudeSignedOut');
     }
-    throw err('claudeError', { error: json.result || 'error' });
+    const e = err('claudeError', { error: json.result || 'error' });
+    // "Claude's response exceeded the N output token maximum."
+    if (/output token maximum/i.test(json.result || '')) e.truncated = true;
+    throw e;
   }
   const used = Object.keys(json.modelUsage || {})[0];
   return {
     text: json.result,
     model: used ? `${prettyModel(used)} · ${t('yourSubscription')}` : t('yourClaudeSubscription'),
     usage: claudeCodeUsage(json),
+    truncated: json.stop_reason === 'max_tokens',
   };
+}
+
+// Claude Code takes its output limit from the environment
+// (CLAUDE_CODE_MAX_OUTPUT_TOKENS), only when one is set: the chat sets none.
+export function claudeCodeEnv(c) {
+  const n = Number(c?.maxTokens);
+  return Number.isFinite(n) && n > 0 ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(Math.round(n)) } : null;
 }
 
 // A newer Codex may no longer know a feature we turn off, and rejects the

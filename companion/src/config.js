@@ -69,6 +69,14 @@ export const DEFAULTS = {
   keys: {},
   models: {},
 
+  // The quest route (src/route.js): the same AI as the chat, with room for a
+  // longer answer (its reasoning shares this limit) and more patience. The
+  // chat's own limits above stay as they are.
+  route: {
+    maxTokens: 16000,
+    timeoutMs: 240000,
+  },
+
   slots: 50,
   signals: 500,
   pollMs: 1000,
