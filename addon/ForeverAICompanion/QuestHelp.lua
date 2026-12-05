@@ -40,6 +40,65 @@ local floor, abs, sqrt, huge = math.floor, math.abs, math.sqrt, math.huge
 
 local function now() return debugprofilestop and debugprofilestop() or GetTime() * 1000 end
 local function num(v) return type(v) == "number" and v or nil end
+
+-- A quest's difficulty band, one rule for everything (the grey filter here
+-- and in the route, the level colour, the words, the experience estimate):
+-- the game's own (DifficultyUtil.GetRelativeDifficultyColor in this client):
+-- 5 or more levels above "impossible" (red), 3-4 above "verydifficult"
+-- (orange), up to 4 below "difficult" (yellow), then "standard" (green)
+-- while no more levels below than the trivial range, then "trivial" (grey).
+-- The trivial range is the game's: UnitQuestTrivialLevelRange("player"),
+-- else GetQuestGreenRange(), else 8. Where the client has
+-- GetQuestDifficultyColor, a quest it draws in the trivial colour is grey
+-- and one it draws otherwise is not: the game's colour wins.
+QuestHelp.TRIVIAL_DEFAULT = 8
+
+function QuestHelp.TrivialRange()
+  if UnitQuestTrivialLevelRange then
+    local ok, v = pcall(UnitQuestTrivialLevelRange, "player")
+    if ok and num(v) then return v, "UnitQuestTrivialLevelRange" end
+  end
+  if GetQuestGreenRange then
+    local ok, v = pcall(GetQuestGreenRange)
+    if ok and num(v) then return v, "GetQuestGreenRange" end
+  end
+  return QuestHelp.TRIVIAL_DEFAULT, "default"
+end
+
+-- Is this colour the game's trivial (grey) quest colour? nil when the game
+-- can't say.
+local function gameSaysTrivial(questLevel)
+  if not GetQuestDifficultyColor then return nil end
+  local trivial = type(QuestDifficultyColors) == "table" and QuestDifficultyColors.trivial
+  if type(trivial) ~= "table" or not num(trivial.r) then return nil end
+  local ok, c = pcall(GetQuestDifficultyColor, questLevel)
+  if not ok or type(c) ~= "table" or not num(c.r) then return nil end
+  return math.abs(c.r - trivial.r) < 0.01 and math.abs(c.g - trivial.g) < 0.01 and math.abs(c.b - trivial.b) < 0.01
+end
+
+-- "impossible", "verydifficult", "difficult", "standard" or "trivial".
+-- playerLevel: the character's by default (the game's colour is only asked
+-- about the character's own level).
+function QuestHelp.Band(questLevel, playerLevel)
+  local own = num(UnitLevel and UnitLevel("player"))
+  local p = num(playerLevel) or own or questLevel
+  local d = questLevel - p
+  local band
+  if d >= 5 then band = "impossible"
+  elseif d >= 3 then band = "verydifficult"
+  elseif d >= -4 then band = "difficult"
+  elseif -d <= (QuestHelp.TrivialRange()) then band = "standard"
+  else band = "trivial" end
+  if p == own and (band == "standard" or band == "trivial") then
+    local game = gameSaysTrivial(questLevel)
+    if game == true then band = "trivial" elseif game == false then band = "standard" end
+  end
+  return band
+end
+
+function QuestHelp.IsGrey(questLevel, playerLevel)
+  return num(questLevel) ~= nil and questLevel > 0 and QuestHelp.Band(questLevel, playerLevel) == "trivial"
+end
 local function round1(v) return floor(v * 10 + 0.5) / 10 end
 
 -- QuestieDB's entities, when it is installed and speaks this API version.
@@ -218,9 +277,7 @@ local function player(db)
   p.log, p.logZones = questLog()
   p.gate = db and questieGate() or nil
   p.here = continentNames()
-  -- Grey quests (little experience) are left out.
-  local green = GetQuestGreenRange and num(GetQuestGreenRange())
-  p.minQuestLevel = p.level - (green or 8)
+  -- Grey quests (little experience) are left out (QuestHelp.IsGrey).
   p.zone = GetRealZoneText and GetRealZoneText() or nil
   if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
     local map = C_Map.GetBestMapForUnit("player")
@@ -405,7 +462,7 @@ local function available(db, id, p, area)
   if maxLevel > 0 and p.level > maxLevel then return nil end
   local level = num(get(Q, id, "questLevel")) or 0
   -- Grey quests are left out, unless the route asks to see them (marked).
-  local grey = level > 0 and level < p.minQuestLevel
+  local grey = level > 0 and QuestHelp.IsGrey(level, p.level)
   if (grey and not p.keepGrey) or (level > 0 and level - p.level >= QuestHelp.RED) then return nil end
   local races = num(get(Q, id, "requiredRaces")) or 0
   if races ~= 0 and not (p.raceBit and hasBit(races, p.raceBit)) then return nil end
@@ -561,7 +618,7 @@ local function questStatus(db, id, p)
   if #why == 0 and p.gate and not p.gate(id) then add("Questie hides it (not on this server, or you hid it)") end
   if #why > 0 then s.status, s.why = "notYet", why return s end
   s.status = "available"
-  if level > 0 and level < p.minQuestLevel then s.color = "grey"
+  if level > 0 and QuestHelp.IsGrey(level, p.level) then s.color = "grey"
   elseif level > 0 and level - p.level >= QuestHelp.RED then s.color = "red" end
   local giver = questGiver(db, id, p, zone)
   if giver then

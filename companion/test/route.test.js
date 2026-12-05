@@ -340,7 +340,7 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.equal(out.leftOut, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.progress, '0 of 6 steps done');
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
-  assert.deepEqual(out.rows[2], ['Fly', 'Splintertree Post, Ashenvale to Crossroads, The Barrens', 'Ashenvale (70, 60)', '894 yd', 'todo']);
+  assert.deepEqual(out.rows[2], ['Fly', 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)', 'Ashenvale (70, 60)', '894 yd', 'todo']);
   // In another zone: a straight line, said so.
   assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd, straight line', 'todo']);
   // The quest's level in its difficulty colour, then the title (the current step's the brightest).
@@ -880,7 +880,7 @@ test('the icon in front of a step says its kind: "!" to pick up, "?" to hand in;
   assert.equal(out.trackerIcon, 'Interface\\GossipFrame\\ActiveQuestIcon');
   assert.match(out.trackerCurrent, /Turn in\|r \|cffffff00\[25\]\|r Warsong Supplies/);
   assert.equal(out.next1Icon, 'Interface\\TaxiFrame\\UI-Taxi-Icon-Green');
-  assert.equal(out.next1, 'Splintertree Post, Ashenvale to Crossroads, The Barrens');
+  assert.equal(out.next1, 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)');
 });
 
 test('an icon the game does not have, or cannot load, leaves the coloured kind word, never a blank square', () => {
@@ -905,7 +905,7 @@ test('an icon the game does not have, or cannot load, leaves the coloured kind w
   assert.match(out.viewWord, /Do\|r$/);
   // The flight's texture failed: the arrow shows instead, and the word is there.
   assert.equal(out.trackerIcon, 'Interface\\ChatFrame\\ChatFrameExpandArrow');
-  assert.match(out.trackerText, /Fly\|r Splintertree Post/);
+  assert.match(out.trackerText, /Fly\|r to Crossroads, The Barrens \(from Splintertree Post/);
   // The objective has no icon: its line on the tracker starts with the coloured word.
   assert.match(out.next1, /^\|cff[0-9a-f]{6}Do\|r Kolkar Leaders$/);
   assert.equal(out.next1Icon, false);
@@ -1100,7 +1100,9 @@ test('worth for the effort: the formula on fixed numbers, and the experience est
   assert.ok(near(out[3], 3900 / (1.7 * 2)));     // +2, a detour of 800 yd doubles the effort
   assert.ok(near(out[4], 3900 / (2.2 * 1.5)));
   assert.ok(near(out[5], 1300));                 // +4 or more: 3.0
-  assert.deepEqual(out.slice(6), [4950, 2400, 1440, 240, 400]);
+  // Reduced only once grey (the game's trivial range; 8 here, the default): 7 below is not yet,
+  // 15 below is (10%). Without a level given, the character's (25 here).
+  assert.deepEqual(out.slice(6), [4950, 2400, 2400, 240, 40]);
 });
 
 test('worth decides what fits under the caps, an area stays together, a far stop worth little waits', () => {
@@ -1163,7 +1165,7 @@ test('levels in the quest log\'s colours, and the difficulty in words, in both l
     RESULT = ns.Json.Encode({ bands = bands, game = game, words = words })`);
   assert.deepEqual(out.bands, [
     '50:red:ff1919', '49:orange:ff8040', '48:orange:ff8040', '47:yellow:ffff00', '45:yellow:ffff00',
-    '43:yellow:ffff00', '42:green:40bf40', '37:green:40bf40', '36:grey:808080',
+    '43:yellow:ffff00', '42:yellow:ffff00', '37:green:40bf40', '36:grey:808080',
   ]);
   assert.equal(out.game, 'ff8040');
   assert.deepEqual(out.words, [
@@ -1391,4 +1393,172 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
   // The dungeon quest and the grey one count only with the options.
   assert.deepEqual(db.ashenvale, [1, [25]]);
   assert.deepEqual(db.withOptions, [3, [12, 25, 25]]);
+});
+
+// Grey quests: one rule, the game's ------------------------------------------------------
+
+// Level 46; a level 39 quest in the log and one to pick up in Ashenvale; a complete one at 39.
+const GREY = (setup) => `
+  LEVEL = 46
+  ${setup}
+  QUESTS[6000] = { name = "Ghost-o-plasm Round Up", zoneOrSort = 331, questLevel = 39, requiredLevel = 35, requiredRaces = 0, startedBy = { { 901 } } }
+`;
+const GREY_LOG = `
+  ADD_QUEST(6001, "Old Errand At 39", 1440, 0.55, 0.5, false, 39)
+  ADD_QUEST(6002, "Done At 39", 1440, 0.56, 0.5, true, 39)
+`;
+const greyRun = (setup, script, globals) => runLua(GREY(setup) + BOOT + GREY_LOG + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+
+test('grey: a client whose trivial range is 6 (level 46): a level 39 quest is grey everywhere, left out with the option off', () => {
+  const out = JSON.parse(greyRun('UnitQuestTrivialLevelRange = function() return 6 end', `
+    local r = PLAN(true)
+    local snap = ns.QuestHelp:Snapshot()
+    local offered = false
+    for _, z in ipairs(snap.availableQuests or {}) do for _, q in ipairs(z.quests or {}) do if q.id == 6000 then offered = true end end end
+    local a = { o6001 = r.stops.o6001 ~= nil, t6002 = r.stops.t6002 ~= nil, p6000 = r.stops.p6000 ~= nil, grey = r.excluded.grey,
+      chat = offered, outlook = (ns.QuestHelp:ZoneOutlook(nil, { Ashenvale = true }, {}) or {}).Ashenvale,
+      band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39), xp = ns.Route.EstimateXp(39, 46) }
+    local d = ns.Route:Diagnostics()
+    a.range, a.from = d.trivialRange, d.trivialFrom
+    -- With the option on: kept, and drawn grey.
+    ns.Route:SetOption("grey", true)
+    r = PLAN(true)
+    a.on = r.stops.o6001 ~= nil
+    a.color = ns.Route.LevelColor(39)
+    RESULT = ns.Json.Encode(a)`));
+  assert.equal(out.o6001, false, 'left out with the option off');
+  assert.equal(out.t6002, true, 'a complete quest is handed in whatever its colour');
+  assert.equal(out.p6000, false);
+  assert.equal(out.chat, false, 'the chat\'s list of quests to pick up agrees');
+  assert.equal(out.outlook, undefined, 'nothing to pick up in Ashenvale for the zone outlook either');
+  assert.equal(out.band, 'grey');
+  assert.equal(out.words, 'far below you: little experience');
+  assert.equal(out.xp, 3060, 'the first level past the trivial range: 80% of 3,825');
+  assert.equal(out.range, 6);
+  assert.equal(out.from, 'UnitQuestTrivialLevelRange');
+  assert.equal(out.on, true);
+  assert.equal(out.color, '808080');
+});
+
+test('grey: without UnitQuestTrivialLevelRange the green range decides; with neither, the old default of 8', () => {
+  const green = JSON.parse(greyRun('GetQuestGreenRange = function() return 6 end', `
+    local r = PLAN(true)
+    local d = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, from = d.trivialFrom, band = ns.Route.LevelBand(39) })`));
+  assert.deepEqual(green, { kept: false, from: 'GetQuestGreenRange', band: 'grey' });
+  const none = JSON.parse(greyRun('', `
+    local r = PLAN(true)
+    local snap = ns.QuestHelp:Snapshot()
+    local offered = false
+    for _, z in ipairs(snap.availableQuests or {}) do for _, q in ipairs(z.quests or {}) do if q.id == 6000 then offered = true end end end
+    local d = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, pickup = r.stops.p6000 ~= nil, chat = offered, from = d.trivialFrom, range = d.trivialRange,
+      band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39) })`));
+  // 7 below, within a range of 8: green, kept, offered.
+  assert.deepEqual(none, { kept: true, pickup: true, chat: true, from: 'default', range: 8, band: 'green', words: '7 levels below you: easy' });
+});
+
+test('grey: where the game draws a quest in its trivial colour, that is grey, whatever the ranges say', () => {
+  const out = JSON.parse(greyRun(`
+    GetQuestGreenRange = function() return 8 end
+    QuestDifficultyColors = { trivial = { r = 0.5, g = 0.5, b = 0.5 }, standard = { r = 0.25, g = 0.75, b = 0.25 } }
+    GetQuestDifficultyColor = function(level) if level <= 39 then return QuestDifficultyColors.trivial end return QuestDifficultyColors.standard end
+  `, `
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39), colour = ns.Route.LevelColor(39),
+      game = ns.Route:Diagnostics().gameColour })`));
+  assert.deepEqual(out, { kept: false, band: 'grey', words: 'far below you: little experience', colour: '808080', game: true });
+});
+
+test('a flight row says where it goes first, so a cut row still shows it', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local rows = ns.Route:Rows()
+    local es = ns.Route:Rows()
+    RESULT = ns.Json.Encode({ title = rows[3].title })`);
+  assert.equal(out.title, 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)');
+  const es = json(`
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ marker = ns.Route:Rows()[3].marker, title = ns.Route:Rows()[3].title })`, { LOCALE: 'esES' });
+  assert.deepEqual(es, { marker: 'Volar', title: 'a Crossroads, The Barrens (desde Splintertree Post, Ashenvale)' });
+});
+
+// Skipping a step skips what depends on it ---------------------------------------------------
+
+// The route with Wood for the Front's objective and turn-in after its pick-up (as a plan can have).
+const WITH_CHAIN = `
+  local r = PLAN(true)
+  local P = ns.Route.Place
+  local o, t = P(1440, 62, 52), P(1440, 60, 50)
+  o.id, o.kind, o.q, o.title, o.lvl = "o100", "objective", 100, "Wood for the Front", 25
+  t.id, t.kind, t.q, t.title, t.lvl = "t100", "turnin", 100, "Wood for the Front", 25
+  r.stops.o100, r.stops.t100 = o, t
+  table.insert(r.steps, 3, { kind = "objective", stop = "o100" })
+  table.insert(r.steps, 4, { kind = "turnin", stop = "t100" })
+  for n, st in ipairs(r.steps) do st.n = n end
+  local function S(id) for _, st in ipairs(r.steps) do if st.stop == id then return st.state, st.skippedWith end end end
+`;
+
+test('skip: skipping a pick-up skips its objective and turn-in, marked as skipped with it; un-skipping brings back exactly those', () => {
+  const out = json(WITH_CHAIN + `
+    local a = {}
+    -- Barrens Errand skipped by hand earlier: never brought back by another step.
+    ns.Route:Skip(8)
+    SlashCmdList.FOREVERAICOMPANION("route skip") -- the current step: Warsong Supplies' turn-in (no dependents)
+    ns.Route:Skip(2) -- Wood for the Front's pick-up
+    a.after = { { S("p100") }, { S("o100") }, { S("t100") }, { S("p851") } }
+    local rows = ns.Route:Rows()
+    a.row = ns.RouteUI.RowSub(rows[3])
+    -- Un-skip the pick-up: its objective and turn-in come back; Barrens Errand stays skipped.
+    ns.Route:Unskip(2)
+    a.back = { S("p100") or "todo", S("o100") or "todo", S("t100") or "todo", S("p851") }
+    -- A dependent un-skipped on its own leaves the others as they are.
+    ns.Route:Skip(2)
+    ns.Route:Unskip(3)
+    a.alone = { (S("p100")), S("o100") or "todo", (S("t100")) }
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.after, [['skipped'], ['skipped', 'p100'], ['skipped', 'p100'], ['skipped']]);
+  assert.match(out.row, /skipped with its pick-up$/);
+  assert.deepEqual(out.back, ['todo', 'todo', 'todo', 'skipped']);
+  assert.deepEqual(out.alone, ['skipped', 'todo', 'skipped']);
+});
+
+test('skip: skipping an objective skips its turn-in; the game overrides a skip when the quest is picked up anyway', () => {
+  const out = json(WITH_CHAIN + `
+    local a = {}
+    ns.Route:Skip(6) -- Kolkar Leaders' objective
+    a.objective = { { S("o850") }, { S("t850") } }
+    a.row = ns.RouteUI.RowSub(ns.Route:Rows()[7])
+    -- Wood for the Front skipped with its steps, then picked up anyway.
+    ns.Route:Skip(2)
+    ACCEPT(100, "Wood for the Front")
+    a.picked = { S("p100"), S("o100") or "todo", S("t100") or "todo" }
+    -- ...and then done as usual.
+    COMPLETE[100] = true
+    FIRE("QUEST_LOG_UPDATE")
+    a.done = S("o100")
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.objective, [['skipped'], ['skipped', 'o850']]);
+  assert.match(out.row, /skipped with its objective$/);
+  assert.deepEqual(out.picked, ['done', 'todo', 'todo']);
+  assert.equal(out.done, 'done');
+});
+
+test('skip: a re-sort keeps the steps skipped with a pick-up out of the remaining ones; Spanish wording', () => {
+  const out = json(WITH_CHAIN + `
+    ns.Route:Skip(2)
+    -- Barrens Errand picked up ahead of the plan: a re-sort.
+    GO(1413, 0.515, 0.303, "The Barrens")
+    ACCEPT(851, "Barrens Errand", 24)
+    local remaining = {}
+    for _, st in ipairs(r.steps) do if not st.state and st.stop then remaining[#remaining + 1] = st.stop end end
+    RESULT = ns.Json.Encode({ trigger = r.resorted and r.resorted.trigger, remaining = remaining, o = { S("o100") }, t = { S("t100") } })`);
+  assert.equal(out.trigger, 'out of order');
+  assert.ok(!out.remaining.includes('o100') && !out.remaining.includes('t100'), out.remaining.join());
+  assert.deepEqual(out.o, ['skipped', 'p100']);
+  assert.deepEqual(out.t, ['skipped', 'p100']);
+  const es = json(WITH_CHAIN + `
+    ns.Route:Skip(2)
+    RESULT = ns.Json.Encode({ ns.RouteUI.RowSub(ns.Route:Rows()[3]) })`, { LOCALE: 'esES' });
+  assert.match(es[0], /saltada junto con su recogida$/);
 });

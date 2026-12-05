@@ -285,9 +285,14 @@ local dist = Route.Distance
 
 -- The quest log ------------------------------------------------------------------
 
-local function greenRange()
-  local g = GetQuestGreenRange and num(safe(GetQuestGreenRange))
-  return g or 8
+-- The game's trivial range and the one difficulty rule (QuestHelp.Band).
+local function trivialRange()
+  if ns.QuestHelp and ns.QuestHelp.TrivialRange then return (ns.QuestHelp.TrivialRange()) end
+  return 8
+end
+local function isGrey(qlevel, plevel)
+  if ns.QuestHelp and ns.QuestHelp.IsGrey then return ns.QuestHelp.IsGrey(qlevel, plevel) end
+  return num(qlevel) ~= nil and qlevel > 0 and (plevel or 1) - qlevel > 8
 end
 
 -- The quests in the log: questID -> { id, title, level, header, complete,
@@ -404,14 +409,18 @@ end
 
 -- Experience estimated from a quest's level, for one the game hasn't given a
 -- number for yet: 20 x level + 2 x level^2 (about 400 at 10, 2,400 at 30,
--- 4,950 at 45, 8,400 at 60), reduced like the original game for quests far
--- below the character (6 levels below 80%, 7 60%, 8 40%, 9 20%, 10 or more 10%).
+-- 4,950 at 45, 8,400 at 60), reduced like the game reduces a trivial (grey)
+-- quest: the first level past the trivial range 80%, then 60%, 40%, 20%, and
+-- 10% from the fifth on. Grey is the one rule (QuestHelp.Band).
 function Route.EstimateXp(questLevel, playerLevel)
   local l = num(questLevel)
   if not l or l < 1 then return nil end
   local xp = 20 * l + 2 * l * l
-  local below = (num(playerLevel) or l) - l
-  if below >= 10 then xp = xp * 0.1 elseif below >= 6 then xp = xp * (1 - 0.2 * (below - 5)) end
+  local p = num(playerLevel) or num(safe(UnitLevel, "player")) or l
+  if isGrey(l, p) then
+    local past = math.max(1, (p - l) - trivialRange())
+    xp = xp * (past >= 5 and 0.1 or (1 - 0.2 * past))
+  end
   return floor(xp / 5 + 0.5) * 5
 end
 
@@ -471,7 +480,7 @@ function Route:Build(yield)
   yield = yield or function() end
   local opts = { group = self:Option("group"), grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
-  local minLevel = level - greenRange()
+
   local cap = num(self:Option("levelCap")) or 0
   local function tooHard(qlevel) return cap > 0 and num(qlevel) and qlevel - level > cap end
   local help = questHelpForRoute(yield)
@@ -488,7 +497,8 @@ function Route:Build(yield)
     local q = log[id]
     logQuests[id] = true
     local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group) or nil
-    local grey = q.level and q.level > 0 and q.level < minLevel
+    -- (A complete quest is handed in whatever its colour.)
+    local grey = not q.complete and isGrey(q.level, level)
     local why = q.failed and "failed" or leftOutWhy(kind, grey, opts)
     -- Too far above the character, unless it is complete: handing it in is always kept.
     if not why and not q.complete and tooHard(q.level) then why = "hard" end
@@ -1713,6 +1723,16 @@ function Route:CurrentIndex(r)
   return nil
 end
 
+-- Brings back the steps skipped along with stop `id` (not ones the player
+-- skipped by hand).
+local function bringBack(r, id)
+  for _, other in ipairs(r.steps) do
+    if other.state == "skipped" and other.skippedWith == id then
+      other.state, other.skippedAt, other.skippedWith = nil, nil, nil
+    end
+  end
+end
+
 -- Checks every step that is not done yet. Moving steps before a step that got
 -- done count as passed. Returns how many were checked off.
 function Route:Check()
@@ -1723,10 +1743,14 @@ function Route:Check()
   local cur = self:CurrentIndex(r)
   local doneNow, ahead = {}, false
   for i, st in ipairs(r.steps) do
-    if not st.state and self:StepDone(st, i == cur, log, r) then
-      st.state, st.doneAt = "done", now()
+    -- The game overrides a skip: a skipped quest step that got done anyway
+    -- (the quest picked up after all) is done, and what it took with it comes back.
+    local wasSkipped = st.state == "skipped" and st.stop ~= nil
+    if (not st.state or wasSkipped) and self:StepDone(st, i == cur, log, r) then
+      st.state, st.doneAt, st.skippedAt, st.skippedWith = "done", now(), nil, nil
+      if wasSkipped then bringBack(r, st.stop) end
       doneNow[#doneNow + 1] = st
-      if i ~= cur and st.stop then ahead = true end
+      if i ~= cur and st.stop and not wasSkipped then ahead = true end
       -- The moving steps that led here were passed.
       for j = i - 1, 1, -1 do
         local before = r.steps[j]
@@ -1752,32 +1776,51 @@ function Route:Check()
 end
 
 -- Skips step i (the current one by default) by hand.
+-- What depends on a quest step: after a pickup, the quest's objective and
+-- turn-in; after an objective, its turn-in.
+local LATER = { pickup = { objective = true, turnin = true }, objective = { turnin = true } }
+
+-- Skipping a step also skips the steps still to do that depend on it for the
+-- same quest, marked as skipped along with it (skippedWith = its stop).
 function Route:Skip(i)
   local r = self:Current()
   if not r then return false end
   i = i or self:CurrentIndex(r)
   local st = i and r.steps[i]
   if not st or st.state then return false end
-  st.state, st.skippedAt = "skipped", now()
+  st.state, st.skippedAt, st.skippedWith = "skipped", now(), nil
+  local s = st.stop and r.stops[st.stop]
+  if s and LATER[st.kind] then
+    for _, other in ipairs(r.steps) do
+      local o = other.stop and r.stops[other.stop]
+      if not other.state and o and o.q == s.q and LATER[st.kind][other.kind] then
+        other.state, other.skippedAt, other.skippedWith = "skipped", st.skippedAt, st.stop
+      end
+    end
+  end
   self:UpdateWaypoint()
   self:Changed()
   return true
 end
+
 
 -- Un-skips step i, or the one skipped last.
 function Route:Unskip(i)
   local r = self:Current()
   if not r then return false end
   if not i then
+    -- The step skipped by hand last (not one skipped along with it).
     local last
     for j, st in ipairs(r.steps) do
-      if st.state == "skipped" and (not last or (st.skippedAt or 0) >= (r.steps[last].skippedAt or 0)) then last = j end
+      if st.state == "skipped" and not st.skippedWith and (not last or (st.skippedAt or 0) >= (r.steps[last].skippedAt or 0)) then last = j end
     end
     i = last
   end
   local st = i and r.steps[i]
   if not st or st.state ~= "skipped" then return false end
-  st.state, st.skippedAt = nil, nil
+  st.state, st.skippedAt, st.skippedWith = nil, nil, nil
+  -- Exactly the steps it took with it come back.
+  if st.stop then bringBack(r, st.stop) end
   self:Check()
   self:UpdateWaypoint()
   self:Changed()
@@ -1991,7 +2034,7 @@ function Route:AddQuest(r, q)
   local opts = { group = self:Option("group"), grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
   local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
-  local grey = q.level and q.level > 0 and q.level < level - greenRange()
+  local grey = not q.complete and isGrey(q.level, level)
   if q.failed or leftOutWhy(kind, grey, opts) then return false end
   -- Above the level limit (unless complete): not added, like at planning.
   local cap = num(self:Option("levelCap")) or 0
@@ -2305,19 +2348,13 @@ function Route.KindIcon(kind)
 end
 
 -- A quest level's colour, as the quest log colours it: the game's own
--- GetQuestDifficultyColor when it has it, else the same bands by the level
--- difference: 5 or more above red, 3-4 orange, 2 above to 2 below yellow,
--- below that green down to the grey range (GetQuestGreenRange), then grey.
--- Returns "rrggbb".
+-- GetQuestDifficultyColor when it has it, else the same bands
+-- (QuestHelp.Band): red, orange, yellow, green, grey. Returns "rrggbb".
 Route.LEVEL_COLORS = { red = "ff1919", orange = "ff8040", yellow = "ffff00", green = "40bf40", grey = "808080" }
+local BAND_COLOR = { impossible = "red", verydifficult = "orange", difficult = "yellow", standard = "green", trivial = "grey" }
 function Route.LevelBand(qlevel, plevel)
-  plevel = plevel or num(safe(UnitLevel, "player")) or 1
-  local d = qlevel - plevel
-  if d >= 5 then return "red" end
-  if d >= 3 then return "orange" end
-  if d >= -2 then return "yellow" end
-  if d >= -greenRange() then return "green" end
-  return "grey"
+  if ns.QuestHelp and ns.QuestHelp.Band then return BAND_COLOR[ns.QuestHelp.Band(qlevel, plevel)] end
+  return isGrey(qlevel, plevel) and "grey" or "yellow"
 end
 function Route.LevelColor(qlevel)
   if GetQuestDifficultyColor then
@@ -2329,10 +2366,13 @@ function Route.LevelColor(qlevel)
   return Route.LEVEL_COLORS[Route.LevelBand(qlevel)]
 end
 
--- "your level", "2 levels above you: harder"...
-function Route.DifficultyText(rel)
+-- "your level", "2 levels above you: harder"... A grey quest (the one rule,
+-- QuestHelp.Band) reads "far below you: little experience".
+function Route.DifficultyText(rel, qlevel)
   rel = num(rel) or 0
-  if rel <= -1 - greenRange() then return L.ROUTE_DIFF_GREY end
+  local grey
+  if num(qlevel) then grey = isGrey(qlevel) else grey = rel < -trivialRange() end
+  if grey then return L.ROUTE_DIFF_GREY end
   if rel < 0 then return string.format(rel == -1 and L.ROUTE_DIFF_BELOW1 or L.ROUTE_DIFF_BELOW, -rel) end
   if rel == 0 then return L.ROUTE_DIFF_SAME end
   if rel == 1 then return L.ROUTE_DIFF_ABOVE1 end
@@ -2354,7 +2394,8 @@ function Route:Row(st, r, here, cur, i)
     if s.giver and st.kind ~= "objective" then row.title = row.title .. " (" .. s.giver .. ")" end
   elseif st.kind == "fly" then
     local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
-    row.title = string.format(L.ROUTE_FLY_TO, a and a.name or "?", b and b.name or "?")
+    -- The destination first: it stays visible when the row is cut.
+    row.title = string.format(L.ROUTE_FLY_TO, b and b.name or "?", a and a.name or "?")
   elseif st.kind == "hearth" then
     row.title = string.format(L.ROUTE_HEARTH_TO, r.hearth and r.hearth.bind or "?")
   else
@@ -2370,6 +2411,10 @@ function Route:Row(st, r, here, cur, i)
     row.distText = string.format(L.ROUTE_DIST_LINE, row.distText)
   end
   row.state = st.state or (i == cur and "current" or "todo")
+  if st.state == "skipped" and st.skippedWith then
+    local first = r.stops[st.skippedWith]
+    row.skippedWith = first and first.kind or "pickup"
+  end
   return row
 end
 
@@ -2596,7 +2641,7 @@ function Route:Details(i)
     what(s.xpEst and string.format(L.ROUTE_ABOUT, xp) or xp)
   end
   if s and num(s.lvl) and s.lvl > 0 then
-    what(string.format(L.ROUTE_D_LEVEL, s.lvl, Route.DifficultyText(s.rel)))
+    what(string.format(L.ROUTE_D_LEVEL, s.lvl, Route.DifficultyText(s.rel, s.lvl)))
   end
   if st.kind == "fly" then
     local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
@@ -2740,6 +2785,11 @@ function Route:Diagnostics()
   }
   d.resort = self:Option("resort")
   d.levelCap = num(self:Option("levelCap")) or 0
+  if ns.QuestHelp and ns.QuestHelp.TrivialRange then
+    local range, from = ns.QuestHelp.TrivialRange()
+    d.trivialRange, d.trivialFrom = range, from
+    d.gameColour = GetQuestDifficultyColor ~= nil
+  end
   d.tooHard = r.excluded and r.excluded.hard or 0
   -- The first stops of the order with their worth, to understand an order.
   local first = {}

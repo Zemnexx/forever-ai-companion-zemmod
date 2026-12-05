@@ -333,6 +333,7 @@ local function rowSub(row)
   if row.place then parts[#parts + 1] = row.place end
   if row.why then parts[#parts + 1] = row.why end
   if row.added then parts[#parts + 1] = L.ROUTE_ADDED end
+  if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
   return table.concat(parts, " · ")
 end
 RouteUI.RowSub = rowSub
