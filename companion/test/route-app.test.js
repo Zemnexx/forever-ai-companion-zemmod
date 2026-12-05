@@ -241,7 +241,7 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   const plan = req.context.route_plan;
   assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
   assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin", complete: true, levelsAbove: 0, worth: 900,
-    nearestFlight: { id: 1, name: 'Splintertree Post, Ashenvale', yards: 566 } });
+    nearestFlight: { id: 1, name: 'Splintertree Post, Ashenvale', yards: 566 }, zoneOrder: 1 });
   assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
   assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
   assert.equal(plan.localOrder.length, 6);
@@ -448,4 +448,31 @@ test('a ground leg into another zone that a known flight cuts by a third gets it
   assert.match(en, /say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride"/);
   assert.match(en, /may say to pick it up on arrival/);
   assert.match(en, /"flightNearYou": the known one nearest the character; and each stop's "nearestFlight"/);
+});
+
+test('the AI gets the zone outlook and keeps its order; a zone done out of order is repaired', () => {
+  const w = (zone, wx, wy) => ({ zone, c: 1, wx, wy });
+  const plan = {
+    at: w('Feralas', -2200, 18000),
+    stops: [
+      { id: 'o1', kind: 'objective', quest: 1, ...w('Thousand Needles', 3800, 19800), zoneOrder: 1 },
+      { id: 'o2', kind: 'objective', quest: 2, ...w('Thousand Needles', 3700, 19800), zoneOrder: 1 },
+      { id: 'o3', kind: 'objective', quest: 3, ...w('Tanaris', 4300, 20300), zoneOrder: 2 },
+    ],
+    flights: [],
+    localOrder: [],
+    zoneOutlook: [{ zone: 'Thousand Needles', order: 1, inRoute: true }, { zone: 'Tanaris', order: 2, inRoute: true }],
+  };
+  const r = checkPlan({ steps: [{ kind: 'travel', zone: 'Tanaris' }, { stop: 'o3' }, { stop: 'o1' }, { stop: 'o2' }] }, plan);
+  // Thousand Needles first; the walk to Tanaris goes with its stop.
+  assert.equal(order(r), 'objective:o1,objective:o2,travel:Tanaris,objective:o3');
+  assert.deepEqual(dropped(r), { 'zone order repaired': 3 });
+  // Left out on purpose: no repair needed.
+  const left = checkPlan({ steps: [{ stop: 'o3' }], leftOut: [{ stop: 'o1', why: 'Detour' }, { stop: 'o2', why: 'Detour' }] }, plan);
+  assert.deepEqual(dropped(left), {});
+  const en = buildRouteSystem('en');
+  assert.match(en, /"zoneOutlook": the zones of this continent in the order the addon plans them/);
+  assert.match(en, /Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on/);
+  assert.match(en, /Change it only for a stated reason \(a long detour for little\)/);
+  assert.match(en, /Name the next zone in the advice from "zoneOutlook"/);
 });

@@ -239,6 +239,32 @@ export function addMissingFlights(steps, plan, stops, flights) {
   return { steps: out, added };
 }
 
+// Code's zone order (the outlook's zones in this route): a quest step done
+// in a zone after a later zone's is moved back into code's order, with the
+// travel or flight steps that led to it. A zone whose stops the AI left out
+// (with a reason) is simply absent, so it doesn't count. Returns { steps, moved }.
+export function repairZoneOrder(steps, plan, stops) {
+  const rankOf = new Map(list(plan?.zoneOutlook).filter((z) => z && z.inRoute && Number.isFinite(Number(z.order))).map((z) => [z.zone, Number(z.order)]));
+  if (!rankOf.size) return { steps, moved: 0 };
+  const groups = [];
+  let lead = [];
+  let last = 0;
+  for (const st of steps) {
+    const s = st.stop ? stops.get(st.stop) : null;
+    if (!s) { lead.push(st); continue; }
+    const rank = Number.isFinite(Number(s.zoneOrder)) ? Number(s.zoneOrder) : rankOf.get(s.zone) ?? last;
+    last = rank;
+    groups.push({ steps: [...lead, st], rank, i: groups.length });
+    lead = [];
+  }
+  let ordered = true;
+  for (let i = 1; i < groups.length; i++) if (groups[i].rank < groups[i - 1].rank) ordered = false;
+  if (ordered) return { steps, moved: 0 };
+  const sorted = [...groups].sort((a, b) => a.rank - b.rank || a.i - b.i);
+  const moved = sorted.filter((g, i) => g.i !== i).length;
+  return { steps: [...sorted.flatMap((g) => g.steps), ...lead], moved };
+}
+
 // Checks the AI's answer against what was sent. Returns { steps, leftOut,
 // advice, dropped: [{ why, n }] }.
 export function checkPlan(answer, plan) {
@@ -307,6 +333,9 @@ export function checkPlan(answer, plan) {
   }
   if (forgotten) drop('added: not in the AI\'s plan', forgotten);
 
+  const zoned = repairZoneOrder(steps, plan, stops);
+  steps = zoned.steps;
+  if (zoned.moved) drop('zone order repaired', zoned.moved);
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
@@ -346,6 +375,7 @@ export function buildRouteSystem(lang = 'en') {
 - "localOrder": the order the addon worked out by distance. Improve it.
 - "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
+- "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
 The stops are already limited to about an hour of play near the character.
 
@@ -353,6 +383,8 @@ The stops are already limited to about an hour of play near the character.
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
 - A quest is picked up before its objective, and its objective is done before it is handed in.
 - Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason. Never leave out handing in a complete quest because of its level.
+- Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
+- Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".

@@ -946,3 +946,59 @@ function QuestHelp:ForRoute(yield)
   end
   return { zones = zones, finishers = finishers }
 end
+
+QuestHelp.OUTLOOK_ROWS = 6 -- quests to pick up returned for each zone of the outlook
+
+-- The zone outlook for the route (Route.Outlook): for each zone named in
+-- `names` (the character's continent), the quests this character can pick
+-- up there now, within the route's options. opts: { cap = levels above the
+-- character at most (0 = any), grey = keep grey quests, group = keep group,
+-- elite, dungeon and raid quests }. Returns { [zone name] = { n, levels =
+-- sorted list, rows = the OUTLOOK_ROWS nearest the character's level (as
+-- ForRoute gives them) } }, or nil without QuestieDB or its index. Runs a
+-- little per frame (yield), like the rest of QuestHelp.
+function QuestHelp:ZoneOutlook(yield, names, opts)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  opts = opts or {}
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = opts.grey and true or false
+  p.area = currentArea(p)
+  local out = {}
+  local n = 0
+  for area, ids in pairs(index.byArea) do
+    local name = index.names[area]
+    if name and names and names[name] then
+      local rows = {}
+      for i, id in ipairs(ids) do
+        local row = available(db, id, p, area)
+        if row then
+          local tooHard = (opts.cap or 0) > 0 and row.level and row.level - p.level > opts.cap
+          if not tooHard then
+            row.kind = QuestHelp.Kind(id)
+            if opts.group or not row.kind then rows[#rows + 1] = row end
+          end
+        end
+        if i % 10 == 0 then yield() end
+      end
+      if #rows > 0 then
+        local levels = {}
+        for _, row in ipairs(rows) do levels[#levels + 1] = row.level or p.level end
+        table.sort(levels)
+        local function gap(r) return abs((r.level or p.level) - p.level) end
+        table.sort(rows, function(a, b)
+          if gap(a) ~= gap(b) then return gap(a) < gap(b) end
+          return a.name < b.name
+        end)
+        local keep = {}
+        for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
+        out[name] = { n = #rows, levels = levels, rows = keep, area = area }
+      end
+    end
+    n = n + 1
+    if n % 5 == 0 then yield() end
+  end
+  return out
+end

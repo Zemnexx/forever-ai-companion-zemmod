@@ -73,11 +73,14 @@ function RouteUI:ViewData()
   local left = {}
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
+  if r.waiting then left[#left + 1] = string.format(L.ROUTE_WAITING, r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
   if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
   if r.notAdded and #r.notAdded > 0 then left[#left + 1] = string.format(L.ROUTE_NOT_ADDED, table.concat(r.notAdded, ", ")) end
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
+  local zones = Route:ZonesAhead(r)
+  if #zones > 0 then d.zones = L.ROUTE_ZONES_AHEAD .. "\n" .. table.concat(zones, "\n") end
   d.rows = Route:Rows()
   -- The step whose details are open: followed by the step itself, so it
   -- stays open where a re-sort moves it.
@@ -163,8 +166,13 @@ function RouteUI:BuildView()
   advice:SetPoint("TOPLEFT", stale, "BOTTOMLEFT", 0, -4)
   advice:SetPoint("RIGHT", -14, 0)
   advice:SetJustifyH("LEFT")
+  -- "Zones ahead": the zones in the order the route intends.
+  local zones = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  zones:SetPoint("TOPLEFT", advice, "BOTTOMLEFT", 0, -4)
+  zones:SetPoint("RIGHT", -14, 0)
+  zones:SetJustifyH("LEFT")
   local leftOut = v:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  leftOut:SetPoint("TOPLEFT", advice, "BOTTOMLEFT", 0, -4)
+  leftOut:SetPoint("TOPLEFT", zones, "BOTTOMLEFT", 0, -4)
   leftOut:SetPoint("RIGHT", -14, 0)
   leftOut:SetJustifyH("LEFT")
 
@@ -214,7 +222,7 @@ function RouteUI:BuildView()
 
   self.view = v
   self.viewParts = {
-    title = title, source = source, stale = stale, advice = advice, leftOut = leftOut, empty = empty,
+    title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
   }
@@ -336,6 +344,7 @@ function RouteUI:RefreshView()
   p.source:SetText(d.source or "")
   p.stale:SetText(d.stale and (STALE_COLOR .. d.stale .. "|r") or "")
   p.advice:SetText(d.advice or (d.finished or ""))
+  p.zones:SetText(d.zones or "")
   p.leftOut:SetText(d.leftOut or "")
   p.empty:SetText(d.empty or "")
   p.empty:SetShown(d.empty ~= nil)
