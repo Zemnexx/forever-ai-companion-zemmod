@@ -328,7 +328,10 @@ function RouteUI:RefreshView()
   p.leftOut:SetText(d.leftOut or "")
   p.empty:SetText(d.empty or "")
   p.empty:SetShown(d.empty ~= nil)
-  p.status:SetText(d.progress or "")
+  -- A message just said (Show on map...) stays a few seconds over the progress line.
+  local m = self.message
+  if m and GetTime() >= m.untilT then self.message, m = nil, nil end
+  p.status:SetText(m and m.text or d.progress or "")
   p.group:SetChecked(Route:Option("group"))
   p.grey:SetChecked(Route:Option("grey"))
   p.waypoint:SetChecked(Route:Option("waypoint"))
@@ -388,7 +391,12 @@ function RouteUI:ToggleDetails(n)
 end
 
 -- "Show on map": the waypoint points at that step, under the route's rules.
-local MAP_MESSAGES = { set = "ROUTE_SHOWN_ON_MAP", ["player's own"] = "ROUTE_MAP_OWN", off = "ROUTE_MAP_OFF" }
+-- The message says what happened: success only when the waypoint is there
+-- after the call (read back), otherwise the reason.
+local MAP_MESSAGES = {
+  set = "ROUTE_SHOWN_ON_MAP", off = "ROUTE_MAP_OFF", ["not on this map"] = "ROUTE_MAP_NOT_ALLOWED",
+  ["no place"] = "ROUTE_MAP_NO_PLACE", unavailable = "ROUTE_MAP_UNAVAILABLE",
+}
 function RouteUI:ShowOnMap(n)
   local state = Route:PointAt(n)
   self:Say(L[MAP_MESSAGES[state] or "ROUTE_MAP_NOT_SET"])
@@ -420,9 +428,11 @@ function RouteUI:IsViewShown()
 end
 
 -- A short message: in the view when it is open, else in the chat frame.
+RouteUI.MESSAGE_SECONDS = 6 -- a message stays this long before the progress line comes back
 function RouteUI:Say(msg)
   if not msg or msg == "" then return end
   if self:IsViewShown() then
+    self.message = { text = msg, untilT = GetTime() + self.MESSAGE_SECONDS }
     self.viewParts.status:SetText(msg)
   else
     print("|cff66ccffForever AI:|r " .. msg)
