@@ -23,6 +23,8 @@ export const REASON_MAX = 100;         // characters of a step's reason (10 word
 export const ADVICE_MAX = 320;         // characters of the advice
 export const HOW_MAX = 220;            // characters of a step's "how to get there"
 export const MAX_LEFT_OUT = 20;
+export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
+export const FLY_CUT = 1 / 3;          // a leg into another zone needs a flight when one cuts the ground distance by a third
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
@@ -195,6 +197,48 @@ export function hearthProblem(steps, i, plan, stops, flights, usedBefore) {
   return null;
 }
 
+// The known flight point nearest a place (with world positions), or null.
+function nearestKnown(flights, p) {
+  let best = null;
+  let bestD = Infinity;
+  for (const f of flights.values()) {
+    const d = yards(p, f);
+    if (d != null && d < bestD) { best = f; bestD = d; }
+  }
+  return best ? { f: best, d: bestD } : null;
+}
+
+// A ground leg into another zone where a flight between two known flight
+// points cuts the distance by FLY_CUT (the addon's own rule for its local
+// order, Route.FlightOption): the fly step is put in before it, marked as
+// added. Returns { steps, added }.
+export function addMissingFlights(steps, plan, stops, flights) {
+  const out = [];
+  let added = 0;
+  let at = plan?.at || null;
+  for (const st of steps) {
+    const p = st.stop ? stops.get(st.stop) : null;
+    const prev = out[out.length - 1];
+    if (p && at && at.zone && p.zone && at.zone !== p.zone && prev?.kind !== 'fly') {
+      const d = yards(at, p);
+      const a = nearestKnown(flights, at);
+      const b = nearestKnown(flights, p);
+      if (d != null && Number.isFinite(d) && d >= FLY_MIN && a && b && a.f.id !== b.f.id && a.d + b.d <= d * (1 - FLY_CUT)) {
+        const fly = { kind: 'fly', from: Number(a.f.id), to: Number(b.f.id), added: true };
+        // Before a walk into that zone, if the AI had one there.
+        if (prev?.kind === 'travel' && prev.zone === p.zone) out.splice(out.length - 1, 0, fly);
+        else out.push(fly);
+        added++;
+      }
+    }
+    out.push(st);
+    if (p && p.wx != null) at = p;
+    else if (st.kind === 'fly') at = flights.get(st.to) || at;
+    else if (st.kind === 'hearth' && plan?.hearth?.wx != null) at = plan.hearth;
+  }
+  return { steps: out, added };
+}
+
 // Checks the AI's answer against what was sent. Returns { steps, leftOut,
 // advice, dropped: [{ why, n }] }.
 export function checkPlan(answer, plan) {
@@ -266,6 +310,9 @@ export function checkPlan(answer, plan) {
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
+  const flown = addMissingFlights(steps, plan, stops, flights);
+  steps = flown.steps;
+  if (flown.added) drop('flight added', flown.added);
 
   const out = [];
   let hearthUsed = false;
@@ -293,22 +340,26 @@ const LANGUAGE = {
 export function buildRouteSystem(lang = 'en') {
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
 - "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known), and "level";
-- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver" and "xp";
-- "flights": the flight points the character knows, with "id", "name", "zone" and world position;
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in;
+- "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "localOrder": the order the addon worked out by distance. Improve it.
 - "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options.
+- "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
 The stops are already limited to about an hour of play near the character.
 
 ## Rules
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
 - A quest is picked up before its objective, and its objective is done before it is handed in.
+- Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason. Never leave out handing in a complete quest because of its level.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
+- The distances in the data are straight lines, and zones only connect through certain passes: the way on the ground is longer. When a known flight point is in or near the destination's zone and the leg is long, the route MUST have a "fly" step to it rather than a ground leg.
 - Use the hearthstone only for a real long-distance skip (another zone, far beyond a short ride or flight) when "cooldownMin" is 0, and only when there is quest work to do at the bind point. Never use it just to go back and hand quests in: that is the player's choice.
 - Plan about one hour of play, at most ${MAX_STEPS} steps: the current zone and the nearest zones the quest log points to. If it is time to move on to another zone after this, say which in the advice.
+- In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
 - For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights". A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from. No invented NPCs or places: when unsure, give the direction and what to look for.
 - Leave out stops that do not fit that hour or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
 - ${LANGUAGE[lang] || LANGUAGE.en}

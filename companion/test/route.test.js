@@ -341,12 +341,14 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.equal(out.progress, '0 of 6 steps done');
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
   assert.deepEqual(out.rows[2], ['Fly', 'Splintertree Post, Ashenvale to Crossroads, The Barrens', 'Ashenvale (70, 60)', '894 yd', 'todo']);
-  assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd', 'todo']);
-  assert.equal(out.viewTexts[1], "|cffffffffWarsong Supplies (Kuray'bin)|r", 'the current step\'s title is the brightest');
+  // In another zone: a straight line, said so.
+  assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd, straight line', 'todo']);
+  // The quest's level in its difficulty colour, then the title (the current step's the brightest).
+  assert.equal(out.viewTexts[1], "|cffffff00[25]|r |cffffffffWarsong Supplies (Kuray'bin)|r");
   assert.equal(out.viewTexts[2], 'Ashenvale (60, 50)');
   assert.equal(out.header, 'Route 0/6');
   assert.equal(out.trackerRows, 5);
-  assert.match(out.current, /Turn in\|r Warsong Supplies \(Kuray'bin\)$/);
+  assert.match(out.current, /Turn in\|r \|cffffff00\[25\]\|r Warsong Supplies \(Kuray'bin\)$/);
   // (Its kind shows as an icon next to the line: see the icon tests.)
   assert.equal(out.next1, "Wood for the Front (Kuray'bin)");
   assert.equal(out.fading, true);
@@ -513,7 +515,7 @@ test('a travel row shows the distance to the first stop the route visits in that
     RESULT = ns.Json.Encode({ travel = travel, est = ns.Route.DistanceText(d1, how1), rough = ns.Route.DistanceText(d2, how2) or "none" })`);
   assert.equal(out.travel.title, 'Tanaris');
   assert.equal(out.travel.place, 'Tanaris (25, 30)');
-  assert.equal(out.travel.distText, '3,280 yd');
+  assert.equal(out.travel.distText, '3,280 yd, straight line');
   assert.equal(out.est, '~350 yd');
   assert.equal(out.rough, 'none');
 });
@@ -538,10 +540,10 @@ test('directions in words, from the world positions; an estimate says so', () =>
   assert.deepEqual(out, [
     '400 yd to the north', '566 yd to the north-east', '400 yd to the east', '566 yd to the south-east',
     '400 yd to the south', '566 yd to the south-west', '400 yd to the west', '566 yd to the north-west',
-    '7,200 yd to the south', 'about 350 yd to the east', 'no exact position: somewhere in Desolace', 'on another continent',
+    '7,200 yd in a straight line, to the south', 'about 350 yd to the east', 'no exact position: somewhere in Desolace', 'on another continent',
   ]);
   const es = json(`RESULT = ns.Json.Encode({ ns.Route.BearingText(ns.Route.Place(1440, 50, 50), ns.Route.Place(1413, 50, 30)) })`, { LOCALE: 'esMX' });
-  assert.deepEqual(es, ['7.200 m al sur']);
+  assert.deepEqual(es, ['7.200 m en línea recta, al sur']);
 });
 
 test('step details: what to do, where, and how to get there, for every kind of step', () => {
@@ -555,10 +557,11 @@ test('step details: what to do, where, and how to get there, for every kind of s
     for i = 1, #r.steps do d[i] = ns.Route:Details(i) end
     RESULT = ns.Json.Encode({ d = d, text = ns.Route:DetailsText(4) })`);
   const [turnin, pickup, fly, objective, ender, , hearth, travel] = out.d;
-  assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.']);
+  assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.', '900 XP', 'Level 25: your level.']);
   assert.deepEqual(turnin.where, ['Where: Ashenvale (60, 50)', 'From you: 400 yd to the east']);
   assert.equal(turnin.how, 'On foot: 400 yd to the east.');
-  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).']);
+  // QuestieDB gives no experience: estimated from the level, and said so.
+  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 1,750 XP', 'Level 25: your level.']);
   assert.deepEqual(fly.what, ['Fly from the flight master at Splintertree Post, Ashenvale to Crossroads, The Barrens.']);
   assert.equal(fly.how, 'Go to the flight master at Splintertree Post, Ashenvale (566 yd to the south-east) and fly to Crossroads, The Barrens.');
   // (From the step before it: Kuray'bin.)
@@ -567,17 +570,18 @@ test('step details: what to do, where, and how to get there, for every kind of s
   assert.deepEqual(objective.objectives, [{ text: 'Barak Kodobane slain: 1/1', done: true }, { text: 'Verog the Dervish slain: 0/1', done: false }]);
   assert.equal(objective.waypointText, 'Kolkar camp, west of the Crossroads');
   assert.deepEqual(objective.where, [
-    'Where: The Barrens (40, 20)', 'From you: 6,812 yd to the south', 'Nearest flight point: Crossroads, The Barrens (you know it).',
+    'Where: The Barrens (40, 20)', 'From you: 6,812 yd in a straight line, to the south',
+    'By flight: from Splintertree Post, Ashenvale (894 yd from you) to Crossroads, The Barrens, then 566 yd to the north-west.',
   ]);
   assert.equal(objective.how, 'After landing at Crossroads, The Barrens: 566 yd to the north-west.');
   assert.equal(objective.howIsAI, undefined);
   // The subzone at the point, when the game has one there.
   assert.equal(ender.where[0], 'Where: The Barrens, The Crossroads (52, 30)');
-  assert.deepEqual(ender.what, ['Hand it in to Thork.']);
+  assert.deepEqual(ender.what, ['Hand it in to Thork.', '900 XP', 'Level 25: your level.']);
   assert.deepEqual(hearth.what, ['Use your hearthstone: it is bound to Orgrimmar.']);
   assert.equal(hearth.how, 'Use your hearthstone to go to Orgrimmar.');
   assert.deepEqual(travel.what, ['Go to Ashenvale.']);
-  assert.match(out.text, /^Kill the Kolkar leaders.*\n\|cff60c060- Barak Kodobane slain: 1\/1\|r\n.*\nWhere: The Barrens \(40, 20\)\n.*\nThe game says: Kolkar camp, west of the Crossroads\nGetting there: After landing/s);
+  assert.match(out.text, /^900 XP\nLevel 25: your level\.\nKill the Kolkar leaders.*\n\|cff60c060- Barak Kodobane slain: 1\/1\|r\n.*\nWhere: The Barrens \(40, 20\)\n.*\nThe game says: Kolkar camp, west of the Crossroads\nGetting there: After landing/s);
 });
 
 test('the AI\'s "how" shows as the AI\'s, bounded; clicking a step opens its details in the view', () => {
@@ -872,7 +876,7 @@ test('the icon in front of a step says its kind: "!" to pick up, "?" to hand in;
   assert.ok(!JSON.stringify(out).includes('ReadyCheck-Waiting'));
   // The tracker: the kind's icon and word for the current step; icons for the next ones.
   assert.equal(out.trackerIcon, 'Interface\\GossipFrame\\ActiveQuestIcon');
-  assert.match(out.trackerCurrent, /Turn in\|r Warsong Supplies/);
+  assert.match(out.trackerCurrent, /Turn in\|r \|cffffff00\[25\]\|r Warsong Supplies/);
   assert.equal(out.next1Icon, 'Interface\\TaxiFrame\\UI-Taxi-Icon-Green');
   assert.equal(out.next1, 'Splintertree Post, Ashenvale to Crossroads, The Barrens');
 });
@@ -1039,4 +1043,197 @@ test('waypoint: each reason it can\'t be set has its own message, in both langua
     off: 'El punto de ruta está desactivado en las opciones de la ruta.',
     unavailable: 'Este cliente del juego no tiene la función de punto de ruta.',
   });
+});
+
+// Level and worth for the effort -----------------------------------------------------------
+
+// The owner's case: level 45, quests from 35 to 50 around Thousand Needles and Tanaris.
+const LEVELS = `
+  LEVEL = 45
+  LOG = {}
+  GO(1441, 0.6, 0.8, "Thousand Needles")
+  local levels = { 35, 36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50 }
+  for i, l in ipairs(levels) do ADD_QUEST(3000 + i, "Quest " .. l .. "-" .. i, i % 2 == 0 and 1446 or 1441, 0.2 + i * 0.05, 0.5, false, l) end
+  -- A level 50 quest that is already complete: handed in whatever the limit.
+  ADD_QUEST(3100, "Done At Fifty", 1441, 0.5, 0.6, true, 50)
+`;
+
+test('the level limit: +1, +2 (default), +3 or any; a complete quest is always handed in', () => {
+  const out = json(LEVELS + `
+    local a = {}
+    for _, cap in ipairs({ 1, 2, 3, 0, false }) do
+      if cap then ns.Route:SetOption("levelCap", cap) else ns.Core:CharData() ; ns.db.routeOptions.levelCap = nil end
+      local built = ns.Route:Build()
+      local lv = {}
+      for _, s in ipairs(built.stops) do if s.kind ~= "turnin" or s.complete then lv[#lv + 1] = s.lvl end end
+      table.sort(lv)
+      a.list = a.list or {}
+      a.list[#a.list + 1] = { cap = tostring(cap), hard = built.excluded.hard or 0, grey = built.excluded.grey or 0, levels = lv,
+        done = (function() for _, s in ipairs(built.stops) do if s.id == "t3100" then return true end end return false end)() }
+    end
+    local r = PLAN(true)
+    a.left = ns.Route:ExcludedText(r)
+    RESULT = ns.Json.Encode(a)`);
+  // Grey (37 and under at 45) is a separate reason, as before.
+  const [c1, c2, c3, any, byDefault] = out.list;
+  assert.deepEqual(c1, { cap: '1', hard: 5, grey: 2, levels: [41, 44, 45, 45, 46, 46, 50], done: true });
+  assert.deepEqual(c2, { cap: '2', hard: 3, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 50], done: true });
+  assert.deepEqual(c3, { cap: '3', hard: 2, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 48, 50], done: true });
+  assert.deepEqual(any, { cap: '0', hard: 0, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 50], done: true });
+  assert.equal(byDefault.hard, 3, 'the default is +2');
+  assert.equal(out.left, 'Left out: 3 too hard for now, 2 grey.');
+});
+
+test('worth for the effort: the formula on fixed numbers, and the experience estimate', () => {
+  const out = json(`
+    local R = ns.Route
+    RESULT = ns.Json.Encode({
+      R.Value(3900, 0, 0), R.Value(3900, -3, 0), R.Value(3900, 1, 0), R.Value(3900, 2, 800), R.Value(3900, 3, 400), R.Value(3900, 6, 0),
+      R.EstimateXp(45, 45), R.EstimateXp(30, 30), R.EstimateXp(30, 37), R.EstimateXp(30, 45), R.EstimateXp(10, nil),
+    })`);
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  assert.equal(out[0], 3900);
+  assert.equal(out[1], 3900, 'below the character: no harder');
+  assert.ok(near(out[2], 3000));                 // 3900 / 1.3
+  assert.ok(near(out[3], 3900 / (1.7 * 2)));     // +2, a detour of 800 yd doubles the effort
+  assert.ok(near(out[4], 3900 / (2.2 * 1.5)));
+  assert.ok(near(out[5], 1300));                 // +4 or more: 3.0
+  assert.deepEqual(out.slice(6), [4950, 2400, 1440, 240, 400]);
+});
+
+test('worth decides what fits under the caps, an area stays together, a far stop worth little waits', () => {
+  const out = json(`
+    local P = ns.Route.Place
+    local function s(id, x, y, xp, rel) local p = P(1440, x, y); p.id, p.kind, p.q, p.xp, p.rel = id, "pickup", tonumber(id:sub(2)), xp, rel or 0; return p end
+    local here = P(1440, 50, 50)
+    ns.Route.MAX_STOPS = 4
+    -- Near and worth little: p1, p2 and p6 (one area). Farther, worth a lot: p3, p4. Far out alone, worth little: p5.
+    local stops = { s("p1", 52, 50, 100), s("p2", 53, 50, 100), s("p6", 54, 51, 150), s("p3", 70, 50, 2000), s("p4", 71, 50, 2000), s("p5", 10, 95, 50) }
+    local kept, beyond = ns.Route.Select(stops, here)
+    local ids = {}
+    for _, k in ipairs(kept) do ids[#ids + 1] = k.id end
+    table.sort(ids)
+    ns.Route.MAX_STOPS = 60
+    local all = ns.Route.Select(stops, here)
+    local allIds = {}
+    for _, k in ipairs(all) do allIds[#allIds + 1] = k.id end
+    table.sort(allIds)
+    -- In the order: the +2 quest goes late, though it is nearest.
+    local order = {}
+    for _, st in ipairs(ns.Route.LocalOrder({ s("p7", 51, 50, 1000, 2), s("p8", 58, 50, 1000, 0), s("p9", 60, 52, 1000, 0) }, here, {})) do order[#order + 1] = st.stop end
+    local later = {}
+    for q in pairs(beyond.later) do later[#later + 1] = q end
+    RESULT = ns.Json.Encode({ capped = ids, all = allIds, later = later, order = order })`);
+  // Four places: the valuable area first (both of its stops), then the near area as far as it fits.
+  assert.deepEqual(out.capped, ['p1', 'p2', 'p3', 'p4']);
+  // Without the cap: everything but the far stop worth little, which waits for the next route.
+  assert.deepEqual(out.all, ['p1', 'p2', 'p3', 'p4', 'p6']);
+  assert.deepEqual(out.later, [5]);
+  assert.deepEqual(out.order, ['p8', 'p9', 'p7']);
+});
+
+test('the AI gets each stop\'s level and experience, and the prompt says how to use them', () => {
+  const out = json(LEVELS + `
+    local r = PLAN(true)
+    local p = ns.Route:Payload(r)
+    local first
+    for _, s in ipairs(p.stops) do if s.id == "o3004" then first = s end end
+    RESULT = ns.Json.Encode({ stop = first, cap = p.levelCap, done = (function() for _, s in ipairs(p.stops) do if s.id == "t3100" then return s end end end)() })`);
+  assert.equal(out.stop.levelsAbove, -1);
+  assert.equal(out.stop.xp, 900);
+  assert.equal(typeof out.stop.worth, 'number');
+  assert.equal(out.cap, 2);
+  assert.equal(out.done.complete, true);
+  assert.equal(out.done.levelsAbove, 5);
+});
+
+test('levels in the quest log\'s colours, and the difficulty in words, in both languages', () => {
+  const out = json(`
+    local R = ns.Route
+    LEVEL = 45
+    local bands = {}
+    for _, l in ipairs({ 50, 49, 48, 47, 45, 43, 42, 37, 36 }) do bands[#bands + 1] = l .. ":" .. R.LevelBand(l) .. ":" .. R.LevelColor(l) end
+    -- The game's own colour when it gives one.
+    GetQuestDifficultyColor = function() return { r = 1, g = 0.5, b = 0.25 } end
+    local game = R.LevelColor(48)
+    local words = {}
+    for _, rel in ipairs({ -9, -3, -1, 0, 1, 2, 3 }) do words[#words + 1] = R.DifficultyText(rel) end
+    RESULT = ns.Json.Encode({ bands = bands, game = game, words = words })`);
+  assert.deepEqual(out.bands, [
+    '50:red:ff1919', '49:orange:ff8040', '48:orange:ff8040', '47:yellow:ffff00', '45:yellow:ffff00',
+    '43:yellow:ffff00', '42:green:40bf40', '37:green:40bf40', '36:grey:808080',
+  ]);
+  assert.equal(out.game, 'ff8040');
+  assert.deepEqual(out.words, [
+    'far below you: little experience', '3 levels below you: easy', '1 level below you: easy', 'your level',
+    '1 level above you: a little harder', '2 levels above you: harder', '3 levels above you: hard',
+  ]);
+  const es = json(`RESULT = ns.Json.Encode({ ns.Route.DifficultyText(0), ns.Route.DifficultyText(2), ns.Route.DifficultyText(-1) })`, { LOCALE: 'esES' });
+  assert.deepEqual(es, ['tu nivel', '2 niveles por encima de ti: más difícil', '1 nivel por debajo de ti: fácil']);
+});
+
+test('the level limit\'s button cycles +1, +2, +3, any; the diagnostics show the limit, the count and the worth of the first stops', () => {
+  const out = json(LEVELS + `
+    local r = PLAN(true)
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    local b = ns.RouteUI.viewParts.levelCap
+    local texts = { b.text }
+    for i = 1, 4 do b.scripts.OnClick(b); ns.RouteUI:RefreshView(); texts[#texts + 1] = b.text end
+    local d = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode({ texts = texts, cap = d.levelCap, hard = d.tooHard, worth = d.plan.worth })`);
+  assert.deepEqual(out.texts, [
+    'Hardest quests: my level +2', 'Hardest quests: my level +3', 'Hardest quests: any level', 'Hardest quests: my level +1', 'Hardest quests: my level +2',
+  ]);
+  assert.equal(out.cap, 2);
+  assert.equal(out.hard, 3);
+  assert.ok(out.worth.length >= 3);
+  assert.match(out.worth[0], /^[opt]\d+ worth \d+ \(\d+ xp( est\.)?, [+-]\d+ levels\)$/);
+});
+
+// Flights across zones: the owner's case. At Gadgetzan; the stop in Dustwallow Marsh; Camp
+// Taurajo, Ratchet and the Crossroads known, Brackenwall Village not.
+const GADGETZAN = `
+  LOG = {}
+  GO(1446, 0.5, 0.3, "Tanaris", "Gadgetzan")
+  ADD_QUEST(4001, "Razzeric's Tweaking", 1445, 0.6, 0.6)
+  ns.Core:CharData().flights[1414].known = { { id = 5 }, { id = 6 }, { id = 7 }, { id = 2 } }
+`;
+
+test('flights across zones: the details show the flight that helps, distances into another zone are straight lines', () => {
+  const out = json(GADGETZAN + `
+    local r = PLAN(true)
+    local i
+    for n, st in ipairs(r.steps) do if st.stop == "o4001" then i = n end end
+    RESULT = ns.Json.Encode({ order = KINDS(r), details = ns.Route:Details(i), row = ns.Route:Rows()[i].distText })`);
+  // The local planner flies: walking to Camp Taurajo's flight point and from it saves more than a third.
+  assert.match(out.order, /^fly:5>6,objective:o4001/);
+  assert.deepEqual(out.details.where, [
+    'Where: Dustwallow Marsh (60, 60)',
+    'From you: 7,299 yd in a straight line, to the north',
+    'By flight: from Gadgetzan, Tanaris (right here) to Camp Taurajo, The Barrens, then 3,960 yd in a straight line, to the south-east.',
+    'Nearest flight point: Brackenwall Village, Dustwallow Marsh (you don\'t know it yet: pick it up when you pass).',
+  ]);
+  assert.equal(out.details.how, 'After landing at Camp Taurajo, The Barrens: 3,960 yd in a straight line, to the south-east.');
+  assert.equal(out.row, '7,299 yd, straight line');
+});
+
+test('flights across zones: a third saved is enough between zones, half within one; the AI gets the nearest known flight points', () => {
+  const out = json(GADGETZAN + `
+    local r = PLAN(true)
+    local P = ns.Route.Place
+    local flights = ns.Route.KnownFlights(P(1446, 50, 30))
+    -- The same distances within one zone would need half saved: no flight.
+    local here, stop = P(1446, 50, 30), P(1445, 60, 60)
+    local cross = ns.Route.FlightOption(here, stop, flights) ~= nil
+    stop.zone = "Tanaris"
+    local same = ns.Route.FlightOption(here, stop, flights) ~= nil
+    local p = ns.Route:Payload(r)
+    local s
+    for _, x in ipairs(p.stops) do if x.id == "o4001" then s = x end end
+    RESULT = ns.Json.Encode({ cross = cross, same = same, near = s.nearestFlight, you = p.flightNearYou })`);
+  assert.equal(out.cross, true);
+  assert.equal(out.same, false);
+  assert.deepEqual(out.near, { id: 6, name: 'Camp Taurajo, The Barrens', yards: 3960 });
+  assert.deepEqual(out.you, { id: 5, name: 'Gadgetzan, Tanaris', yards: 0 });
 });

@@ -188,6 +188,11 @@ function RouteUI:BuildView()
   lock:SetPoint("LEFT", tracker.label, "RIGHT", 10, -1)
   local resort = option("resort", L.ROUTE_OPT_RESORT)
   resort:SetPoint("TOPLEFT", 0, -48)
+  -- The hardest quests the route takes: a button that cycles +1, +2, +3, any.
+  local levelCap = K.panelButton(opts, "", 210, 20)
+  levelCap:SetPoint("TOPLEFT", 250, -49)
+  levelCap:SetScript("OnClick", function() RouteUI:CycleLevelCap() end)
+  K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
 
   local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
@@ -211,7 +216,7 @@ function RouteUI:BuildView()
   self.viewParts = {
     title = title, source = source, stale = stale, advice = advice, leftOut = leftOut, empty = empty,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
-    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort,
+    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
   }
   self.rows = {}
   return v
@@ -308,6 +313,12 @@ RouteUI.KindIconOn = kindIcon
 
 
 
+-- The quest's level in the quest log's difficulty colour, compact: "[47] ".
+function RouteUI.LevelTag(row, dim)
+  if not row.level then return "" end
+  return "|cff" .. (dim and "808080" or row.levelColor or "ffffff") .. "[" .. row.level .. "]|r "
+end
+
 -- One row's texts (shared by the view and the tracker).
 local function rowSub(row)
   local parts = {}
@@ -337,6 +348,7 @@ function RouteUI:RefreshView()
   p.waypoint:SetChecked(Route:Option("waypoint"))
   p.tracker:SetChecked(Route:Option("tracker"))
   p.resort:SetChecked(Route:Option("resort"))
+  p.levelCap:SetText(RouteUI.LevelCapText())
   p.lock:SetChecked(trackerStore().locked and true or false)
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
   if not width or width < 100 then width = 400 end
@@ -366,7 +378,7 @@ function RouteUI:RefreshView()
     local dim = data.state == "done" or data.state == "skipped" or data.state == "gone"
     -- The current step's title is the brightest; the rest a little softer.
     local color = dim and "|cff808080" or (data.state == "current" and "|cffffffff" or "|cffc8c8c8")
-    row.title:SetText(color .. data.title .. "|r")
+    row.title:SetText(RouteUI.LevelTag(data, dim) .. color .. data.title .. "|r")
     kindIcon(row.kindIcon, data.icon, dim)
     row.distance:SetText(not dim and data.distText or "")
     row.sub:SetText(rowSub(data))
@@ -401,6 +413,22 @@ function RouteUI:ShowOnMap(n)
   local state = Route:PointAt(n)
   self:Say(L[MAP_MESSAGES[state] or "ROUTE_MAP_NOT_SET"])
   return state
+end
+
+-- "Hardest quests: my level +2" / "...: any level".
+function RouteUI.LevelCapText()
+  local cap = tonumber(Route:Option("levelCap")) or 0
+  return string.format(L.ROUTE_OPT_LEVEL, cap > 0 and string.format(L.ROUTE_LEVEL_PLUS, cap) or L.ROUTE_LEVEL_ANY)
+end
+
+-- The next choice of the level limit; it applies from the next plan.
+function RouteUI:CycleLevelCap()
+  local caps, cur = Route.LEVEL_CAPS, tonumber(Route:Option("levelCap")) or 0
+  local nextCap = caps[1]
+  for i, c in ipairs(caps) do if c == cur then nextCap = caps[i % #caps + 1] break end end
+  Route:SetOption("levelCap", nextCap)
+  self:Say(L.ROUTE_OPT_NEXT_PLAN)
+  return nextCap
 end
 
 function RouteUI:ShowView()
@@ -593,7 +621,7 @@ function RouteUI:RefreshTracker()
     -- The kind's icon in front (the coloured word when there is none), and the
     -- word after it: the tracker is wide enough for both.
     local shown = kindIcon(p.icon, cur.icon, false)
-    p.current:SetText(hex(c) .. cur.marker .. "|r " .. cur.title)
+    p.current:SetText(hex(c) .. cur.marker .. "|r " .. RouteUI.LevelTag(cur) .. cur.title)
     p.distance:SetText(cur.distText or "")
     p.detail:SetText(rowSub(cur))
     p.way:SetText(d.way and ("|cffffd100" .. d.way .. "|r") or "")

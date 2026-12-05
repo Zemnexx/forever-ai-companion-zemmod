@@ -88,15 +88,16 @@ test('the check repairs each quest\'s order and adds what the AI forgot, in the 
     ],
   }, PLAN());
   // The turn-in waits for its objective; the forgotten stops come after, in the addon's order.
-  assert.equal(order(r), 'objective:o850,turnin:t850,pickup:p851,turnin:t6571+,pickup:p100+,pickup:p50+,turnin:t51+');
-  assert.deepEqual(dropped(r), { "added: not in the AI's plan": 4, 'order repaired': 1 });
+  // (The ground legs between the Barrens and Ashenvale get their flights: see the flight test.)
+  assert.equal(order(r), 'fly:1>2+,objective:o850,turnin:t850,pickup:p851,fly:2>1+,turnin:t6571+,pickup:p100+,pickup:p50+,turnin:t51+');
+  assert.deepEqual(dropped(r), { "added: not in the AI's plan": 4, 'order repaired': 1, 'flight added': 2 });
 });
 
 test('the hearthstone: kept for a long skip with quest work at the bind point, dropped otherwise', () => {
   const hearthAfter = (before, after, change = (p) => p) => checkPlan({
     steps: [...before.map((stop) => ({ stop })), { kind: 'hearth', why: 'Skip the run.' }, ...after.map((stop) => ({ stop }))],
     leftOut: PLAN().stops.map((s) => ({ stop: s.id, why: 'x' })),
-  }, change(PLAN()));
+  }, change({ ...PLAN(), flights: [] })); // (no flight points: only the hearthstone's rules here)
   // From the Barrens to Orgrimmar (about 8,000 yards), to pick up there.
   const ok = hearthAfter(['o850'], ['p50', 't51']);
   assert.equal(order(ok), 'objective:o850,hearth:,pickup:p50,turnin:t51');
@@ -187,9 +188,9 @@ test('the plugin asks the chosen AI without web search, checks the answer, and s
   assert.equal(calls[0].cfg.provider, 'anthropic');
   assert.match(calls[0].system, /in Spanish/);
   assert.match(calls[0].messages[0].content, /"title":"Warsong Supplies"/);
-  assert.equal(order(out.data), 'pickup:p100,turnin:t6571,objective:o850+,turnin:t850+,pickup:p851+');
+  assert.equal(order(out.data), 'pickup:p100,turnin:t6571,fly:1>2+,objective:o850+,turnin:t850+,pickup:p851+');
   assert.equal(out.data.advice, 'Then go to Stonetalon.');
-  assert.equal(out.text, 'Route planned: 5 steps (4 dropped or repaired by the check).');
+  assert.equal(out.text, 'Route planned: 6 steps (5 dropped or repaired by the check).');
   assert.equal(out.model, 'Test AI');
   assert.deepEqual(out.usage, { input: 100, cached: 0, output: 50 });
   assert.ok(logs.some((l) => /unknown stop \(1\)/.test(l)));
@@ -239,7 +240,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.equal(req.question, 'Plan my questing route');
   const plan = req.context.route_plan;
   assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
-  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin" });
+  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin", complete: true, levelsAbove: 0, worth: 900,
+    nearestFlight: { id: 1, name: 'Splintertree Post, Ashenvale', yards: 566 } });
   assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
   assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
   assert.equal(plan.localOrder.length, 6);
@@ -421,4 +423,29 @@ test('the prompt asks for at most 25 steps, short reasons, and a "how" that inve
   const r = checkPlan({ steps: [{ stop: 't6571', how: `|cff00ff00Take|r the road ${'south '.repeat(80)}` }] }, PLAN());
   assert.ok(r.steps[0].how.length <= HOW_MAX);
   assert.match(r.steps[0].how, /^Take the road south/);
+});
+
+test('a ground leg into another zone that a known flight cuts by a third gets its flight from the check; the prompt says so', () => {
+  const w = (zone, wx, wy) => ({ zone, c: 1, wx, wy });
+  const plan = {
+    at: w('Tanaris', 6000, 21200),
+    stops: [{ id: 'o4001', kind: 'objective', quest: 4001, title: "Razzeric's Tweaking", ...w('Dustwallow Marsh', 4800, 14000) },
+      { id: 'p4002', kind: 'pickup', quest: 4002, title: 'Gadgetzan Errand', ...w('Tanaris', 6050, 21300) }],
+    flights: [{ id: 5, name: 'Gadgetzan, Tanaris', ...w('Tanaris', 6000, 21200) }, { id: 6, name: 'Camp Taurajo, The Barrens', ...w('The Barrens', 2000, 11200) },
+      { id: 7, name: 'Ratchet, The Barrens', ...w('The Barrens', 3600, 10000) }],
+    localOrder: [],
+  };
+  // The AI goes on the ground ("ride north"), through a walk into the zone.
+  const r = checkPlan({ steps: [{ stop: 'p4002' }, { kind: 'travel', zone: 'Dustwallow Marsh', how: 'Ride north.' }, { stop: 'o4001', how: 'Ride north.' }] }, plan);
+  assert.equal(order(r), 'pickup:p4002,fly:5>6+,travel:Dustwallow Marsh,objective:o4001');
+  assert.deepEqual(dropped(r), { 'flight added': 1 });
+  // With the flight already there: nothing added.
+  const ok = checkPlan({ steps: [{ stop: 'p4002' }, { kind: 'fly', from: 5, to: 6 }, { stop: 'o4001' }] }, plan);
+  assert.deepEqual(dropped(ok), {});
+  const en = buildRouteSystem('en');
+  assert.match(en, /The distances in the data are straight lines, and zones only connect through certain passes/);
+  assert.match(en, /the route MUST have a "fly" step to it rather than a ground leg/);
+  assert.match(en, /say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride"/);
+  assert.match(en, /may say to pick it up on arrival/);
+  assert.match(en, /"flightNearYou": the known one nearest the character; and each stop's "nearestFlight"/);
 });

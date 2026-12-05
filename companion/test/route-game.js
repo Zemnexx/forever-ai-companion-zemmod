@@ -164,6 +164,7 @@ export const WORLD = `
     [1444] = { name = "Feralas", mapType = 3, parentMapID = 1414, ox = -6000, oy = 16000 },
     [1443] = { name = "Desolace", mapType = 3, parentMapID = 1414, ox = -10000, oy = 8000 },
     [1446] = { name = "Tanaris", mapType = 3, parentMapID = 1414, ox = 4000, oy = 20000 },
+    [1445] = { name = "Dustwallow Marsh", mapType = 3, parentMapID = 1414, ox = 2400, oy = 11600 },
     -- A zone the game gives no world positions for.
     [1999] = { name = "Hidden Valley", mapType = 3, parentMapID = 1414 },
     -- Eastern Kingdoms: another continent (its own world).
@@ -172,8 +173,8 @@ export const WORLD = `
     [1418] = { name = "Badlands", mapType = 3, parentMapID = 1415, ox = 4000, oy = 8000, c = 0 },
   }
   AREAS = { [331] = "Ashenvale", [17] = "The Barrens", [406] = "Stonetalon Mountains", [400] = "Thousand Needles", [1637] = "Orgrimmar",
-    [357] = "Feralas", [405] = "Desolace", [440] = "Tanaris", [45] = "Arathi Highlands", [3] = "Badlands" }
-  AREA_OF = { [1440] = 331, [1413] = 17, [1442] = 406, [1441] = 400, [1454] = 1637, [1444] = 357, [1443] = 405, [1446] = 440, [1417] = 45, [1418] = 3 }
+    [357] = "Feralas", [405] = "Desolace", [440] = "Tanaris", [45] = "Arathi Highlands", [3] = "Badlands", [15] = "Dustwallow Marsh" }
+  AREA_OF = { [1440] = 331, [1413] = 17, [1442] = 406, [1441] = 400, [1454] = 1637, [1444] = 357, [1443] = 405, [1446] = 440, [1417] = 45, [1418] = 3, [1445] = 15 }
   local areas = AREAS
   function CreateVector2D(x, y) return { x = x, y = y, GetXY = function(self) return self.x, self.y end } end
   MAP, POS = 1440, { 0.5, 0.5 }
@@ -235,6 +236,10 @@ export const WORLD = `
     node(2, "Crossroads, The Barrens", 1413, 0.5, 0.3),
     node(3, "Orgrimmar, Durotar", 1454, 0.45, 0.6),
     node(4, "Sun Rock Retreat, Stonetalon Mountains", 1442, 0.45, 0.6),
+    node(5, "Gadgetzan, Tanaris", 1446, 0.5, 0.3),
+    node(6, "Camp Taurajo, The Barrens", 1413, 0.5, 0.8),
+    node(7, "Ratchet, The Barrens", 1413, 0.9, 0.5),
+    node(8, "Brackenwall Village, Dustwallow Marsh", 1445, 0.4, 0.3),
   }
   C_TaxiMap = { GetTaxiNodesForMap = function(id) return id == 1414 and NODES or {} end }
   -- The quest log.
@@ -339,13 +344,13 @@ export const WORLD = `
   QuestDB, NpcDB, ObjectDB = entity(QUESTS), entity(NPCS), entity({})
   -- A quest in the log, its objective area on a map (x, y: 0-1), and its
   -- quest ender (in QuestieDB) a little east of it.
-  function ADD_QUEST(id, title, map, x, y, complete)
+  function ADD_QUEST(id, title, map, x, y, complete, level)
     LOG[#LOG + 1] = { header = MAPS[map].name }
-    LOG[#LOG + 1] = { id = id, title = title, level = 25 }
+    LOG[#LOG + 1] = { id = id, title = title, level = level or 25 }
     UIMAP[id] = map
     ONMAP[map] = ONMAP[map] or {}
     table.insert(ONMAP[map], { questID = id, x = x, y = y })
-    QUESTS[id] = q(title, AREA_OF[map], 25, 9000 + id, { finishedBy = { { 9000 + id } } })
+    QUESTS[id] = q(title, AREA_OF[map], level or 25, 9000 + id, { finishedBy = { { 9000 + id } } })
     NPCS[9000 + id] = { name = "Ender " .. id, friendlyToFaction = "H", spawns = { [AREA_OF[map]] = { { x * 100 + 5, y * 100 } } } }
     if complete then
       COMPLETE[id] = true

@@ -33,6 +33,8 @@ Route.MAX_STEPS = 25        -- steps in one plan, the local order's and the AI's
 Route.MAX_ZONES = 4         -- the zone the character stands in and the nearest others with work
 Route.MAX_FLIGHTS = 30      -- known flight points sent to the AI (nearest first)
 Route.FLY_MIN = 1500        -- yards: a shorter leg is walked
+Route.FLY_CUT = 1 / 3       -- a leg into another zone flies when that cuts the ground distance by a third or more
+Route.FLY_CUT_SAME_ZONE = 0.5 -- ...within one zone, by half (a straight line there is close to the real way)
 Route.ARRIVE = 60           -- yards from a travel step's place that count as there
 Route.FLY_ARRIVE = 250      -- yards from the destination flight point
 Route.HEARTH_ARRIVE = 300   -- yards from where the hearthstone is bound
@@ -44,7 +46,25 @@ Route.REASON_MAX = 100      -- characters of a step's reason
 Route.HOW_MAX = 220         -- characters of a step's "how to get there"
 Route.ADVICE_MAX = 320      -- characters of the advice
 
-Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true, resort = true }
+Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true, resort = true, levelCap = 2 }
+
+-- The hardest quests in the route: this many levels above the character at
+-- most (0 = any level). A complete quest is always handed in, whatever its level.
+Route.LEVEL_CAPS = { 1, 2, 3, 0 }
+
+-- Worth for the effort (Route.Value): experience / (difficulty x (1 + detour
+-- / DETOUR_YARDS)). Difficulty by levels above the character: at or below
+-- 1.0, +1 1.3, +2 1.7, +3 2.2, +4 or more 3.0. The detour is how far the
+-- quest's stops are out of the way: for each stop, the distance to the
+-- nearest stop of another quest or to the character, whichever is less (the
+-- largest of its stops; 2000 yd for a stop without a place).
+Route.DIFFICULTY = { [0] = 1.0, [1] = 1.3, [2] = 1.7, [3] = 2.2, [4] = 3.0 }
+Route.DETOUR_YARDS = 800
+Route.UNPLACED_DETOUR = 2000
+Route.CLUSTER_YARDS = 300     -- stops this close together are one area: kept or left together
+Route.LATE_YARDS = 1500       -- the local order treats a quest 2+ levels above as this much farther: it goes late
+Route.FAR_DETOUR = 1500       -- a stop this far out of the way...
+Route.LOW_VALUE = 0.25        -- ...worth less than this share of the median value waits for the next route
 
 -- Re-sorting the remaining steps around the character (Route:Resort).
 Route.ELSEWHERE_EVERY = 3     -- seconds between checks that the player went elsewhere
@@ -103,7 +123,11 @@ end
 function Route:SetOption(key, value)
   if not ns.db then return end
   ns.db.routeOptions = ns.db.routeOptions or {}
-  ns.db.routeOptions[key] = value and true or false
+  if key == "levelCap" then
+    ns.db.routeOptions[key] = tonumber(value) or self.DEFAULTS.levelCap
+  else
+    ns.db.routeOptions[key] = value and true or false
+  end
   if key == "waypoint" then self:UpdateWaypoint() end
   self:Changed()
 end
@@ -378,6 +402,29 @@ local function leftOutWhy(kind, grey, opts)
   return nil
 end
 
+-- Experience estimated from a quest's level, for one the game hasn't given a
+-- number for yet: 20 x level + 2 x level^2 (about 400 at 10, 2,400 at 30,
+-- 4,950 at 45, 8,400 at 60), reduced like the original game for quests far
+-- below the character (6 levels below 80%, 7 60%, 8 40%, 9 20%, 10 or more 10%).
+function Route.EstimateXp(questLevel, playerLevel)
+  local l = num(questLevel)
+  if not l or l < 1 then return nil end
+  local xp = 20 * l + 2 * l * l
+  local below = (num(playerLevel) or l) - l
+  if below >= 10 then xp = xp * 0.1 elseif below >= 6 then xp = xp * (1 - 0.2 * (below - 5)) end
+  return floor(xp / 5 + 0.5) * 5
+end
+
+function Route.Difficulty(rel)
+  rel = num(rel) or 0
+  if rel <= 0 then return Route.DIFFICULTY[0] end
+  return Route.DIFFICULTY[math.min(4, floor(rel))]
+end
+
+function Route.Value(xp, rel, detour)
+  return (num(xp) or 0) / (Route.Difficulty(rel) * (1 + (num(detour) or 0) / Route.DETOUR_YARDS))
+end
+
 local function stop(kind, q, title, level, p)
   local s = { id = string.sub(kind, 1, 1) .. q, kind = kind, q = q, title = title, lvl = level }
   for k, v in pairs(p or {}) do if k ~= "giver" then s[k] = v end end
@@ -411,6 +458,8 @@ function Route:Build(yield)
   local opts = { group = self:Option("group"), grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
   local minLevel = level - greenRange()
+  local cap = num(self:Option("levelCap")) or 0
+  local function tooHard(qlevel) return cap > 0 and num(qlevel) and qlevel - level > cap end
   local help = questHelpForRoute(yield)
   local excluded, stops, seen = {}, {}, {}
   local function exclude(why) excluded[why] = (excluded[why] or 0) + 1 end
@@ -427,19 +476,24 @@ function Route:Build(yield)
     local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group) or nil
     local grey = q.level and q.level > 0 and q.level < minLevel
     local why = q.failed and "failed" or leftOutWhy(kind, grey, opts)
+    -- Too far above the character, unless it is complete: handing it in is always kept.
+    if not why and not q.complete and tooHard(q.level) then why = "hard" end
     if why then
       exclude(why)
     else
       local xp = rewardXp(id)
+      local est = not xp and Route.EstimateXp(q.level, level) or nil
+      local rel = q.level and q.level > 0 and q.level - level or 0
       if not q.complete then
         local o = stop("objective", id, q.title, q.level, objectivePlace(id, onMap) or { zone = q.header })
-        o.xp = xp
+        o.xp, o.xpEst, o.rel = xp or est, est and true or nil, rel
         add(o)
       end
       local p = turninPlace(q, onMap, help and help.finishers)
       if p or q.complete then
         local t = stop("turnin", id, q.title, q.level, p or { zone = q.header })
-        t.xp = xp
+        t.xp, t.xpEst, t.rel = xp or est, est and true or nil, rel
+        if q.complete then t.complete = true end
         -- Not complete yet: only worth a stop when its objective is in the route (Route.Select).
         if not q.complete then t.afterObjective = true end
         add(t)
@@ -450,12 +504,16 @@ function Route:Build(yield)
   for _, z in ipairs(help and help.zones or {}) do
     for _, row in ipairs(z.quests or {}) do
       local why = leftOutWhy(row.kind, row.grey, opts)
+      if not why and tooHard(row.level) then why = "hard" end
       if why then
         exclude(why)
       elseif not log[row.id] and not completed(row.id) then
         local p = namedPlace(row.at) or { zone = z.zone }
         p.giver = row.giver
-        add(stop("pickup", row.id, row.name, row.level, p))
+        local s = stop("pickup", row.id, row.name, row.level, p)
+        -- QuestieDB has no experience: estimated from the level, and marked so.
+        s.xp, s.xpEst, s.rel = Route.EstimateXp(row.level, level), true, row.level and row.level - level or 0
+        add(s)
       end
     end
     yield()
@@ -478,6 +536,39 @@ end
 local function beyondKey(s, cont)
   if s.cont and cont and s.cont ~= cont then return "other", s.contName or "?" end
   return "zone", s.zone or "?"
+end
+
+-- Each quest's worth for the effort among these stops: { [questID] = { xp,
+-- rel, detour, value } }, also kept on its stops (s.value) for the order,
+-- the AI and the diagnostics.
+function Route.Values(stops, here)
+  local out = {}
+  for _, s in ipairs(stops) do
+    local detour = Route.UNPLACED_DETOUR
+    if placed(s) then
+      detour = placed(here) and dist(here, s) or UNPLACED
+      for _, o in ipairs(stops) do
+        if o.q ~= s.q and placed(o) then
+          local d = dist(s, o)
+          if d < detour then detour = d end
+        end
+      end
+      if detour >= UNPLACED then detour = Route.UNPLACED_DETOUR end
+    end
+    local v = out[s.q]
+    if not v then
+      v = { xp = s.xp or Route.EstimateXp(s.lvl, nil) or 0, rel = s.rel or 0, detour = detour }
+      out[s.q] = v
+    elseif detour > v.detour then
+      v.detour = detour
+    end
+  end
+  for _, s in ipairs(stops) do
+    local v = out[s.q]
+    v.value = Route.Value(v.xp, v.rel, v.detour)
+    s.value = floor(v.value + 0.5)
+  end
+  return out
 end
 
 -- stops: Build's list; here: where the character stands. Returns the stops
@@ -521,13 +612,37 @@ function Route.Select(stops, here)
     if ok and s.kind == "pickup" and not (z.work or s.zone == hereZone) then ok = false end
     if ok then candidates[#candidates + 1] = s end
   end
+  local values = Route.Values(candidates, here)
+  local function dHere(s) return placed(s) and dist(here, s) or UNPLACED end
   table.sort(candidates, function(a, b)
-    local da, db = placed(a) and dist(here, a) or UNPLACED, placed(b) and dist(here, b) or UNPLACED
+    local da, db = dHere(a), dHere(b)
     if da ~= db then return da < db end
     return a.id < b.id
   end)
-  local keep, count = {}, 0
+  -- Areas: stops within CLUSTER_YARDS of an area's first (nearest) stop. An
+  -- area is kept or left as a whole as far as the cap allows.
+  local areas = {}
   for _, s in ipairs(candidates) do
+    local home
+    for _, a in ipairs(areas) do
+      if placed(s) and placed(a.seed) and dist(a.seed, s) <= Route.CLUSTER_YARDS then home = a break end
+    end
+    if not home then home = { seed = s, stops = {}, value = 0, quests = {}, d = dHere(s) }; areas[#areas + 1] = home end
+    home.stops[#home.stops + 1] = s
+    if not home.quests[s.q] then home.quests[s.q] = true; home.value = home.value + (values[s.q] and values[s.q].value or 0) end
+  end
+  -- Best worth first; an area as near breaks a tie by distance.
+  table.sort(areas, function(a, b)
+    if a.value ~= b.value then return a.value > b.value end
+    return a.d < b.d
+  end)
+  local all = {}
+  for _, v in pairs(values) do all[#all + 1] = v.value end
+  table.sort(all)
+  local median = all[floor((#all + 1) / 2)] or 0
+  local keep, count, later = {}, 0, {}
+  local function take(s)
+    if keep[s.id] then return end
     local t = s.kind == "objective" and turnins[s.q] or nil
     if t and t.cont and cont and t.cont ~= cont then t = nil end
     local need = t and 2 or 1
@@ -537,6 +652,19 @@ function Route.Select(stops, here)
       count = count + need
     end
   end
+  -- Handing in a complete quest always has a place.
+  for _, s in ipairs(candidates) do if s.complete then take(s) end end
+  for _, a in ipairs(areas) do
+    for _, s in ipairs(a.stops) do
+      local v = values[s.q]
+      -- A stop far out of the way and worth little waits for the next route.
+      if not s.complete and v and v.detour >= Route.FAR_DETOUR and v.value < median * Route.LOW_VALUE then
+        later[s.q] = true
+      else
+        take(s)
+      end
+    end
+  end
   local kept, beyond, has = {}, { other = {}, zone = {}, later = {} }, {}
   for _, s in ipairs(stops) do
     if keep[s.id] then kept[#kept + 1] = s; has[s.q] = true end
@@ -544,8 +672,9 @@ function Route.Select(stops, here)
   -- Each quest left out counts once: where its work is (its objective or
   -- pickup), not where it is handed in.
   local where = {}
+  for q in pairs(later) do if not has[q] then beyond.later[q] = true end end
   for _, s in ipairs(stops) do
-    if not has[s.q] and (not where[s.q] or where[s.q].turnin) then
+    if not has[s.q] and not later[s.q] and (not where[s.q] or where[s.q].turnin) then
       local kind, name = beyondKey(s, cont)
       where[s.q] = { kind = kind, name = name, turnin = s.kind == "turnin" }
     end
@@ -722,6 +851,13 @@ end
 -- Ordering -----------------------------------------------------------------------------
 
 local function nearestFlight(flights, p)
+  if type(flights) == "table" and flights[1] == nil then
+    -- The plan keeps its flight points by id: make it a list.
+    local list = {}
+    for _, f in pairs(flights) do list[#list + 1] = f end
+    table.sort(list, function(x, y) return x.id < y.id end)
+    flights = list
+  end
   local best, bestD
   for _, f in ipairs(flights or {}) do
     local d = dist(p, f)
@@ -733,6 +869,24 @@ end
 -- Getting from one place to the next: a flight between two known flight
 -- points when the leg is long and flying saves at least half of it, else a
 -- "travel" step when the zone changes.
+-- The flight that helps from one place to another: the known flight point
+-- nearest each, when they differ, the leg is at least FLY_MIN yards, and
+-- walking to the first and from the second cuts the ground distance by
+-- FLY_CUT (a leg into another zone, where the straight line understates the
+-- way around) or FLY_CUT_SAME_ZONE (within one zone). Measured distances
+-- only. Returns { a, b, ground, walkA, walkB } or nil.
+function Route.FlightOption(from, to, flights)
+  if not (placed(from) and placed(to)) then return nil end
+  local d, approx = dist(from, to)
+  if approx == "rough" or d < Route.FLY_MIN or d >= FAR then return nil end
+  local a, b = nearestFlight(flights, from), nearestFlight(flights, to)
+  if not (a and b) or a.id == b.id then return nil end
+  local walkA, walkB = dist(from, a), dist(b, to)
+  local cut = (from.zone and to.zone and from.zone ~= to.zone) and Route.FLY_CUT or Route.FLY_CUT_SAME_ZONE
+  if walkA + walkB > d * (1 - cut) then return nil end
+  return { a = a, b = b, ground = d, walkA = walkA, walkB = walkB }
+end
+
 local function movement(steps, from, to, flights)
   if not (placed(from) and placed(to)) then
     if from and to and from.zone and to.zone and from.zone ~= to.zone then
@@ -740,13 +894,10 @@ local function movement(steps, from, to, flights)
     end
     return
   end
-  local d = dist(from, to)
-  if d >= Route.FLY_MIN and d < FAR then
-    local a, b = nearestFlight(flights, from), nearestFlight(flights, to)
-    if a and b and a.id ~= b.id and dist(from, a) + dist(b, to) < d * 0.5 then
-      steps[#steps + 1] = { kind = "fly", from = a.id, to = b.id }
-      return
-    end
+  local f = Route.FlightOption(from, to, flights)
+  if f then
+    steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id }
+    return
   end
   if to.zone and from.zone and to.zone ~= from.zone then
     steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y, c = to.c, wx = to.wx, wy = to.wy }
@@ -785,7 +936,15 @@ function Route.LocalOrder(stops, start, flights)
       local p = prereq(s)
       if not p or done[p] then
         local d = placed(s) and dist(cur, s) or UNPLACED
-        if not best or d < bestD or (d == bestD and PRIORITY[s.kind] < PRIORITY[best.kind]) then
+        -- A quest 2 or more levels above goes late (the character may have
+        -- levelled by then); handing in a complete one is never held back.
+        if (s.rel or 0) >= 2 and not s.complete and d < UNPLACED then d = d + Route.LATE_YARDS end
+        local better = not best or d < bestD
+        if not better and d == bestD then
+          if PRIORITY[s.kind] ~= PRIORITY[best.kind] then better = PRIORITY[s.kind] < PRIORITY[best.kind]
+          else better = (s.value or 0) > (best.value or 0) end
+        end
+        if better then
           best, bestI, bestD = s, i, d
         end
       end
@@ -1026,6 +1185,7 @@ function Route:NewPlan(built)
     stops = stops, flights = byId, hearth = Route.Hearth(),
     steps = numberSteps(steps), localOrder = ids(steps),
     excluded = built.excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
+    levelCap = num(self:Option("levelCap")) or 0,
   }
   local data = charData()
   if data then
@@ -1069,6 +1229,13 @@ function Route:Plan(localOnly)
   return true
 end
 
+-- The known flight point nearest a place, for the AI: { id, name, yards }.
+local function nearFlight(p, flights)
+  local f = placed(p) and nearestFlight(flights, p)
+  if not f then return nil end
+  return { id = f.id, name = f.name, yards = floor(dist(f, p) + 0.5) }
+end
+
 -- What goes to the AI: the stops, the character's position and level, the
 -- known flight points, the hearthstone and the local order (short keys).
 function Route:Payload(r)
@@ -1078,6 +1245,8 @@ function Route:Payload(r)
     stops[#stops + 1] = {
       id = s.id, kind = s.kind, quest = s.q, title = s.title, level = s.lvl, zone = s.zone,
       x = s.x, y = s.y, c = s.c, wx = s.wx, wy = s.wy, giver = s.giver, xp = s.xp,
+      xpEstimated = s.xpEst, levelsAbove = s.rel, worth = s.value, complete = s.complete,
+      nearestFlight = nearFlight(s, r.flights),
     }
   end
   local flights = {}
@@ -1098,6 +1267,8 @@ function Route:Payload(r)
     hearth = h and { bind = h.bind, zone = h.zone, c = h.c, wx = h.wx, wy = h.wy, cooldownMin = h.cooldownMin, missing = h.missing } or nil,
     excluded = r.excluded, questie = r.questie or false,
     notInRoute = Route.BeyondText(r.beyond),
+    levelCap = r.levelCap,
+    flightNearYou = nearFlight(r.at, r.flights),
   }
 end
 
@@ -1527,6 +1698,12 @@ function Route:AddQuest(r, q)
   local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
   local grey = q.level and q.level > 0 and q.level < level - greenRange()
   if q.failed or leftOutWhy(kind, grey, opts) then return false end
+  -- Above the level limit (unless complete): not added, like at planning.
+  local cap = num(self:Option("levelCap")) or 0
+  local rel = q.level and q.level > 0 and q.level - level or 0
+  if not q.complete and cap > 0 and rel > cap then return false end
+  local xp = rewardXp(q.id)
+  local est = not xp and Route.EstimateXp(q.level, level) or nil
   local here = Route.Here()
   local cont = here.cont or (here.map and continentOf(here.map))
   local zones, n = {}, 0
@@ -1541,14 +1718,15 @@ function Route:AddQuest(r, q)
     local p = objectivePlace(q.id, {})
     if not fits(p) then return false end
     local o = stop("objective", q.id, q.title, q.level, p)
-    o.xp = rewardXp(q.id)
+    o.xp, o.xpEst, o.rel = xp or est, est and true or nil, rel
     new[#new + 1] = o
   end
   local f = ns.QuestHelp and ns.QuestHelp.Finisher and ns.QuestHelp.Finisher(q.id)
   local t = turninPlace(q, {}, f and { [q.id] = f } or nil)
   if t and (q.complete and fits(t) or (not q.complete and not (cont and t.cont and t.cont ~= cont))) then
     local ts = stop("turnin", q.id, q.title, q.level, t)
-    ts.xp = rewardXp(q.id)
+    ts.xp, ts.xpEst, ts.rel = xp or est, est and true or nil, rel
+    if q.complete then ts.complete = true end
     new[#new + 1] = ts
   end
   if #new == 0 or n + #new > self.MAX_STOPS then return false end
@@ -1831,11 +2009,51 @@ function Route.KindIcon(kind)
   return iconCache[kind] or nil
 end
 
+-- A quest level's colour, as the quest log colours it: the game's own
+-- GetQuestDifficultyColor when it has it, else the same bands by the level
+-- difference: 5 or more above red, 3-4 orange, 2 above to 2 below yellow,
+-- below that green down to the grey range (GetQuestGreenRange), then grey.
+-- Returns "rrggbb".
+Route.LEVEL_COLORS = { red = "ff1919", orange = "ff8040", yellow = "ffff00", green = "40bf40", grey = "808080" }
+function Route.LevelBand(qlevel, plevel)
+  plevel = plevel or num(safe(UnitLevel, "player")) or 1
+  local d = qlevel - plevel
+  if d >= 5 then return "red" end
+  if d >= 3 then return "orange" end
+  if d >= -2 then return "yellow" end
+  if d >= -greenRange() then return "green" end
+  return "grey"
+end
+function Route.LevelColor(qlevel)
+  if GetQuestDifficultyColor then
+    local c = safe(GetQuestDifficultyColor, qlevel)
+    if type(c) == "table" and num(c.r) and num(c.g) and num(c.b) then
+      return string.format("%02x%02x%02x", floor(c.r * 255 + 0.5), floor(c.g * 255 + 0.5), floor(c.b * 255 + 0.5))
+    end
+  end
+  return Route.LEVEL_COLORS[Route.LevelBand(qlevel)]
+end
+
+-- "your level", "2 levels above you: harder"...
+function Route.DifficultyText(rel)
+  rel = num(rel) or 0
+  if rel <= -1 - greenRange() then return L.ROUTE_DIFF_GREY end
+  if rel < 0 then return string.format(rel == -1 and L.ROUTE_DIFF_BELOW1 or L.ROUTE_DIFF_BELOW, -rel) end
+  if rel == 0 then return L.ROUTE_DIFF_SAME end
+  if rel == 1 then return L.ROUTE_DIFF_ABOVE1 end
+  if rel == 2 then return string.format(L.ROUTE_DIFF_ABOVE2, rel) end
+  return string.format(L.ROUTE_DIFF_ABOVE, rel)
+end
+
 -- One step as the view and the tracker show it.
 function Route:Row(st, r, here, cur, i)
   local s = st.stop and r.stops[st.stop]
   local row = { n = i, kind = st.kind, marker = L[KIND_TEXT[st.kind] or "ROUTE_KIND_TRAVEL"], why = st.why, added = st.added,
     icon = Route.KindIcon(st.kind) }
+  if s and num(s.lvl) and s.lvl > 0 then
+    row.level = s.lvl
+    row.levelColor = Route.LevelColor(s.lvl)
+  end
   if s then
     row.title = s.title or ("#" .. tostring(s.q))
     if s.giver and st.kind ~= "objective" then row.title = row.title .. " (" .. s.giver .. ")" end
@@ -1853,6 +2071,9 @@ function Route:Row(st, r, here, cur, i)
   if here and p then d, approx = dist(here, p) end
   row.dist = d and d < UNPLACED and approx ~= "rough" and floor(d + 0.5) or nil
   row.distText = Route.DistanceText(d, approx)
+  if row.distText and d < FAR and here and p and here.zone and p.zone and here.zone ~= p.zone then
+    row.distText = string.format(L.ROUTE_DIST_LINE, row.distText)
+  end
   row.state = st.state or (i == cur and "current" or "todo")
   return row
 end
@@ -1950,7 +2171,11 @@ function Route.BearingText(a, b)
   if d >= FAR then return L.ROUTE_ON_OTHER_CONTINENT end
   if approx == "rough" then return b.zone and string.format(L.ROUTE_ROUGH, b.zone) or nil end
   local yards = string.format(L.ROUTE_YARDS, thousands(d))
-  local text = dir and string.format(L.ROUTE_TOWARD, yards, L[dir]) or yards
+  -- Into another zone the straight line understates the way (it may go around): said so.
+  local line = a.zone and b.zone and a.zone ~= b.zone
+  local text
+  if line then text = dir and string.format(L.ROUTE_TOWARD_LINE, yards, L[dir]) or string.format(L.ROUTE_LINE, yards)
+  else text = dir and string.format(L.ROUTE_TOWARD, yards, L[dir]) or yards end
   if d < 20 then text = L.ROUTE_HERE end
   return approx == "map" and string.format(L.ROUTE_ABOUT, text) or text
 end
@@ -2069,7 +2294,16 @@ function Route:Details(i)
     if st.kind == "turnin" then what(s.giver and string.format(L.ROUTE_D_ENDER, s.giver) or L.ROUTE_D_ENDER_UNKNOWN) end
   elseif s and st.kind == "pickup" then
     what(string.format(L.ROUTE_D_GIVER, s.giver or "?", tostring(s.lvl or "?")))
-  elseif st.kind == "fly" then
+  end
+  -- What it is worth, and how hard it is for this character.
+  if s and num(s.xp) and s.xp > 0 then
+    local xp = string.format(L.ROUTE_D_XP, thousands(s.xp))
+    what(s.xpEst and string.format(L.ROUTE_ABOUT, xp) or xp)
+  end
+  if s and num(s.lvl) and s.lvl > 0 then
+    what(string.format(L.ROUTE_D_LEVEL, s.lvl, Route.DifficultyText(s.rel)))
+  end
+  if st.kind == "fly" then
     local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
     what(string.format(L.ROUTE_D_FLY, a and a.name or "?", b and b.name or "?"))
   elseif st.kind == "hearth" then
@@ -2087,9 +2321,18 @@ function Route:Details(i)
     local here = Route.Here()
     local from = Route.BearingText(here, p)
     if from then where(string.format(L.ROUTE_D_FROM_HERE, from)) end
-    if p.zone and here.zone and p.zone ~= here.zone and st.kind ~= "fly" then
-      local f = Route.NearestFlightPoint(p)
-      if f then where(string.format(f.known and L.ROUTE_D_FLIGHT_KNOWN or L.ROUTE_D_FLIGHT_UNKNOWN, f.name)) end
+    if st.kind ~= "fly" then
+      -- The flight that gets there, worked out by code (next to the AI's text, never replaced by it).
+      local fo = Route.FlightOption(here, p, r.flights)
+      if fo then
+        local takeoff = fo.walkA < 20 and L.ROUTE_HERE or string.format(L.ROUTE_FROM_YOU, string.format(L.ROUTE_YARDS, thousands(fo.walkA)))
+        where(string.format(L.ROUTE_D_BY_FLIGHT, fo.a.name, takeoff, fo.b.name, Route.BearingText(fo.b, p) or "?"))
+      end
+      -- A nearer flight point not known yet: one to pick up on the way.
+      if p.zone and here.zone and p.zone ~= here.zone then
+        local f = Route.NearestFlightPoint(p)
+        if f and not f.known then where(string.format(L.ROUTE_D_FLIGHT_UNKNOWN, f.name)) end
+      end
     end
   end
   -- How to get there.
@@ -2134,8 +2377,8 @@ function Route:TrackerWay()
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED" }
-local EXCLUDED_ORDER = { "group", "elite", "dungeon", "raid", "grey", "failed" }
+  grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD" }
+local EXCLUDED_ORDER = { "hard", "group", "elite", "dungeon", "raid", "grey", "failed" }
 
 -- "3 group quests, 2 grey quests left out", or nil.
 function Route:ExcludedText(r)
@@ -2201,6 +2444,17 @@ function Route:Diagnostics()
     resorted = r.resorted and string.format("%s %s, %d moved", date("%H:%M", r.resorted.at or 0), tostring(r.resorted.trigger), r.resorted.moved or 0) or nil,
   }
   d.resort = self:Option("resort")
+  d.levelCap = num(self:Option("levelCap")) or 0
+  d.tooHard = r.excluded and r.excluded.hard or 0
+  -- The first stops of the order with their worth, to understand an order.
+  local first = {}
+  for _, st in ipairs(r.steps) do
+    local s = st.stop and r.stops[st.stop]
+    if s and #first < 6 then
+      first[#first + 1] = string.format("%s worth %d (%s xp%s, %+d levels)", s.id, s.value or 0, tostring(s.xp or "?"), s.xpEst and " est." or "", s.rel or 0)
+    end
+  end
+  d.plan.worth = first
   return d
 end
 
