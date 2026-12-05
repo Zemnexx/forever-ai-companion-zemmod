@@ -1562,3 +1562,71 @@ test('skip: a re-sort keeps the steps skipped with a pick-up out of the remainin
     RESULT = ns.Json.Encode({ ns.RouteUI.RowSub(ns.Route:Rows()[3]) })`, { LOCALE: 'esES' });
   assert.match(es[0], /saltada junto con su recogida$/);
 });
+
+// "Plan" on the tracker ---------------------------------------------------------------------
+
+test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, and what it is doing in a line of its own', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local t = ns.RouteUI.trackerParts
+    local a = { header = t.header.text, plan = t.plan.label.text }
+    -- The same planning as the view's button: Route:Plan(false).
+    local calls = {}
+    local real = ns.Route.Plan
+    ns.Route.Plan = function(self, localOnly) calls[#calls + 1] = tostring(localOnly); return real(self, localOnly) end
+    t.plan.scripts.OnClick()
+    a.calls = calls
+    a.planning = { t.plan.label.text, t.plan.alpha, t.status.text }
+    -- A second click while it is under way starts nothing.
+    t.plan.scripts.OnClick()
+    a.secondCalls = #calls
+    for i = 1, 400 do if not ns.Route.building then break end RUN_FRAMES(1) end
+    for i = 1, 300 do if not ns.Core.working then break end RUN_FRAMES(1) end
+    r = ns.Route:Current()
+    ns.RouteUI:RefreshTracker()
+    a.asking = { r.ai and r.ai.state, t.status.text, t.plan.label.text }
+    -- The AI's order arrives: said for a few seconds, then the line goes.
+    ns.Route:OnResult({ id = r.ai.id, ok = true, model = "AI", data = { steps = { { kind = "pickup", stop = "p100" } } } })
+    ns.RouteUI:RefreshTracker()
+    a.arrived = { t.status.text, t.plan.label.text }
+    NOW = NOW + 10
+    ns.RouteUI:RefreshTracker()
+    a.later = t.status.shown
+    -- Out of date shows on that line too, not in the header.
+    r.stale = { why = "level", detail = 26 }
+    ns.RouteUI:RefreshTracker()
+    a.stale = { t.header.text, t.status.text }
+    -- A failure: the reason, shortened.
+    r.ai = { state = "failed", error = "The AI did not answer with a route the app could read, after a long wait.", failedAt = time() }
+    ns.RouteUI:RefreshTracker()
+    a.failed = t.status.text
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.header, 'Route 0/6');
+  assert.equal(out.plan, 'Plan');
+  assert.deepEqual(out.calls, ['false'], 'the view\'s "Plan again": local order, then the AI');
+  assert.deepEqual(out.planning, ['...', 0.5, '|cff66ccffPlanning the route...|r']);
+  assert.equal(out.secondCalls, 1);
+  assert.deepEqual(out.asking, ['asking', '|cff66ccffAsking the AI...|r', '...']);
+  assert.deepEqual(out.arrived, ['|cff66ccffThe AI\'s order arrived.|r', 'Plan']);
+  assert.equal(out.later, false);
+  assert.equal(out.stale[0], 'Route 0/5', 'the header stays short');
+  assert.match(out.stale[1], /out of date/);
+  assert.match(out.failed, /AI order not used \(The AI did not answer with a route[^)]*\.\.\.\): local order kept\./);
+});
+
+test('the tracker\'s Plan in Spanish, and on a complete route', () => {
+  const out = json(`
+    local r = PLAN(true)
+    for _, st in ipairs(r.steps) do st.state = "done" end
+    ns.RouteUI:RefreshTracker()
+    local t = ns.RouteUI.trackerParts
+    local a = { shown = ns.RouteUI.tracker:IsShown(), current = t.current.text, plan = t.plan.label.text, planShown = t.plan.shown }
+    t.plan.scripts.OnClick()
+    a.building = ns.Route.building
+    RESULT = ns.Json.Encode(a)`, { LOCALE: 'esES' });
+  assert.equal(out.shown, true);
+  assert.equal(out.current, '¡Ruta completa! Planea de nuevo para la siguiente parte.');
+  assert.equal(out.plan, 'Planear');
+  assert.notEqual(out.planShown, false);
+  assert.equal(out.building, true, 'pressing it on a complete route plans the next part');
+});

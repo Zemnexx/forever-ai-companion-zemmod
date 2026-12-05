@@ -1577,13 +1577,13 @@ function Route:AskAI(r)
     only = { "character" }, timeout = self.AI_TIMEOUT,
     onStatus = function(state, detail)
       if state == "failed" and r.ai and r.ai.state == "asking" then
-        r.ai = { state = "failed", error = tostring(detail) }
+        r.ai = { state = "failed", error = tostring(detail), failedAt = now() }
         Route:Changed()
       end
     end,
   })
   if not id then
-    r.ai = { state = "failed", error = why }
+    r.ai = { state = "failed", error = why, failedAt = now() }
     self:Changed()
     return false, why
   end
@@ -1601,14 +1601,14 @@ function Route:OnResult(res)
     local why = clean(res.text, 200)
     why = why and (why:gsub("^Error:%s*", "")) or L.NO_ANSWER
     -- Kept: an answer that is only late (two rounds with the AI) still counts.
-    r.ai = { state = "failed", id = res.id, error = why }
+    r.ai = { state = "failed", id = res.id, error = why, failedAt = now() }
     self:Changed()
     return
   end
   local data = type(res.data) == "table" and res.data or {}
   local steps, dropped, leftOut = Route.CheckAnswer(data, r)
   if #steps == 0 then
-    r.ai = { state = "failed", error = L.ROUTE_EMPTY }
+    r.ai = { state = "failed", error = L.ROUTE_EMPTY, failedAt = now() }
     self:Changed()
     return
   end

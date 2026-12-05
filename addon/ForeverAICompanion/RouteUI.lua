@@ -109,7 +109,31 @@ function RouteUI:TrackerData()
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
   if #d.rows == 0 then d.finished = L.ROUTE_FINISHED end
+  -- What planning is doing, for when the view is closed: under way, then the
+  -- outcome for STATUS_SECONDS.
+  local ai, t = r.ai, time()
+  if Route.building then
+    d.status, d.planning = L.ROUTE_T_PLANNING, true
+  elseif ai and ai.state == "asking" then
+    d.status, d.planning = L.ROUTE_T_ASKING, true
+  elseif ai and ai.state == "done" and r.aiAt and t - r.aiAt <= self.STATUS_SECONDS then
+    d.status = L.ROUTE_T_AI_DONE
+  elseif ai and ai.state == "failed" and ai.failedAt and t - ai.failedAt <= self.STATUS_SECONDS then
+    d.status = string.format(L.ROUTE_T_AI_FAILED, Route.Clean(ai.error or "?", 40) or "?")
+  end
   return d
+end
+RouteUI.STATUS_SECONDS = 8
+
+-- "Plan" on the tracker: exactly the view's "Plan again" (the local order at
+-- once, then the AI's). Ignored while a plan is under way.
+function RouteUI:PlanFromTracker()
+  local r = Route:Current()
+  if Route.building or (r and r.ai and r.ai.state == "asking") then return false end
+  local ok, why = Route:Plan(false)
+  if not ok and why then self:Say(why) end
+  self:RefreshTracker()
+  return ok
 end
 
 -- The Route view -----------------------------------------------------------------------------
@@ -530,6 +554,7 @@ function RouteUI:BuildTracker()
   local header = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   header:SetPoint("TOPLEFT", 10, -8)
   header:SetJustifyH("LEFT")
+  if header.SetWordWrap then header:SetWordWrap(false) end
   local close = K.linkButton(t, "x", 18, 18)
   close:SetPoint("TOPRIGHT", -4, -4)
   close:SetScript("OnClick", function() Route:SetOption("tracker", false) end)
@@ -541,6 +566,20 @@ function RouteUI:BuildTracker()
   skip:SetPoint("RIGHT", lock, "LEFT", -2, 0)
   skip:SetScript("OnClick", function() Route:Skip() end)
   K.tooltip(skip, L.ROUTE_SKIP, L.ROUTE_SKIP_TIP)
+  -- "Plan": a fresh plan without opening the window.
+  local plan = K.linkButton(t, L.ROUTE_T_PLAN, 54, 18)
+  plan:SetPoint("RIGHT", skip, "LEFT", -2, 0)
+  plan:SetScript("OnClick", function() RouteUI:PlanFromTracker() end)
+  K.tooltip(plan, L.ROUTE_T_PLAN, L.ROUTE_T_PLAN_TIP)
+  -- The header's text ends where the buttons begin: cut, never under them.
+  header:SetPoint("RIGHT", plan, "LEFT", -4, 0)
+  -- "Out of date", "Re-sorted around you" and what planning is doing: a line
+  -- of its own at the bottom, so the header stays short.
+  local status = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  status:SetPoint("BOTTOMLEFT", 10, 6)
+  status:SetPoint("RIGHT", -10, 0)
+  status:SetJustifyH("LEFT")
+  if status.SetWordWrap then status:SetWordWrap(false) end
 
   local icon = t:CreateTexture(nil, "ARTWORK")
   icon:SetSize(14, 14)
@@ -610,7 +649,7 @@ function RouteUI:BuildTracker()
 
   self.tracker = t
   self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
-    next = nextLines, fade = fade, lock = lock, skip = skip, close = close }
+    next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status }
   return t
 end
 
@@ -623,7 +662,16 @@ function RouteUI:RefreshTracker()
   end
   local t = self:BuildTracker()
   local p = self.trackerParts
-  p.header:SetText(d.header .. ((d.note and ("  |cff66ccff" .. d.note .. "|r")) or (d.stale and ("  " .. STALE_COLOR .. d.stale .. "|r")) or ""))
+  p.header:SetText(d.header)
+  -- The bottom line: planning first, then a re-sort note, then "out of date".
+  local status = (d.status and ("|cff66ccff" .. d.status .. "|r")) or (d.note and ("|cff66ccff" .. d.note .. "|r"))
+    or (d.stale and (STALE_COLOR .. d.stale .. "|r")) or nil
+  p.status:SetText(status or "")
+  p.status:SetShown(status ~= nil)
+  -- While a plan is under way the control shows it and does nothing.
+  p.plan.label:SetText(d.planning and L.ROUTE_T_PLANNING_SHORT or L.ROUTE_T_PLAN)
+  p.plan:SetAlpha(d.planning and 0.5 or 1)
+  if p.plan.SetEnabled then p.plan:SetEnabled(not d.planning) end
   p.lock.label:SetText(trackerStore().locked and L.ROUTE_UNLOCK or L.ROUTE_LOCK)
   local cur = d.rows[1]
   if cur then
@@ -656,7 +704,7 @@ function RouteUI:RefreshTracker()
       line.icon:Hide()
     end
   end
-  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14)
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0))
   t:Show()
 end
 
