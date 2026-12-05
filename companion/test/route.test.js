@@ -623,18 +623,20 @@ test('"Show on map" points the waypoint at that step until the current step chan
     -- The current step changes: back to the route's current step.
     TURN_IN(6571)
     a.back = wp()
-    -- The player's own waypoint is kept.
+    -- The player's own waypoint: a click asks for the step's, so it is replaced.
     WAYPOINT = { uiMapID = 1440, position = CreateVector2D(0.1, 0.1) }
     a.ownState = ns.RouteUI:ShowOnMap(4)
     a.ownSaid = ns.RouteUI.viewParts.status.text
+    a.ownWp = wp()
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.first, '1440:0.6,0.5');
   assert.equal(out.shown, '1413:0.4,0.2');
   assert.equal(out.said, 'Shown on the map until the current step changes.');
   assert.equal(out.stays, '1413:0.4,0.2');
   assert.equal(out.back, '1440:0.6,0.5');
-  assert.equal(out.ownState, "player's own");
-  assert.equal(out.ownSaid, 'Your own map waypoint is kept: remove it first.');
+  assert.equal(out.ownState, 'set');
+  assert.equal(out.ownSaid, 'Shown on the map until the current step changes.');
+  assert.equal(out.ownWp, '1413:0.4,0.2');
 });
 
 test('the window\'s button and the view are called "AI Quest Route" ("Ruta de misiones IA")', () => {
@@ -901,4 +903,140 @@ test('an icon the game does not have, or cannot load, leaves the coloured kind w
   // The objective has no icon: its line on the tracker starts with the coloured word.
   assert.match(out.next1, /^\|cff[0-9a-f]{6}Do\|r Kolkar Leaders$/);
   assert.equal(out.next1Icon, false);
+});
+
+// The map waypoint after a relog, a removal during play, rounding, and each reason it can't be set.
+const WP = `
+  function WP() return WAYPOINT and (WAYPOINT.uiMapID .. ":" .. WAYPOINT.position.x .. "," .. WAYPOINT.position.y) or "none" end
+  -- A game that keeps waypoint positions only to a step of QUANT (0-1 map coordinates).
+  local set = C_Map.SetUserWaypoint
+  C_Map.SetUserWaypoint = function(point)
+    if QUANT then
+      local q = function(v) return math.floor(v / QUANT + 0.5) * QUANT end
+      point = { uiMapID = point.uiMapID, position = CreateVector2D(q(point.position.x), q(point.position.y)) }
+    end
+    return set(point)
+  end
+`;
+
+test('waypoint after a relog: the missing waypoint is restored for the current step, and "Show on map" works', () => {
+  const saved = lua(WP + `
+    local r = PLAN(true)
+    assert(WP() == "1440:0.6,0.5")
+    RESULT = SERIALIZE(ForeverAICompanion_DB)`);
+  // The next session: the game has no waypoint any more, the plan still remembers its own.
+  const out = json(WP + `
+    local a = { remembered = ns.Route:Current().waypoint ~= nil }
+    RUN_FRAMES(70)
+    a.restored, a.state = WP(), ns.Route.waypointState
+    -- And "Show on map" on the current step, as the owner did.
+    WAYPOINT = nil
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    a.click = ns.RouteUI:ShowOnMap(1)
+    a.said = ns.RouteUI.viewParts.status.text
+    a.after = WP()
+    RESULT = ns.Json.Encode(a)`, { SAVED: saved }, 'ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n');
+  assert.equal(out.remembered, true);
+  assert.equal(out.restored, '1440:0.6,0.5', 'restored, not taken as removed by the player');
+  assert.equal(out.state, 'set');
+  assert.equal(out.click, 'set');
+  assert.equal(out.said, 'Shown on the map until the current step changes.');
+  assert.equal(out.after, '1440:0.6,0.5');
+});
+
+test('waypoint removed during play: the automatic rule respects it, a click overrides it; the player\'s own: kept, replaced by a click', () => {
+  const out = json(WP + `
+    local r = PLAN(true)
+    local a = {}
+    WAYPOINT = nil
+    FIRE("USER_WAYPOINT_UPDATED")
+    RUN_FRAMES(70)
+    a.respected, a.state = WP(), ns.Route.waypointState
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    a.click = ns.RouteUI:ShowOnMap(1)
+    a.clicked = WP()
+    RUN_FRAMES(70)
+    a.kept = WP()
+    -- The player's own.
+    WAYPOINT = { uiMapID = 1440, position = CreateVector2D(0.1, 0.1) }
+    RUN_FRAMES(70)
+    a.own, a.ownState = WP(), ns.Route.waypointState
+    a.ownClick = ns.RouteUI:ShowOnMap(1)
+    a.replaced = WP()
+    a.diag = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.respected, 'none');
+  assert.equal(out.state, 'removed by the player');
+  assert.equal(out.click, 'set');
+  assert.equal(out.clicked, '1440:0.6,0.5');
+  assert.equal(out.kept, '1440:0.6,0.5', 'after the click the automatic rule keeps it');
+  assert.equal(out.own, '1440:0.1,0.1');
+  assert.equal(out.ownState, "player's own");
+  assert.equal(out.ownClick, 'set');
+  assert.equal(out.replaced, '1440:0.6,0.5');
+  assert.equal(out.diag.waypoint, 'set');
+  assert.equal(out.diag.waypointBy, 'click');
+});
+
+test('waypoint: a read-back rounded by the game still counts as set; a different one does not', () => {
+  const out = json(WP + `
+    local r = PLAN(true)
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    -- Kept to a step of 0.002: Thork at 51.5, 30.3 comes back as 0.516, 0.304.
+    QUANT = 0.002
+    local a = { click = ns.RouteUI:ShowOnMap(5), said = ns.RouteUI.viewParts.status.text, wp = WP() }
+    -- The automatic rule takes it as its own on the next check (not the player's).
+    RUN_FRAMES(70)
+    a.auto = ns.Route.waypointState
+    -- A game that moves it much further than rounding: not reported as set.
+    QUANT = 0.03
+    a.far = ns.RouteUI:ShowOnMap(4)
+    a.farSaid = ns.RouteUI.viewParts.status.text
+    a.refused = ns.Route:Diagnostics().waypointRefused
+    RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.click, 'set');
+  assert.equal(out.said, 'Shown on the map until the current step changes.');
+  assert.equal(out.wp, '1413:0.516,0.304');
+  assert.equal(out.auto, 'set');
+  assert.equal(out.far, 'failed');
+  assert.equal(out.farSaid, 'The map waypoint could not be set for this step.');
+  assert.equal(out.refused, 'failed');
+});
+
+test('waypoint: each reason it can\'t be set has its own message, in both languages', () => {
+  const script = WP + `
+    local r = PLAN(true)
+    table.insert(r.steps, { kind = "hearth" })
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    local function try(i) ns.RouteUI:ShowOnMap(i); return ns.RouteUI.viewParts.status.text end
+    local a = {}
+    a.noPlace = try(#r.steps)
+    NO_WAYPOINT_MAPS[1413] = true
+    a.notAllowed = try(4)
+    a.refused = ns.Route:Diagnostics().waypointRefused
+    NO_WAYPOINT_MAPS[1413] = nil
+    ns.Route:SetOption("waypoint", false)
+    a.off = try(4)
+    ns.Route:SetOption("waypoint", true)
+    C_Map.SetUserWaypoint = nil
+    a.unavailable = try(4)
+    RESULT = ns.Json.Encode(a)`;
+  assert.deepEqual(json(script), {
+    noPlace: 'This step has no exact position to show on the map.',
+    notAllowed: 'The game doesn\'t allow a map waypoint on this map.',
+    refused: 'not on this map',
+    off: 'The map waypoint is turned off in the route\'s options.',
+    unavailable: 'This game client has no map waypoint function.',
+  });
+  assert.deepEqual(json(script, { LOCALE: 'esES' }), {
+    noPlace: 'Este paso no tiene una posición exacta que mostrar en el mapa.',
+    notAllowed: 'El juego no permite un punto de ruta en este mapa.',
+    refused: 'not on this map',
+    off: 'El punto de ruta está desactivado en las opciones de la ruta.',
+    unavailable: 'Este cliente del juego no tiene la función de punto de ruta.',
+  });
 });

@@ -1606,21 +1606,43 @@ end
 -- The map waypoint ----------------------------------------------------------------------
 -- The current step's place becomes the game's own waypoint (and is
 -- super-tracked), when the option is on and the game allows one on that map.
--- A waypoint is only set or replaced when there is none, or when the one
--- there is exactly the last one the route set (remembered with the plan,
--- across reloads): a waypoint the player set themselves is left alone until
--- they remove it.
+--
+-- Automatically, the route sets or replaces a waypoint only when there is
+-- none, or when the one there is the route's own (the last one it set,
+-- remembered with the plan): a waypoint the player set themselves is left
+-- alone. When the route's own waypoint disappears while playing (it was seen
+-- this session, and the route didn't clear it itself), the player removed it:
+-- it is not set again for that step. A waypoint missing after a login or a
+-- reload (the game doesn't keep it) is set again.
+--
+-- "Show on map" (Route:PointAt) is the player asking: it always sets the
+-- waypoint for that step when the game allows one there, and forgets any
+-- removal for it.
+--
+-- A waypoint counts as the route's own when it is on the same map and within
+-- WAYPOINT_TOLERANCE of the point (0-1 map coordinates): the game may give a
+-- waypoint back rounded (its map links carry 4 decimals), so exact numbers
+-- are never compared.
+Route.WAYPOINT_TOLERANCE = 0.002 -- about 0.2 on the map's 0-100 scale: a few yards in a zone
 
 local function samePoint(wp, mine)
   if type(wp) ~= "table" or type(mine) ~= "table" then return false end
   local x, y = xy(wp.position)
-  return wp.uiMapID == mine.map and x ~= nil and abs(x * 100 - mine.x) < 0.05 and abs(y * 100 - mine.y) < 0.05
+  local t = Route.WAYPOINT_TOLERANCE
+  return wp.uiMapID == mine.map and x ~= nil and y ~= nil and abs(x - mine.x / 100) <= t and abs(y - mine.y / 100) <= t
 end
+Route.SamePoint = samePoint
 
+-- The game's waypoint: a { uiMapID, position } table, true when there is one
+-- the game can't describe, false when there is none, nil without the API.
 local function userWaypoint()
   if not (C_Map and C_Map.HasUserWaypoint) then return nil end
   if not safe(C_Map.HasUserWaypoint) then return false end
   return C_Map.GetUserWaypoint and safe(C_Map.GetUserWaypoint) or true
+end
+
+local function samePlace(a, b)
+  return type(a) == "table" and type(b) == "table" and a.map == b.map and a.x == b.x and a.y == b.y
 end
 
 -- Removes the waypoint if it is still the route's.
@@ -1629,72 +1651,117 @@ function Route:ClearWaypoint()
   local mine = r and r.waypoint
   if not mine then return end
   local wp = userWaypoint()
-  if wp and (wp == true or samePoint(wp, mine)) and C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+  if wp and (wp == true or samePoint(wp, mine)) and C_Map.ClearUserWaypoint then
+    self.clearing = true
+    pcall(C_Map.ClearUserWaypoint)
+    self.clearing = nil
+  end
   r.waypoint = nil
+  self.seenOwn = nil
 end
 
+-- Where step i leads on the map, or nil and why not.
+function Route:WaypointTarget(r, i)
+  if not self:Option("waypoint") then return nil, "off" end
+  if not (C_Map and C_Map.SetUserWaypoint) then return nil, "unavailable" end
+  local p = i and self:TargetOf(r.steps[i], r, i)
+  if not (p and num(p.map) and num(p.x) and num(p.y)) then return nil, "no place" end
+  if C_Map.CanSetUserWaypointOnMap and not safe(C_Map.CanSetUserWaypointOnMap, p.map) then return nil, "not on this map" end
+  return { map = p.map, x = p.x, y = p.y }
+end
+
+-- Sets the game's waypoint at `target` and reads it back. "set" or "failed".
+function Route:SetWaypoint(r, target)
+  local point
+  if UiMapPoint and UiMapPoint.CreateFromCoordinates then
+    point = safe(UiMapPoint.CreateFromCoordinates, target.map, target.x / 100, target.y / 100)
+  end
+  point = point or { uiMapID = target.map, position = vector(target.x / 100, target.y / 100) }
+  if not point.position then return "unavailable" end
+  if not pcall(C_Map.SetUserWaypoint, point) then return "failed" end
+  local back = userWaypoint()
+  -- Without HasUserWaypoint nothing can be read back: the call not failing counts.
+  if back == false or (type(back) == "table" and not samePoint(back, target)) then return "failed" end
+  r.waypoint = target
+  r.waypointRemoved = nil
+  self.seenOwn = true
+  if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+  return "set"
+end
+
+local function note(self, state, by)
+  self.waypointState = state
+  self.waypointBy = by
+  self.waypointRefused = state ~= "set" and state or nil
+end
+
+-- The automatic rule, for the current step (or the step "Show on map" chose
+-- until the current step changes).
 function Route:UpdateWaypoint()
   local r = self:Current()
   if not r then self.waypointState = "none" return end
-  if not self:Option("waypoint") then
-    self:ClearWaypoint()
-    self.waypointState = "off"
-    return
-  end
-  if not (C_Map and C_Map.SetUserWaypoint) then self.waypointState = "unavailable" return end
   local cur = self:CurrentIndex(r)
-  -- "Show on map" points at another step until the current step changes.
   local pick = r.pointAt
   if pick and (pick.cur ~= cur or not r.steps[pick.step] or r.steps[pick.step].state) then
     r.pointAt, pick = nil, nil
   end
-  local i = pick and pick.step or cur
-  local p = i and self:TargetOf(r.steps[i], r, i)
-  if not (p and num(p.map) and num(p.x) and num(p.y)) then
-    self:ClearWaypoint()
-    self.waypointState = "no place"
-    return
-  end
-  if C_Map.CanSetUserWaypointOnMap and not safe(C_Map.CanSetUserWaypointOnMap, p.map) then
-    self:ClearWaypoint()
-    self.waypointState = "not on this map"
-    return
+  local target, why = self:WaypointTarget(r, pick and pick.step or cur)
+  if not target then
+    if why ~= "unavailable" then self:ClearWaypoint() end
+    return note(self, why, "auto")
   end
   local wp = userWaypoint()
   local mine = r.waypoint
+  -- Already at this step's place (kept by the game over a reload): taken as the route's.
+  if wp and wp ~= true and not mine and samePoint(wp, target) then
+    r.waypoint, mine = target, target
+  end
   if wp and wp ~= true and not samePoint(wp, mine) then
     -- The player's own: left alone. Once they remove it, the route sets its own again.
     r.waypoint = nil
-    self.waypointState = "player's own"
-    return
+    self.seenOwn = nil
+    return note(self, "player's own", "auto")
   end
-  if mine and mine.map == p.map and mine.x == p.x and mine.y == p.y then
-    -- Still there, or the player removed it: not set again for this step.
-    self.waypointState = wp and "set" or "removed by the player"
-    return
+  if wp and mine then
+    if samePlace(mine, target) then
+      self.seenOwn = true
+      return note(self, "set", "auto")
+    end
+    return note(self, self:SetWaypoint(r, target), "auto")
   end
-  local point
-  if UiMapPoint and UiMapPoint.CreateFromCoordinates then
-    point = safe(UiMapPoint.CreateFromCoordinates, p.map, p.x / 100, p.y / 100)
+  -- No waypoint in the game.
+  if mine and self.seenOwn then
+    -- The route's own was there this session and is gone: the player removed it.
+    r.waypointRemoved = mine
+    r.waypoint = nil
+    self.seenOwn = nil
   end
-  point = point or { uiMapID = p.map, position = vector(p.x / 100, p.y / 100) }
-  if not point.position then self.waypointState = "unavailable" return end
-  local ok = pcall(C_Map.SetUserWaypoint, point)
-  if not ok then self.waypointState = "failed" return end
-  r.waypoint = { map = p.map, x = p.x, y = p.y }
-  if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
-  self.waypointState = "set"
+  if samePlace(r.waypointRemoved, target) then return note(self, "removed by the player", "auto") end
+  -- Missing after a login or reload, or a new step: set it.
+  return note(self, self:SetWaypoint(r, target), "auto")
 end
 
--- Points the map waypoint at step i (the view's "Show on map"), under the
--- same rules, until the current step changes. Returns the waypoint's state.
+-- "Show on map" on step i: the waypoint is set there whatever was there
+-- before, when the game allows one on that map; the automatic rule keeps it
+-- until the current step changes. Returns the state ("set", or why not).
 function Route:PointAt(i)
   local r = self:Current()
   if not r or not r.steps[i] then return "none" end
   r.pointAt = { step = i, cur = self:CurrentIndex(r) }
-  self:UpdateWaypoint()
+  r.waypointRemoved = nil
+  local target, why = self:WaypointTarget(r, i)
+  local state = why
+  if target then
+    local wp = userWaypoint()
+    if wp and wp ~= true and samePoint(wp, target) then
+      r.waypoint, self.seenOwn, state = target, true, "set"
+    else
+      state = self:SetWaypoint(r, target)
+    end
+  end
+  note(self, state, "click")
   self:Changed()
-  return self.waypointState
+  return state
 end
 
 -- What the player sees -----------------------------------------------------------------
@@ -2115,6 +2182,7 @@ function Route:Diagnostics()
   local d = {
     questie = ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false,
     waypoint = self.waypointState or "none",
+    waypointBy = self.waypointBy, waypointRefused = self.waypointRefused,
     lastError = self.lastError,
   }
   if not r then d.plan = "none" return d end
@@ -2201,7 +2269,7 @@ local events = CreateFrame and CreateFrame("Frame")
 if events then
   for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_LOG_UPDATE",
                        "PLAYER_LEVEL_UP", "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED_INDOORS",
-                       "HEARTHSTONE_BOUND", "PLAYER_CONTROL_GAINED" }) do
+                       "HEARTHSTONE_BOUND", "PLAYER_CONTROL_GAINED", "USER_WAYPOINT_UPDATED" }) do
     pcall(events.RegisterEvent, events, e)
   end
   local elapsed = 0
@@ -2230,6 +2298,9 @@ if events then
         Route:OnLogChanged(arg1)
       elseif event == "QUEST_ACCEPTED" or event == "QUEST_LOG_UPDATE" then
         Route:OnLogChanged()
+      elseif event == "USER_WAYPOINT_UPDATED" then
+        -- The game's waypoint changed: seen at once (the route's own clearing excepted).
+        if not Route.clearing then Route:UpdateWaypoint() end
       elseif event == "HEARTHSTONE_BOUND" then
         Route:RememberBind(true)
       else
