@@ -407,7 +407,7 @@ const LANGUAGE = {
 export function buildRouteSystem(lang = 'en') {
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
 - "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known), and "level";
-- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in;
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done;
 - "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "localOrder": the order the addon worked out by distance. Improve it.
@@ -422,7 +422,7 @@ The stops are already limited to about an hour of play near the character.
 ## Rules
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
 - A quest is picked up before its objective, and its objective is done before it is handed in.
-- Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason. Never leave out handing in a complete quest because of its level.
+- Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason, unless they are "started": finish those where the route already is. Never leave out handing in a complete quest because of its level.
 - Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.

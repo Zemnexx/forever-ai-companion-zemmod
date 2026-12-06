@@ -69,19 +69,34 @@ Route.DIFFICULTY = { [0] = 1.0, [1] = 1.3, [2] = 1.7, [3] = 2.2, [4] = 3.0 }
 Route.DETOUR_YARDS = 800
 Route.UNPLACED_DETOUR = 2000
 Route.CLUSTER_YARDS = 300     -- stops this close together are one area: kept or left together
-Route.LATE_YARDS = 1500       -- the local order treats a quest 2+ levels above as this much farther: it goes late
-Route.FAR_DETOUR = 1500       -- a stop this far out of the way...
+Route.LATE_YARDS = 1500       -- the local order treats a quest 2+ levels above, not started, as this much farther: it goes late
+Route.FAR_DETOUR = 1500       -- a quest to pick up this far out of the way...
 Route.LOW_VALUE = 0.25        -- ...worth less than this share of the median value waits for the next route
+Route.NEAR_TURNIN = 1500      -- a complete quest handed in this close (measured) to the character or a stop kept: always in the route
+
+-- The current zone's harder quests wait for a lower zone (Route.Select) only
+-- when all of these hold: the quest is WAIT_LEVELS or more above the
+-- character and not started (no objective with progress, not complete); the
+-- lower zone (chosen for this route) has a middle level at least WAIT_GAP
+-- below the quest's level; and that zone's travel (the outlook's, a flight
+-- included) is at most WAIT_TRAVEL yards. Otherwise it is done here.
+Route.WAIT_LEVELS = 2
+Route.WAIT_GAP = 2
+Route.WAIT_TRAVEL = 3000
 
 -- Shared work (Route.FindGroups). Kills made before a quest is picked up do
 -- not count for it, so quests that need the same creatures, objects or items
 -- (by id, a creature that drops an item included), or whose target areas lie
 -- within SHARE_YARDS of each other, are a group: every pick-up of the group
 -- comes before the group's first objective, and its objectives are done in
--- one pass. A quest to pick up joins only when its quest giver is at most
--- GROUP_DETOUR yards (measured, never a rough guess) from the group's area or
--- from the character: farther, the walk costs more than the shared kills
--- save, and the route says why it is left out of the group.
+-- one pass. Only quests on the character's continent with a place that can
+-- be measured are linked. A quest to pick up that the route makes anyway (on
+-- its own worth, without any group) always keeps its group. One the group
+-- alone would pull in joins only when its quest giver is at most
+-- GROUP_DETOUR yards (measured, never a rough guess) from the character, from
+-- a place of a quest it shares with, or from a stop the route keeps anyway:
+-- farther, the walk costs more than the shared kills save, and the route
+-- says why it is left out of the group.
 Route.SHARE_YARDS = 150
 Route.GROUP_DETOUR = 1000
 Route.SHARED_WORTH = 2        -- a pick-up sharing work with a quest in the log: its worth counts double...
@@ -504,21 +519,27 @@ end
 -- its chain, nxName, pre = its prerequisites, fin = { name, at } where it is
 -- handed in }.
 
--- The quest log's objectives of a quest: { { text, need } }.
+-- The quest log's objectives of a quest: { { text, need } }, and whether it
+-- is started (an objective with progress: done, or a count above 0).
 local function logCounts(id, q)
-  local out = {}
-  local function add(text, need)
+  local out, started = {}, false
+  local function add(text, need, have, finished)
+    if finished == true or (num(have) and have > 0) then started = true end
     if type(text) ~= "string" then return end
-    local _, total = text:match("(%d+)%s*/%s*(%d+)")
+    local got, total = text:match("(%d+)%s*/%s*(%d+)")
+    if tonumber(got) and tonumber(got) > 0 then started = true end
     out[#out + 1] = { text = text:lower(), need = num(need) or tonumber(total) }
   end
   local objectives = C_QuestLog and C_QuestLog.GetQuestObjectives and safe(C_QuestLog.GetQuestObjectives, id)
   if type(objectives) == "table" then
-    for _, o in ipairs(objectives) do if type(o) == "table" then add(o.text, o.numRequired) end end
+    for _, o in ipairs(objectives) do if type(o) == "table" then add(o.text, o.numRequired, o.numFulfilled, o.finished) end end
   elseif q and q.index and GetNumQuestLeaderBoards and GetQuestLogLeaderBoard then
-    for j = 1, num(safe(GetNumQuestLeaderBoards, q.index)) or 0 do add((safe(GetQuestLogLeaderBoard, j, q.index))) end
+    for j = 1, num(safe(GetNumQuestLeaderBoards, q.index)) or 0 do
+      local text, _, finished = safe(GetQuestLogLeaderBoard, j, q.index)
+      add(text, nil, nil, finished == true or finished == 1)
+    end
   end
-  return out
+  return out, started
 end
 
 -- The count the quest log gives for a target, matched by its name.
@@ -547,7 +568,7 @@ function Route.NeedOf(raw, counts)
     if #n.t >= Route.NEED_TARGETS then break end
     if type(t) == "table" and type(t.key) == "string" and type(t.name) == "string" then
       n.t[#n.t + 1] = { k = t.key, n = t.name, c = countFor(t.name, counts), via = t.via,
-        from = type(t.viaNames) == "table" and t.viaNames[1] or nil }
+        from = type(t.viaNames) == "table" and t.viaNames[1] or nil, at = type(t.at) == "table" and t.at or nil }
     end
   end
   for _, a in ipairs(raw.areas or {}) do
@@ -556,14 +577,44 @@ function Route.NeedOf(raw, counts)
   end
   -- Every target counts for sharing, also those past NEED_TARGETS.
   n.keys = ns.QuestHelp and ns.QuestHelp.NeedKeys and ns.QuestHelp.NeedKeys(raw) or Route.KeysOf(n)
+  if type(raw.objTypes) == "string" then n.objTypes = raw.objTypes end
   return n
+end
+
+-- What reading the needs found, for the diagnostics (Route:Diagnostics'
+-- needsRead): quests asked, known to QuestieDB, with a target, targets by
+-- kind, items with a source, quests with an area, and "objectives" that came
+-- back as a table.
+local function needStats(stats, ids, raw)
+  for _, id in ipairs(ids) do
+    stats.asked = stats.asked + 1
+    local n = type(raw) == "table" and raw[id]
+    if type(n) == "table" then
+      stats.known = stats.known + 1
+      if n.objType == "table" then stats.objectivesTable = stats.objectivesTable + 1 end
+      local targets = type(n.targets) == "table" and n.targets or {}
+      if #targets > 0 then stats.withTargets = stats.withTargets + 1 end
+      for _, t in ipairs(targets) do
+        if type(t) == "table" and stats[t.kind] then
+          stats[t.kind] = stats[t.kind] + 1
+          if t.kind == "collect" and type(t.via) == "table" and #t.via > 0 then stats.collectWithSource = stats.collectWithSource + 1 end
+        end
+      end
+      if type(n.areas) == "table" and #n.areas > 0 then stats.withArea = stats.withArea + 1 end
+    end
+  end
+end
+
+function Route.NewNeedStats()
+  return { asked = 0, known = 0, withTargets = 0, kill = 0, use = 0, collect = 0, collectWithSource = 0, withArea = 0, objectivesTable = 0 }
 end
 
 -- Reads what each quest of `ids` needs into `into` (QuestHelp:Needs, in a
 -- coroutine of its own like the rest of QuestHelp).
-local function readNeeds(help, into, ids, counts, yield)
+local function readNeeds(help, into, ids, counts, yield, stats)
   if not (help and ns.QuestHelp.Needs) or #ids == 0 then return end
   local raw = questHelpCall(yield, function() return ns.QuestHelp:Needs(ids, yield) end)
+  if stats then needStats(stats, ids, raw) end
   for id, n in pairs(raw or {}) do
     if into[id] == nil then into[id] = Route.NeedOf(n, counts and counts[id]) end
   end
@@ -663,11 +714,17 @@ function Route:Build(yield)
   end
   -- What the quests in the log need (QuestHelp:Needs), for the shared work.
   local needs, here = {}, Route.Here()
-  local logIds, counts = {}, {}
+  local logIds, counts, started = {}, {}, {}
   for _, s in ipairs(stops) do
-    if s.kind == "objective" then logIds[#logIds + 1] = s.q; counts[s.q] = logCounts(s.q, log[s.q]) end
+    if s.kind == "objective" then
+      logIds[#logIds + 1] = s.q
+      counts[s.q], started[s.q] = logCounts(s.q, log[s.q])
+    end
   end
-  readNeeds(help, needs, logIds, counts, yield)
+  -- Started (an objective with progress): such a quest never waits (Route.Select).
+  for _, s in ipairs(stops) do if started[s.q] and s.kind ~= "pickup" then s.started = true end end
+  local stats = Route.NewNeedStats()
+  readNeeds(help, needs, logIds, counts, yield, stats)
   -- An objective the game gives no map point for: where its targets are.
   for _, s in ipairs(stops) do
     local a = s.kind == "objective" and not placed(s) and needs[s.q] and needs[s.q].a[1]
@@ -709,7 +766,9 @@ function Route:Build(yield)
   -- (to say when a follow-up sends the player back to the same place).
   local pickIds = {}
   for _, s in ipairs(stops) do if s.kind == "pickup" then pickIds[#pickIds + 1] = s.q end end
-  readNeeds(help, needs, pickIds, nil, yield)
+  local newPicks = {}
+  for _, id in ipairs(pickIds) do if needs[id] == nil then newPicks[#newPicks + 1] = id end end
+  readNeeds(help, needs, newPicks, nil, yield, stats)
   local follow, nextIds = {}, {}
   for _, n in pairs(needs) do if n.nx and not needs[n.nx] then nextIds[#nextIds + 1] = n.nx end end
   table.sort(nextIds)
@@ -717,7 +776,8 @@ function Route:Build(yield)
   -- QuestieDB there, but its index not built yet (the first seconds after login).
   local loading = not help and ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
-    level = level, outlookRaw = raw, needs = needs, follow = follow }
+    level = level, outlookRaw = raw, needs = needs, follow = follow,
+    needStats = help and ns.QuestHelp.Needs and stats or nil }
 end
 
 -- About an hour ------------------------------------------------------------------------
@@ -759,7 +819,6 @@ Route.ZONE_MIN_QUESTS = 3
 Route.ZONE_NEAR_YARDS = 1500
 Route.ZONE_LEVEL_TIE = 1
 Route.ZONE_OUTLOOK = 8
-Route.HUB_YARDS = 400        -- quests to pick up this close to the character are at hand
 
 local function median(list)
   if #list == 0 then return nil end
@@ -1008,63 +1067,121 @@ function Route.Shares(na, nb, qa, qb)
   return sharedWork(na, nb)
 end
 
--- How far out of the way a quest giver is for its group: from the character,
--- or from the nearest place of a quest it shares work with (that quest's
--- target areas, and its objective for a quest in the log). nil when only a
--- rough guess exists.
-local function giverDetour(m, share, byQ, needs, here)
-  local best = measured(here, m.stop)
+-- Whether a quest can be linked to others: on the character's continent,
+-- with a place that can be measured (for a quest in the log: its objective
+-- or one of its target areas there). A quest to pick up comes from this
+-- continent's outlook; one whose giver has no place fails the detour test
+-- unless the route makes it anyway. Returns true, or false and why.
+local function linkable(m, needs, cont)
+  local s = m.stop
+  if cont and s.cont and s.cont ~= cont then return false, "other continent" end
+  if not m.log then return true end
+  if placed(s) and (not cont or not s.cont or s.cont == cont) then return true end
+  for _, p in ipairs(needs[m.q] and needs[m.q].a or {}) do
+    if not cont or p.cont == cont then return true end
+  end
+  return false, "no place"
+end
+
+-- How far out of the way a quest giver is for its group: the least of the
+-- distances from the character (here), from the nearest place of a quest it
+-- shares work with (that quest's target areas, its objective for a quest in
+-- the log, its quest giver for one to pick up: partner), and from the
+-- nearest stop the route keeps anyway (route). Each nil when only a rough
+-- guess exists. Returns the least (or nil) and { here, partner = { q, d },
+-- route }.
+local function giverDetour(m, share, byQ, needs, here, onWay)
+  local info = { here = measured(here, m.stop) }
   for _, other in ipairs(sortedKeys(share[m.q])) do
     local o = byQ[other]
     local places = {}
     for _, p in ipairs(needs[other].a or {}) do places[#places + 1] = p end
-    if o.log then places[#places + 1] = o.stop end
+    places[#places + 1] = o.stop
     for _, p in ipairs(places) do
       local d = measured(m.stop, p)
-      if d and (not best or d < best) then best = d end
+      if d and (not info.partner or d < info.partner.d) then info.partner = { q = other, d = d } end
+    end
+    if not info.partner and not info.firstPartner then info.firstPartner = other end
+  end
+  for _, p in ipairs(onWay or {}) do
+    if p.q ~= m.q then
+      local d = measured(m.stop, p)
+      if d and (not info.route or d < info.route) then info.route = d end
     end
   end
-  return best
+  local best = info.here
+  if info.partner and (not best or info.partner.d < best) then best = info.partner.d end
+  if info.route and (not best or info.route < best) then best = info.route end
+  return best, info
 end
 
+-- What two quests share, in short: the first target both need, or "same area".
+local function shareWhat(sh)
+  if not sh then return nil end
+  if not sh.byArea and #sh.names > 0 then return sh.names[1] end
+  return "same area"
+end
+Route.ShareWhat = shareWhat
+
 -- Groups of quests that share work among Build's stops: quests in the log
--- (by their objective) and quests to pick up. Returns:
+-- (by their objective) and quests to pick up. opts: { anyway = { [q] = true
+-- }: quests to pick up the route makes without any group (a first Select);
+-- onWay = the stops that route keeps }. Returns:
 --   groups = { { id, quests, log, pickups, names (shared targets), area, zone } },
 --     each quest in one group at most, two quests or more each;
---   share = { [q] = { [other q] = sharedWork } }, every pair found;
---   left = { { q, title, why = "far" / "unplaced", yards } }: quests to pick
---     up that share work but whose giver fails the GROUP_DETOUR test.
-function Route.FindGroups(stops, needs, here)
+--   share = { [q] = { [other q] = sharedWork } }, every pair found between
+--     quests that can be linked (see linkable);
+--   left = { { q, title, why = "far" / "unplaced", yards, here, partner = {
+--     q, title, d, what }, route } }: quests to pick up that share work, that
+--     the route would not make anyway, and whose giver fails the GROUP_DETOUR test;
+--   pairs = { { a, b, what, d, unlinked = why } }: every pair found, linked
+--     or not (for the diagnostics).
+function Route.FindGroups(stops, needs, here, opts)
   needs = needs or {}
-  local members, byQ = {}, {}
+  opts = opts or {}
+  local anyway = opts.anyway or {}
+  local cont = here and (here.cont or (here.map and continentOf(here.map)))
+  local all, members, byQ = {}, {}, {}
   for _, s in ipairs(stops) do
     if (s.kind == "objective" or s.kind == "pickup") and not s.forPickup and type(needs[s.q]) == "table" and not byQ[s.q] then
       local m = { q = s.q, stop = s, log = s.kind == "objective", title = s.title }
+      local ok, why = linkable(m, needs, cont)
+      m.unlinked = not ok and why or nil
       byQ[s.q] = m
-      members[#members + 1] = m
+      all[#all + 1] = m
+      if ok then members[#members + 1] = m end
     end
   end
+  table.sort(all, function(a, b) return a.q < b.q end)
   table.sort(members, function(a, b) return a.q < b.q end)
-  local share = {}
-  for i = 1, #members do
-    for j = i + 1, #members do
-      local a, b = members[i], members[j]
+  local share, found = {}, {}
+  for i = 1, #all do
+    for j = i + 1, #all do
+      local a, b = all[i], all[j]
       local sh = Route.Shares(needs[a.q], needs[b.q], a.q, b.q)
       if sh then
-        share[a.q] = share[a.q] or {}
-        share[b.q] = share[b.q] or {}
-        share[a.q][b.q] = sh
-        share[b.q][a.q] = sh
+        local unlinked = a.unlinked and (a.q .. " " .. a.unlinked) or b.unlinked and (b.q .. " " .. b.unlinked) or nil
+        found[#found + 1] = { a = a.q, b = b.q, what = shareWhat(sh), d = sh.d and floor(sh.d + 0.5) or nil, unlinked = unlinked }
+        if not unlinked then
+          share[a.q] = share[a.q] or {}
+          share[b.q] = share[b.q] or {}
+          share[a.q][b.q] = sh
+          share[b.q][a.q] = sh
+        end
       end
     end
   end
   local left, out = {}, {}
   for _, m in ipairs(members) do
-    if not m.log and share[m.q] then
-      local d = giverDetour(m, share, byQ, needs, here)
+    if not m.log and share[m.q] and not anyway[m.q] then
+      local d, info = giverDetour(m, share, byQ, needs, here, opts.onWay)
       if not d or d > Route.GROUP_DETOUR then
         out[m.q] = true
-        left[#left + 1] = { q = m.q, title = m.title, why = d and "far" or "unplaced", yards = d and floor(d + 0.5) or nil }
+        local pq = info.partner and info.partner.q or info.firstPartner
+        left[#left + 1] = { q = m.q, title = m.title, why = d and "far" or "unplaced", yards = d and floor(d + 0.5) or nil,
+          here = info.here and floor(info.here + 0.5) or nil, route = info.route and floor(info.route + 0.5) or nil,
+          partner = pq and { q = pq, title = byQ[pq].title, what = shareWhat(share[m.q][pq]),
+            d = info.partner and floor(info.partner.d + 0.5) or nil } or nil }
       end
     end
   end
@@ -1095,7 +1212,7 @@ function Route.FindGroups(stops, needs, here)
     local list = comps[root]
     if #list >= 2 then groups[#groups + 1] = Route.MakeGroup("G" .. (#groups + 1), list, share, find, root) end
   end
-  return groups, share, left
+  return groups, share, left, found
 end
 
 -- One group from its members: the targets they share (three at most), and its
@@ -1193,28 +1310,34 @@ end
 -- (Route.Outlook, worked out here from the stops when missing), flights,
 -- level }. Returns the stops kept (in Build's order, each with its zone's
 -- block), `beyond` = { other = { name = { q = true } }, zone = { name = { q =
--- true } }, later = { q = true } }, and { outlook, waiting = { zone, n, after } }:
--- the current zone's harder quests that wait while a lower zone is in the plan.
+-- true } }, later = { q = true } }, and { outlook, waiting = { zone, n, after,
+-- mid, travel, quests } }: the current zone's harder quests that wait for a
+-- lower zone (the WAIT_ rule above).
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local level = opts.level or num(safe(UnitLevel, "player")) or 1
   local cont = here and (here.cont or (here.map and continentOf(here.map)))
   local hereZone = here and here.zone
   local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level)
-  local rank, lowerAfter = {}, nil
+  local rank, lower = {}, {}
   for _, z in ipairs(outlook) do
     if z.chosen and not z.other then
       rank[z.name] = z.order
-      if not z.here and z.mid <= level and not lowerAfter then lowerAfter = z.name end
+      -- A lower zone a quest here may wait for: reasonably reachable.
+      if not z.here and num(z.mid) and num(z.travel) and z.travel <= Route.WAIT_TRAVEL then lower[#lower + 1] = z end
     end
   end
-  -- The current zone: what is at hand first (complete turn-ins, pickups in
-  -- the hub, quests at or below the character's level); its harder quests
-  -- wait while a lower zone is in the plan.
-  local waiting = {}
-  local function atHand(s)
-    if s.complete or (s.rel or 0) <= 0 then return true end
-    return s.kind == "pickup" and placed(s) and placed(here) and dist(here, s) <= Route.HUB_YARDS
+  -- The current zone's quests are done here, unless one waits (the WAIT_
+  -- rule): 2+ levels above, not started, and a chosen zone within
+  -- WAIT_TRAVEL whose middle level is 2+ below the quest's. Returns that zone.
+  local waiting, waitFor = {}, {}
+  local function waitsFor(s)
+    if s.zone ~= hereZone or s.complete or s.started then return nil end
+    local lvl = num(s.lvl)
+    if not lvl or (s.rel or 0) < Route.WAIT_LEVELS then return nil end
+    for _, z in ipairs(lower) do
+      if z.mid <= lvl - Route.WAIT_GAP then return z end
+    end
   end
   local turnins, objectiveZone, groupObjective = {}, {}, {}
   for _, s in ipairs(stops) do
@@ -1222,23 +1345,34 @@ function Route.Select(stops, here, opts)
     if s.kind == "objective" then objectiveZone[s.q] = s.zone end
     if s.kind == "objective" and s.forPickup then groupObjective[s.q] = s end
   end
-  local function inPlan(s) return s.zone and rank[s.zone] and not (s.zone == hereZone and lowerAfter and not atHand(s)) end
+  local function inPlan(s) return s.zone and rank[s.zone] and not waitsFor(s) end
   -- Groups whose quest in the log is in this plan: their pick-ups come with
   -- them, wherever the giver stands (it passed the GROUP_DETOUR test).
   local groupIn = {}
   for _, s in ipairs(stops) do
     if s.group and s.kind == "objective" and not s.forPickup and inPlan(s) then groupIn[s.group] = true end
   end
-  local candidates = {}
+  local candidates, isCandidate = {}, {}
   for _, s in ipairs(stops) do
     local withGroup = s.kind == "pickup" and s.group and groupIn[s.group]
     local ok = s.zone and rank[s.zone] and not s.afterObjective and not s.forPickup
-    if ok and s.zone == hereZone and lowerAfter and not atHand(s) and not withGroup then
+    local z = ok and not withGroup and waitsFor(s)
+    if z then
       ok = false
       waiting[s.q] = true
+      waitFor[s.q] = z
     end
     if withGroup then ok = true end
-    if ok then candidates[#candidates + 1] = s end
+    if ok then candidates[#candidates + 1] = s; isCandidate[s.id] = true end
+  end
+  -- A complete quest handed in close by (NEAR_TURNIN, measured) always has
+  -- a place, whatever its zone's standing: near the character, in the
+  -- current zone's block; near a stop kept, in that stop's block (below).
+  local nearTurnins = {}
+  for _, s in ipairs(stops) do
+    if s.kind == "turnin" and s.complete and not isCandidate[s.id] and placed(s) and not (cont and s.cont and s.cont ~= cont) then
+      nearTurnins[#nearTurnins + 1] = s
+    end
   end
   local values = Route.Values(candidates, here)
   -- A quest to pick up that shares work with a quest in the log is nearly
@@ -1302,6 +1436,17 @@ function Route.Select(stops, here, opts)
   end
   -- Handing in a complete quest always has a place.
   for _, s in ipairs(candidates) do if s.complete then take(s) end end
+  -- Also one handed in close to the character, in a zone not chosen (past the cap if need be).
+  local nearBlock = {}
+  local hereBlock = (hereZone and rank[hereZone]) or 0
+  for _, s in ipairs(nearTurnins) do
+    local d = measured(here, s)
+    if d and d <= Route.NEAR_TURNIN then
+      keep[s.id] = true
+      count = count + 1
+      nearBlock[s.id] = { block = hereBlock }
+    end
+  end
   -- Then shared work, a group at a time (the most worth first): its quests
   -- in the log, then the quests to pick up that share their work.
   local groupList, byGroup = {}, {}
@@ -1321,12 +1466,32 @@ function Route.Select(stops, here, opts)
   for _, a in ipairs(areas) do
     for _, s in ipairs(a.stops) do
       local v = values[s.q]
-      -- A stop far out of the way and worth little waits for the next route
-      -- (shared work excepted: it is done where the route already goes).
-      if not s.complete and not s.group and v and v.detour >= Route.FAR_DETOUR and v.value < med * Route.LOW_VALUE then
+      -- A quest to pick up far out of the way and worth little waits for
+      -- the next route (shared work excepted: it is done where the route
+      -- already goes). A quest in the log in a zone the route goes to is
+      -- never held back this way: it is work already taken, and quest
+      -- givers standing side by side in a camp must not outweigh it.
+      if s.kind == "pickup" and not s.group and v and v.detour >= Route.FAR_DETOUR and v.value < med * Route.LOW_VALUE then
         later[s.q] = true
       else
         take(s)
+      end
+    end
+  end
+  -- A complete quest handed in close to a stop kept: with that stop.
+  for _, s in ipairs(nearTurnins) do
+    if not keep[s.id] then
+      local best, bestD
+      for _, o in ipairs(stops) do
+        if keep[o.id] and o.q ~= s.q and not nearBlock[o.id] then
+          local d = measured(o, s)
+          if d and d <= Route.NEAR_TURNIN and (not bestD or d < bestD) then best, bestD = o, d end
+        end
+      end
+      if best then
+        keep[s.id] = true
+        count = count + 1
+        nearBlock[s.id] = { stop = best }
       end
     end
   end
@@ -1340,6 +1505,15 @@ function Route.Select(stops, here, opts)
       end
       kept[#kept + 1] = s
       has[s.q] = true
+    end
+  end
+  -- A near hand-in goes where it costs least: the current zone's block, or its stop's.
+  for _, s in ipairs(kept) do
+    local nb = nearBlock[s.id]
+    s.near = nil
+    if nb then
+      s.block = nb.block or (nb.stop and nb.stop.block) or s.block
+      s.near = true
     end
   end
   -- A group's pick-ups come no later than the block of its objectives (a
@@ -1368,7 +1542,22 @@ function Route.Select(stops, here, opts)
     beyond[w.kind][w.name][q] = true
   end
   local info = { outlook = outlook }
-  if nWaiting > 0 then info.waiting = { zone = hereZone, n = nWaiting, after = lowerAfter } end
+  if nWaiting > 0 then
+    -- The zone named: the one the first quest waits for (lowest id), with the rule's numbers.
+    local first, quests = nil, {}
+    for _, q in ipairs(sortedKeys(waiting)) do
+      if not has[q] then
+        first = first or waitFor[q]
+        if #quests < 4 then
+          for _, s in ipairs(stops) do
+            if s.q == q then quests[#quests + 1] = string.format("%s%d (%s, %+d)", s.id:sub(1, 1), q, tostring(s.lvl or "?"), s.rel or 0) break end
+          end
+        end
+      end
+    end
+    info.waiting = { zone = hereZone, n = nWaiting, after = first and first.name, mid = first and first.mid,
+      travel = first and first.travel and floor(first.travel + 0.5), quests = quests }
+  end
   return kept, beyond, info
 end
 
@@ -1647,9 +1836,10 @@ function Route.LocalOrder(stops, start, flights)
     for i, s in ipairs(left) do
       if allDone(prereq(s), done) and (not block or not s.block or s.block == block) then
         local d = placed(s) and dist(cur, s) or UNPLACED
-        -- A quest 2 or more levels above goes late (the character may have
-        -- levelled by then); handing in a complete one is never held back.
-        if (s.rel or 0) >= 2 and not s.complete and d < UNPLACED then d = d + Route.LATE_YARDS end
+        -- A quest 2 or more levels above goes late in its block (the
+        -- character may have levelled by then); handing in a complete one,
+        -- or working one already started, is never held back.
+        if (s.rel or 0) >= 2 and not s.complete and not s.started and d < UNPLACED then d = d + Route.LATE_YARDS end
         if pass and s.kind == "objective" and s.group == pass and (measured(cur, s) or UNPLACED) <= Route.PASS_YARDS then d = 0 end
         local better = not best or d < bestD
         if not better and d == bestD then
@@ -1925,6 +2115,80 @@ local function numberSteps(steps)
   return steps
 end
 
+Route.SHARES_KEPT = 8        -- pairs of quests that share work, kept for the diagnostics
+Route.SAMPLE_KEPT = 6        -- quests shown as read from QuestieDB in the diagnostics
+Route.ELSEWHERE_NAMED = 3    -- complete quests named in "To hand in elsewhere"
+
+-- A few quests as read from QuestieDB, for the diagnostics (quests in the
+-- log first): "o7003 Zapped Giants: Miniaturization Residue (from Sea Giant)
+-- @ Feralas 44,55", "o10 The Scrimshank Redemption: no targets read
+-- (objectives 1=table 2=nil 3=nil 5=nil)" (the types for the first such
+-- quest only), "o12 X: not in QuestieDB".
+function Route.NeedsSample(stops, needs)
+  local out, seen, typesShown = {}, {}, false
+  local function line(s)
+    if #out >= Route.SAMPLE_KEPT or seen[s.q] then return end
+    seen[s.q] = true
+    local n = needs[s.q]
+    local text
+    if type(n) ~= "table" then
+      text = "not in QuestieDB"
+    elseif #n.t == 0 then
+      text = "no targets read"
+      if n.objTypes and not typesShown then typesShown = true; text = text .. " (objectives " .. n.objTypes .. ")" end
+    else
+      local parts = {}
+      for _, t in ipairs(n.t) do
+        local part = t.n .. (t.from and (" (from " .. t.from .. ")") or "")
+        if t.at and t.at.zone and num(t.at.x) and num(t.at.y) then
+          part = part .. string.format(" @ %s %d,%d", t.at.zone, floor(t.at.x), floor(t.at.y))
+        end
+        parts[#parts + 1] = part
+      end
+      text = table.concat(parts, "; ")
+      if #n.a == 0 then text = text .. " (no area)" end
+    end
+    out[#out + 1] = clean(string.format("%s%d %s: %s", s.kind == "pickup" and "p" or "o", s.q, tostring(s.title), text), 200)
+  end
+  for _, s in ipairs(stops) do if s.kind == "objective" and not s.forPickup then line(s) end end
+  for _, s in ipairs(stops) do if s.kind == "pickup" then line(s) end end
+  return #out > 0 and out or nil
+end
+
+-- Complete quests the plan does not hand in (their hand-in is in a zone not
+-- chosen and farther than NEAR_TURNIN, or on another continent):
+-- r.handInElsewhere = { quests = { { title, zone } } (ELSEWHERE_NAMED at
+-- most), n = how many }.
+function Route.KeepElsewhere(r, stops)
+  local has, seen = {}, {}
+  for _, s in pairs(r.stops) do has[s.q] = true end
+  local list = {}
+  for _, s in ipairs(stops or {}) do
+    if s.kind == "turnin" and s.complete and not has[s.q] and not seen[s.q] then
+      seen[s.q] = true
+      list[#list + 1] = { title = s.title or ("#" .. tostring(s.q)), zone = s.zone }
+    end
+  end
+  r.handInElsewhere = nil
+  if #list == 0 then return end
+  local named = {}
+  for i = 1, math.min(Route.ELSEWHERE_NAMED, #list) do named[i] = list[i] end
+  r.handInElsewhere = { quests = named, n = #list }
+end
+
+-- "To hand in elsewhere: Zukk'ash Report in Orgrimmar." or nil.
+function Route.ElsewhereText(r)
+  local e = r and r.handInElsewhere
+  if type(e) ~= "table" or type(e.quests) ~= "table" or #e.quests == 0 then return nil end
+  local names = {}
+  for i, q in ipairs(e.quests) do
+    names[i] = q.zone and string.format(L.ROUTE_IN_ZONE, tostring(q.title), tostring(q.zone)) or tostring(q.title)
+  end
+  local text = table.concat(names, ", ")
+  if (e.n or 0) > #names then text = text .. " " .. string.format(L.ROUTE_AND_MORE, e.n - #names) end
+  return string.format(L.ROUTE_HAND_IN_ELSEWHERE, text)
+end
+
 -- What the plan keeps of the shared work, for the quests in it (sh: what
 -- NewPlan found: groups, share, left, needs, follow, stops):
 --   r.groups: the groups still with two quests or more in the plan (a group
@@ -1989,12 +2253,34 @@ function Route.KeepShared(r, sh)
       end
     end
   end
+  -- Only quests that really stay out of the route for the detour.
   r.notGrouped = nil
-  for i, e in ipairs(sh.left or {}) do
-    if i > 5 then break end
-    r.notGrouped = r.notGrouped or {}
-    r.notGrouped[i] = { q = e.q, title = e.title, why = e.why, yards = e.yards }
+  for _, e in ipairs(sh.left or {}) do
+    if not inPlan[e.q] and not (r.notGrouped and #r.notGrouped >= 5) then
+      r.notGrouped = r.notGrouped or {}
+      r.notGrouped[#r.notGrouped + 1] = { q = e.q, title = e.title, why = e.why, yards = e.yards, here = e.here, route = e.route,
+        partner = e.partner and { q = e.partner.q, title = e.partner.title, what = e.partner.what, d = e.partner.d } or nil }
+    end
   end
+  -- For the diagnostics: the pairs found (SHARES_KEPT at most), what reading
+  -- the needs found, and a few quests as read (log first).
+  r.shares = nil
+  for _, p in ipairs(sh.pairs or {}) do
+    if #(r.shares or {}) >= Route.SHARES_KEPT then break end
+    r.shares = r.shares or {}
+    local line = string.format("%d+%d: %s", p.a, p.b, tostring(p.what))
+    if p.what == "same area" and p.d then line = line .. ", " .. p.d .. " yd" end
+    if p.unlinked then line = line .. " (not linked: " .. p.unlinked .. ")" end
+    r.shares[#r.shares + 1] = line
+  end
+  r.needsRead = nil
+  if sh.stats then
+    local s = sh.stats
+    r.needsRead = string.format("asked %d, known %d, objectives table %d, with targets %d (kill %d, use %d, collect %d, collect with source %d), with area %d, item entity %s",
+      s.asked, s.known, s.objectivesTable, s.withTargets, s.kill, s.use, s.collect, s.collectWithSource, s.withArea,
+      (ns.QuestHelp and ns.QuestHelp.HasItemEntity and ns.QuestHelp.HasItemEntity()) and "yes" or "no")
+  end
+  r.needsSample = Route.NeedsSample(sh.stops or {}, sh.needs or {})
   -- The hint's pool: every quest to pick up found (in the plan or not) that
   -- shares work with a quest in the log of the plan.
   r.hints = nil
@@ -2023,7 +2309,21 @@ function Route:NewPlan(built)
   local at = Route.Here()
   local flights = Route.KnownFlights(at)
   local needs = built.needs or {}
-  local groups, share, notGrouped = Route.FindGroups(built.stops, needs, at)
+  -- First, the route without any group: the quests to pick up it makes on
+  -- their own worth keep their group whatever the distance, and its stops
+  -- count as on the way for the others (Route.FindGroups).
+  local plain = {}
+  for _, s in ipairs(built.stops) do if not s.extra then plain[#plain + 1] = s end end
+  local anyway, onWay = {}, {}
+  if next(needs) then
+    local first = Route.Select(plain, at, { outlook = Route.Outlook(plain, at, flights, built.outlookRaw, built.level),
+      flights = flights, level = built.level })
+    for _, s in ipairs(first) do
+      if s.kind == "pickup" then anyway[s.q] = true end
+      if placed(s) then onWay[#onWay + 1] = s end
+    end
+  end
+  local groups, share, notGrouped, pairsFound = Route.FindGroups(built.stops, needs, at, { anyway = anyway, onWay = onWay })
   local offered = {}
   for _, s in ipairs(Route.ApplyGroups(built.stops, groups, needs, share)) do
     -- Fetched only for the work it might share, and it doesn't: not offered.
@@ -2046,7 +2346,9 @@ function Route:NewPlan(built)
     excluded = built.excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
     levelCap = num(self:Option("levelCap")) or 0,
   }
-  Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops })
+  Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
+    pairs = pairsFound, stats = built.needStats })
+  Route.KeepElsewhere(r, built.stops)
   local data = charData()
   if data then
     local old = data.route
@@ -2219,7 +2521,7 @@ function Route:Payload(r)
     stops[#stops + 1] = {
       id = s.id, kind = s.kind, quest = s.q, title = s.title, level = s.lvl, zone = s.zone,
       x = s.x, y = s.y, c = s.c, wx = s.wx, wy = s.wy, giver = s.giver, xp = s.xp,
-      xpEstimated = s.xpEst, levelsAbove = s.rel, worth = s.value, complete = s.complete,
+      xpEstimated = s.xpEst, levelsAbove = s.rel, worth = s.value, complete = s.complete, started = s.started,
       nearestFlight = nearFlight(s, r.flights), zoneOrder = s.block ~= 99 and s.block or nil,
       needs = needForAI(r, s, areas),
     }
@@ -3623,7 +3925,27 @@ function Route:Diagnostics()
       or string.format("%s. %s %s, %d quests, %d xp, %d yd%s, %s%s", tostring(z.order or "-"), z.name, Route.LevelRange(z) or "?",
         z.quests or 0, z.xp or 0, z.travel or 0, z.flight and (", flight " .. z.flight) or "", tostring(z.why), z.chosen and ", in route" or "")
   end
-  if r.waiting then d.waiting = string.format("%d in %s after %s", r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
+  if r.waiting then
+    local w = r.waiting
+    d.waiting = string.format("%d in %s after %s", w.n, tostring(w.zone), tostring(w.after))
+    -- Why, with the rule's numbers (Route.WAIT_*).
+    d.waitRule = string.format("%s waits: %s, each %d+ levels above and not started; %s mid %s (%d+ below each), %s yd away (limit %d)",
+      tostring(w.zone), (type(w.quests) == "table" and #w.quests > 0) and table.concat(w.quests, ", ") or "?", Route.WAIT_LEVELS,
+      tostring(w.after), w.mid and (w.mid == floor(w.mid) and string.format("%d", w.mid) or string.format("%.1f", w.mid)) or "?", Route.WAIT_GAP, w.travel and tostring(w.travel) or "?", Route.WAIT_TRAVEL)
+  end
+  if r.handInElsewhere then
+    local names = {}
+    for _, q in ipairs(r.handInElsewhere.quests or {}) do names[#names + 1] = tostring(q.title) .. " in " .. tostring(q.zone) end
+    d.handInElsewhere = string.format("%d: %s", r.handInElsewhere.n or #names, table.concat(names, ", "))
+  end
+  local near = {}
+  for _, s in pairs(r.stops) do if s.near then near[#near + 1] = s.id end end
+  table.sort(near)
+  if #near > 0 then d.nearHandIns = table.concat(near, ", ") end
+  -- What QuestieDB gave for the quests' targets, and the pairs found.
+  d.needsRead = r.needsRead
+  d.needsSample = r.needsSample
+  d.shares = r.shares
   -- Shared work: the groups, the pick-ups that came in through one, and the
   -- quests left out of a group.
   d.hints = self:Option("hints")
@@ -3647,8 +3969,14 @@ function Route:Diagnostics()
   if r.notGrouped then
     d.notGrouped = {}
     for _, e in ipairs(r.notGrouped) do
-      d.notGrouped[#d.notGrouped + 1] = string.format("p%s %s: %s", tostring(e.q), tostring(e.title),
+      local line = string.format("p%s %s: %s", tostring(e.q), tostring(e.title),
         e.why == "far" and ("giver " .. tostring(e.yards) .. " yd out of the way") or "giver's place not measured")
+      -- With whom, what, and each distance measured ("-": not measured).
+      local p = e.partner
+      if p then line = line .. string.format("; shares %s with %s %s", tostring(p.what), tostring(p.q), tostring(p.title)) end
+      line = line .. string.format("; you to giver %s, giver to partner %s, giver to route %s",
+        e.here and (e.here .. " yd") or "-", p and p.d and (p.d .. " yd") or "-", e.route and (e.route .. " yd") or "-")
+      d.notGrouped[#d.notGrouped + 1] = line
     end
   end
   return d

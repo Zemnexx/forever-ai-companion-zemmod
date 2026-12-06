@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 (addon 1.19.0)
+## 2.12.0 (addon 1.19.1)
 
 ### Added
 
@@ -11,6 +11,14 @@
   - **In the list.** A pick-up that is there for shared work says why ("needs the same ... as ..."). Objectives done together read as one pass. A step's details show what the quest needs, which quests share it, and when its follow-up sends you back to the same place.
   - **A hint while you play.** While the current step is an objective, the tracker shows one line when a quest giver within 400 yards has a quest that shares its work and is not in the route or your log. Its "x" hides it for that quest, and the option "Hint at nearby quests with the same targets" turns the hints off.
   - `/ia datos` lists the groups found, the pick-ups that came in through one, and what was left out of a group.
+
+### Fixed (addon 1.19.1, from the first data out of the game)
+
+- **Quests of the zone you stand in no longer wait for a far or barely lower zone.** A level 47 character in Tanaris got a route of five pick-ups in Feralas and Azshara, while three Tanaris quests in the log, 1600 to 2500 yards away, waited for Azshara, 9659 yards off with no flight. A quest of the current zone now waits only when all of this holds: it is two or more levels above you and not started, a zone in the route has a middle level at least two below the quest's level, and that zone is within 3000 yards of travel, flights counted. A quest you have started is not pushed late either.
+- **A complete quest that can be handed in close by is always in the route.** A hand-in within 1500 yards of you, or of a stop the route keeps, is taken whatever its zone or level. Other complete quests get one line: "To hand in elsewhere: ...".
+- **A quest in your log in a zone the route visits is no longer dropped as "far and worth little".** That rule now applies to pick-ups only; two quest givers standing side by side in a camp made a quest in the log look expensive.
+- **A pick-up the route makes anyway keeps its group.** The distance test only decides whether a group may bring in a pick-up the route would not otherwise make. A quest on the other continent, or one with no place that can be measured, no longer links a group.
+- `/ia datos` now says what was read for each quest (`needsRead`, `needsSample`), which pairs share work (`shares`), the distances behind a "not grouped", and why quests wait (`waitRule`).
 
 Tested against a stand-in only. How QuestieDB lays out a quest's objectives and an item's sources on this client was not seen in the game, and the distances are first values.
 

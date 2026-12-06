@@ -139,19 +139,30 @@ test('shared work only through a dropped item, areas that overlap without a shar
   assert.equal(out.none, false);
 });
 
-test('a quest giver too far for the detour: left out of the group, and the route says why', () => {
+test('a quest giver far out of the way, but the route goes there anyway: the quest keeps its group', () => {
+  // Tharg 1,281 yd out of the way, past GROUP_DETOUR, but in the zone the character stands in and
+  // worth picking up on its own: the route makes the pick-up anyway, so the group's order holds.
   const out = json(SHAPE + `
     GIVER(7302, "Tharg", 10, 10)
     local r = PLAN(true)
-    local d = ns.Collect:Snapshot().routeDiagnostics
-    RESULT = ns.Json.Encode({ groups = r.groups, left = ns.RouteUI:ViewData().leftOut, diag = d.notGrouped, objective = r.stops.o7202 ~= nil,
-      pickup = r.stops.p7202 and r.stops.p7202.group or false })`, {}, FIREMANE);
-  assert.deepEqual(out.groups[0].quests, [7101, 7102, 7201]);
-  assert.match(out.left, /Not grouped: Firemane Flames \(its quest giver is 1,281 yd out of the way\)\./);
-  assert.deepEqual(out.diag, ['p7202 Firemane Flames: giver 1281 yd out of the way']);
-  // Picked up only as a quest of its own, if at all: no objective is planned for it.
-  assert.equal(out.objective, false);
-  assert.equal(out.pickup, false);
+    local a = SHAPE(r, "G1")
+    a.groups = r.groups
+    a.left = ns.RouteUI:ViewData().leftOut or ""
+    a.diag = ns.Collect:Snapshot().routeDiagnostics.notGrouped or false
+    -- Without the route's own choice (only the group would pull it in): refused, with the distances.
+    local built = ns.Route:Build()
+    local _, _, left = ns.Route.FindGroups(built.stops, built.needs, ns.Route.Here(), {})
+    a.refused = left
+    RESULT = ns.Json.Encode(a)`, {}, FIREMANE);
+  assert.deepEqual(out.groups[0].quests, [7101, 7102, 7201, 7202]);
+  assert.ok(Math.max(...out.pickups) < Math.min(...out.objectives), out.order);
+  assert.doesNotMatch(out.left, /Not grouped/);
+  assert.equal(out.diag, false);
+  assert.equal(out.refused.length, 1);
+  assert.deepEqual([out.refused[0].q, out.refused[0].why, out.refused[0].yards, out.refused[0].here], [7202, 'far', 1281, 1281]);
+  // The partner whose place is nearest the giver, what they share, and that distance.
+  assert.ok([7101, 7102].includes(out.refused[0].partner.q));
+  assert.ok(out.refused[0].partner.d > 1000, String(out.refused[0].partner.d));
 });
 
 test('the caps and the level limit still hold with shared work', () => {
@@ -441,12 +452,15 @@ test('diagnostics: the groups, the pick-ups that came in through one, and what w
   const out = json(`
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, FIREMANE + `
-    QUESTS[7205] = QUEST_ROW("Far Scouts", 15, 25, 7305, { objectives = { { { 7001 } } } })
-    GIVER(7305, "Far Giver", 5, 95)
+    -- Needs the same scouts, but its giver is in Feralas, a thin zone this route does not go to
+    -- (the Barrens are richer): only the group would pull it in, and it is too far.
+    QUESTS[7205] = QUEST_ROW("Far Scouts", 357, 25, 7305, { objectives = { { { 7001 } } } })
+    GIVER(7305, "Far Giver", 50, 50, 357)
+    for i = 1, 3 do QUESTS[7380 + i] = QUEST_ROW("Barrens Errand " .. i, 17, 25, 905) end
   `);
   assert.deepEqual(out.groups, ['G1: quests 7101+7102+7201+7202 (pick up 7201+7202), shared Firemane Scout, Firemane Flamecaller, Firemane Flame, area Dustwallow Marsh (61, 70)']);
   assert.deepEqual(out.groupPickups, ['p7201 via G1 (with Dragonmurk Scouts)', 'p7202 via G1 (with Flamecaller Menace)']);
   assert.equal(out.notGrouped.length, 1);
-  assert.match(out.notGrouped[0], /^p7205 Far Scouts: giver \d+ yd out of the way$/);
+  assert.match(out.notGrouped[0], /^p7205 Far Scouts: giver \d+ yd out of the way; shares Firemane Scout with 7\d+ [A-Za-z ]+; you to giver \d+ yd, giver to partner \d+ yd, giver to route \d+ yd$/);
   assert.equal(out.hints, true);
 });

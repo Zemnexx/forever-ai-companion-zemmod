@@ -1289,7 +1289,7 @@ test('zones: a far, thin low-level zone is not chosen over a near rich one', () 
   assert.deepEqual(out, [['Tanaris', true, 'lower'], ['Desolace', false, 'thin']]);
 });
 
-test('zones: what is at hand in the current zone comes first; its harder quests wait while a lower zone is in the plan', () => {
+test('zones: the owner\'s example: what is at hand in the current zone comes first; a not-started quest 2 levels above waits for a lower zone close by', () => {
   const out = json(`
     LEVEL = 45
     LOG = {}
@@ -1309,7 +1309,7 @@ test('zones: what is at hand in the current zone comes first; its harder quests 
   assert.deepEqual(out.order.slice(0, 3).sort(), ['o5402', 't5401', 't5402']);
   assert.ok(out.order.slice(3).every((id) => /^[ot]55/.test(id)), out.order.join());
   assert.equal(out.hard, false);
-  assert.deepEqual(out.waiting, { zone: 'Tanaris', n: 1, after: 'Thousand Needles' });
+  assert.deepEqual(out.waiting, { zone: 'Tanaris', n: 1, after: 'Thousand Needles', mid: 43, travel: 2907, quests: ['o5403 (47, +2)'] });
   assert.match(out.line, /Harder quests here wait: 1 in Tanaris, until after Thousand Needles\./);
 });
 

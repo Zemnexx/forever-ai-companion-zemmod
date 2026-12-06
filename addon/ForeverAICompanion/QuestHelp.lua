@@ -1145,8 +1145,8 @@ end
 local function questNeeds(db, id, step)
   local Q = db.quest
   if type(get(Q, id, "name")) ~= "string" then return nil end
-  local obj = get(Q, id, "objectives")
-  obj = type(obj) == "table" and obj or {}
+  local rawObj = get(Q, id, "objectives")
+  local obj = type(rawObj) == "table" and rawObj or {}
   local targets, seen = {}, {}
   local function add(t)
     if t and t.name and not seen[t.key] and #targets < QuestHelp.NEED_TARGETS then
@@ -1170,6 +1170,12 @@ local function questNeeds(db, id, step)
   local zone = workZone(targets, home and home > 0 and home or nil)
   local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil }
   for _, t in ipairs(targets) do t.clusters = nil end
+  -- For the diagnostics: what "objectives" was, and, with no target read,
+  -- the types found at the places this reads, so a different layout shows.
+  need.objType = type(rawObj)
+  if #targets == 0 then
+    need.objTypes = string.format("1=%s 2=%s 3=%s 5=%s", type(obj[1]), type(obj[2]), type(obj[3]), type(obj[5]))
+  end
   local nextQuest = num(get(Q, id, "nextQuestInChain")) or 0
   if nextQuest ~= 0 then need.next, need.nextName = nextQuest, nameOf(Q, nextQuest) end
   local pre = {}
@@ -1179,6 +1185,14 @@ local function questNeeds(db, id, step)
   need.pre = pre
   need.finisher = finisher(db, id)
   return need
+end
+
+-- Whether QuestieDB's item entity is there (LibQuestieDB.Item or ItemDB):
+-- without it, an item to collect has no source and no place.
+function QuestHelp.HasItemEntity()
+  local db = database()
+  local item = db and db.item
+  return type(item) == "table" and type(item.Get) == "function" or false
 end
 
 -- The keys a need's work touches: its targets' and the creatures or objects

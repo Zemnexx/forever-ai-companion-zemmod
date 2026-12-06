@@ -75,6 +75,7 @@ function RouteUI:ViewData()
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
   if r.waiting then left[#left + 1] = string.format(L.ROUTE_WAITING, r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
+  left[#left + 1] = Route.ElsewhereText(r)
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
   if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
