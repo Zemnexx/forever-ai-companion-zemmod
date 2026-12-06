@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.10.0 (addon 1.18.8)
+
+The AI Quest Route joins the working branch, next to the Armory. It is a feature of the main addon and the app; `main` does not carry it.
+
+### Added
+
+- **AI Quest Route.** A new button in the window's top bar (or `/ia route`) plans about an hour of questing from where you stand: an ordered list of steps (pick up, do the objectives, turn in, fly, go to a zone) that check themselves off as you play, with a small tracker that stays on screen.
+  - **Two orders.** The addon orders the stops by itself at once. The AI is then asked for a better order, with a short reason and directions for each step. Its answer is checked before it is shown: anything it invents is dropped, the order within a quest is repaired, and a flight you can take is put in if it left one out. Without an answer the addon's own order stays.
+  - **Step details.** Click a step for the quest's own text and your progress, where it is, the direction and distance from you, a flight that shortens the way, and how to get there. "Show on map" points the game's waypoint at it; the current step sets it by itself.
+  - **Around your level.** Quests more than two levels above you are left out until you are closer (the limit can be changed), like group, elite, dungeon, raid and grey quests unless you turn them on. What gets a place in the route is decided by the experience for the effort.
+  - **Zones in order.** The zone you are in first for what is at hand, then the zones worth a trip, lowest content first, one zone at a time. "Zones ahead" shows the order and why.
+  - **It follows you.** A step done out of order, a quest picked up or abandoned, or going somewhere else re-sorts the remaining steps around you, without asking the AI again. Skipping a pick-up also skips that quest's later steps.
+  - What can be picked up and the zone outlook need Questie's QuestieDB; without it the route covers the quests in your log.
+- The route's request to the AI has its own room for an answer (`route.maxTokens`), apart from the chat's, and an answer that was cut off is recognized and asked for again once, shorter.
+
+### Fixed
+
+- **A quest is grey when the game says so.** The list of quests you can pick up used its own rule for "too low to be worth it", which kept quests the game already draws grey. It now asks the game the way the game's own level colours are decided.
+
+Tried in the game by the owner while it was built (the views, the tracker, the check-offs, the waypoint, the AI's order, routes over several days); each change was tested against a stand-in for the game before that.
+
 ## 2.9.0 (addon 1.17.2)
 
 Carries the main addon 1.17.2 from `main`: the AI sees your real spell ranks (described under 2.2.0, where `main` has it).

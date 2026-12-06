@@ -60,8 +60,8 @@ export function anthropicWebTools(model) {
 // Above this many output tokens an answer counts as long. The Claude API
 // streams a long one: it can take many minutes, longer than a request that
 // sends nothing back may stay open, and the SDK asks for streaming there.
-// Claude Code is told the limit, since its own is lower. At or below it
-// (every chat question) nothing changes.
+// Claude Code is told the limit from this many up (claudeCodeEnv: the route
+// asks for exactly this many). Below it (every chat question) nothing changes.
 export const LONG_ANSWER_TOKENS = 16000;
 
 async function anthropic(cfg, system, messages) {
@@ -128,10 +128,21 @@ export async function askClaudeApi(Anthropic, cfg, system, messages) {
   }
   // With web search the answer comes in several text blocks (one per citation).
   let text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
-  // Cut off by the output limit: the chat shows it, and the Armory is told.
+  // Cut off by the output limit: the chat shows it with "[...]", and the
+  // Armory and the route are told (truncated is only there when true).
   const truncated = response.stop_reason === 'max_tokens';
   if (truncated) text += ' [...]';
   return { text, model: response.model, usage, ...(truncated ? { truncated } : {}) };
+}
+
+// An output limit for the OpenAI-compatible API, only when one is set (the
+// chat sends none, so the server's own applies). OpenAI's own API takes
+// max_completion_tokens (its reasoning models refuse max_tokens); Gemini,
+// Ollama, LM Studio and OpenRouter take max_tokens.
+export function openaiLimit(c) {
+  const n = Number(c?.maxTokens);
+  if (!Number.isFinite(n) || n <= 0) return {};
+  return /(^|\/\/)api\.openai\.com(\/|$)/.test(String(c.baseUrl || '')) ? { max_completion_tokens: n } : { max_tokens: n };
 }
 
 async function openaiCompatible(cfg, system, messages) {
@@ -140,7 +151,7 @@ async function openaiCompatible(cfg, system, messages) {
   const res = await fetch(`${c.baseUrl.replace(/\/$/, '')}/chat/completions`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
-    body: JSON.stringify({ model: c.model, messages: [{ role: 'system', content: system }, ...messages] }),
+    body: JSON.stringify({ model: c.model, messages: [{ role: 'system', content: system }, ...messages], ...openaiLimit(c) }),
     signal: AbortSignal.timeout(cfg.timeoutMs),
   });
   if (res.status === 401 || res.status === 403 || (res.status === 400 && /api[_ ]?key/i.test(await res.clone().text()))) {
@@ -151,11 +162,17 @@ async function openaiCompatible(cfg, system, messages) {
   const json = await res.json();
   const choice = json.choices?.[0];
   const text = choice?.message?.content;
-  if (!text) throw err('noText');
+  // "length": the output limit (the one sent, or the server's own when none
+  // is) ended the answer.
+  const truncated = choice?.finish_reason === 'length';
+  if (!text) {
+    // Nothing left after the reasoning: the route asks again for less.
+    if (truncated) { const e = err('noText'); e.truncated = true; throw e; }
+    throw err('noText');
+  }
   const u = json.usage;
   const usage = u ? tokenUsage(u.prompt_tokens, u.prompt_tokens_details?.cached_tokens, u.completion_tokens) : null;
-  // "length": the output limit (the server's own, none is sent) ended the answer.
-  return { text, model: json.model || c.model, usage, ...(choice.finish_reason === 'length' ? { truncated: true } : {}) };
+  return { text, model: json.model || c.model, usage, ...(truncated ? { truncated } : {}) };
 }
 
 // env: variables added to the child's own (null = just the app's).
@@ -219,12 +236,13 @@ export function claudeCodeArgs(c, systemFile, shell, { webSearch = false } = {})
   return args;
 }
 
-// What Claude Code is given besides its arguments: a long answer's limit, since
-// its own output limit is lower than what the Armory asks for. Nothing for a
-// chat question.
+// What Claude Code is given besides its arguments: its output limit, taken
+// from the environment (CLAUDE_CODE_MAX_OUTPUT_TOKENS), for a long answer
+// (the route's, the Armory's: its own limit is lower than what the Armory asks
+// for). Nothing for a chat question or the Armory's short id lookup.
 export function claudeCodeEnv(c) {
   const limit = Math.round(Number(c?.maxTokens) || 0);
-  return limit > LONG_ANSWER_TOKENS ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(limit) } : null;
+  return limit >= LONG_ANSWER_TOKENS ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(limit) } : null;
 }
 
 // "claude-sonnet-5-5" -> "Claude Sonnet 5.5"
@@ -266,13 +284,17 @@ async function claudeCode(cfg, system, messages) {
     if (/not logged in|\/login/i.test(json.result || '')) {
       throw err('claudeSignedOut');
     }
-    throw err('claudeError', { error: json.result || 'error' });
+    const e = err('claudeError', { error: json.result || 'error' });
+    // "Claude's response exceeded the N output token maximum."
+    if (/output token maximum/i.test(json.result || '')) e.truncated = true;
+    throw e;
   }
   const used = Object.keys(json.modelUsage || {})[0];
   return {
     text: json.result,
     model: used ? `${prettyModel(used)} · ${t('yourSubscription')}` : t('yourClaudeSubscription'),
     usage: claudeCodeUsage(json),
+    ...(json.stop_reason === 'max_tokens' ? { truncated: true } : {}),
   };
 }
 

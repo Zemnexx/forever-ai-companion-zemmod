@@ -40,6 +40,65 @@ local floor, abs, sqrt, huge = math.floor, math.abs, math.sqrt, math.huge
 
 local function now() return debugprofilestop and debugprofilestop() or GetTime() * 1000 end
 local function num(v) return type(v) == "number" and v or nil end
+
+-- A quest's difficulty band, one rule for everything (the grey filter here
+-- and in the route, the level colour, the words, the experience estimate):
+-- the game's own (DifficultyUtil.GetRelativeDifficultyColor in this client):
+-- 5 or more levels above "impossible" (red), 3-4 above "verydifficult"
+-- (orange), up to 4 below "difficult" (yellow), then "standard" (green)
+-- while no more levels below than the trivial range, then "trivial" (grey).
+-- The trivial range is the game's: UnitQuestTrivialLevelRange("player"),
+-- else GetQuestGreenRange(), else 8. Where the client has
+-- GetQuestDifficultyColor, a quest it draws in the trivial colour is grey
+-- and one it draws otherwise is not: the game's colour wins.
+QuestHelp.TRIVIAL_DEFAULT = 8
+
+function QuestHelp.TrivialRange()
+  if UnitQuestTrivialLevelRange then
+    local ok, v = pcall(UnitQuestTrivialLevelRange, "player")
+    if ok and num(v) then return v, "UnitQuestTrivialLevelRange" end
+  end
+  if GetQuestGreenRange then
+    local ok, v = pcall(GetQuestGreenRange)
+    if ok and num(v) then return v, "GetQuestGreenRange" end
+  end
+  return QuestHelp.TRIVIAL_DEFAULT, "default"
+end
+
+-- Is this colour the game's trivial (grey) quest colour? nil when the game
+-- can't say.
+local function gameSaysTrivial(questLevel)
+  if not GetQuestDifficultyColor then return nil end
+  local trivial = type(QuestDifficultyColors) == "table" and QuestDifficultyColors.trivial
+  if type(trivial) ~= "table" or not num(trivial.r) then return nil end
+  local ok, c = pcall(GetQuestDifficultyColor, questLevel)
+  if not ok or type(c) ~= "table" or not num(c.r) then return nil end
+  return math.abs(c.r - trivial.r) < 0.01 and math.abs(c.g - trivial.g) < 0.01 and math.abs(c.b - trivial.b) < 0.01
+end
+
+-- "impossible", "verydifficult", "difficult", "standard" or "trivial".
+-- playerLevel: the character's by default (the game's colour is only asked
+-- about the character's own level).
+function QuestHelp.Band(questLevel, playerLevel)
+  local own = num(UnitLevel and UnitLevel("player"))
+  local p = num(playerLevel) or own or questLevel
+  local d = questLevel - p
+  local band
+  if d >= 5 then band = "impossible"
+  elseif d >= 3 then band = "verydifficult"
+  elseif d >= -4 then band = "difficult"
+  elseif -d <= (QuestHelp.TrivialRange()) then band = "standard"
+  else band = "trivial" end
+  if p == own and (band == "standard" or band == "trivial") then
+    local game = gameSaysTrivial(questLevel)
+    if game == true then band = "trivial" elseif game == false then band = "standard" end
+  end
+  return band
+end
+
+function QuestHelp.IsGrey(questLevel, playerLevel)
+  return num(questLevel) ~= nil and questLevel > 0 and QuestHelp.Band(questLevel, playerLevel) == "trivial"
+end
 local function round1(v) return floor(v * 10 + 0.5) / 10 end
 
 -- QuestieDB's entities, when it is installed and speaks this API version.
@@ -218,9 +277,7 @@ local function player(db)
   p.log, p.logZones = questLog()
   p.gate = db and questieGate() or nil
   p.here = continentNames()
-  -- Grey quests (little experience) are left out.
-  local green = GetQuestGreenRange and num(GetQuestGreenRange())
-  p.minQuestLevel = p.level - (green or 8)
+  -- Grey quests (little experience) are left out (QuestHelp.IsGrey).
   p.zone = GetRealZoneText and GetRealZoneText() or nil
   if C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition then
     local map = C_Map.GetBestMapForUnit("player")
@@ -404,7 +461,9 @@ local function available(db, id, p, area)
   local maxLevel = num(get(Q, id, "requiredMaxLevel")) or 0
   if maxLevel > 0 and p.level > maxLevel then return nil end
   local level = num(get(Q, id, "questLevel")) or 0
-  if level > 0 and (level < p.minQuestLevel or level - p.level >= QuestHelp.RED) then return nil end
+  -- Grey quests are left out, unless the route asks to see them (marked).
+  local grey = level > 0 and QuestHelp.IsGrey(level, p.level)
+  if (grey and not p.keepGrey) or (level > 0 and level - p.level >= QuestHelp.RED) then return nil end
   local races = num(get(Q, id, "requiredRaces")) or 0
   if races ~= 0 and not (p.raceBit and hasBit(races, p.raceBit)) then return nil end
   local classes = num(get(Q, id, "requiredClasses")) or 0
@@ -454,7 +513,7 @@ local function available(db, id, p, area)
   if not giver then return nil end
   return {
     id = id, name = name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
-    giver = giver.name, at = giver.at, dist = giver.dist,
+    giver = giver.name, at = giver.at, dist = giver.dist, grey = grey or nil,
   }
 end
 
@@ -559,7 +618,7 @@ local function questStatus(db, id, p)
   if #why == 0 and p.gate and not p.gate(id) then add("Questie hides it (not on this server, or you hid it)") end
   if #why > 0 then s.status, s.why = "notYet", why return s end
   s.status = "available"
-  if level > 0 and level < p.minQuestLevel then s.color = "grey"
+  if level > 0 and QuestHelp.IsGrey(level, p.level) then s.color = "grey"
   elseif level > 0 and level - p.level >= QuestHelp.RED then s.color = "red" end
   local giver = questGiver(db, id, p, zone)
   if giver then
@@ -831,4 +890,172 @@ function QuestHelp:ForQuestion(text, yield, linked)
   end
   if #zones == 0 and #quests == 0 then return nil end
   return { zones = #zones > 0 and zones or nil, quests = #quests > 0 and quests or nil }
+end
+
+-- For the quest route (Route.lua) ------------------------------------------------
+
+-- Questie's own QuestieDB module, when Questie is loaded (internal to Questie:
+-- every use is guarded).
+local function questieModule()
+  if type(QuestieLoader) ~= "table" or type(QuestieLoader.ImportModule) ~= "function" then return nil end
+  local ok, mod = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieDB")
+  return ok and type(mod) == "table" and mod or nil
+end
+
+-- The game's quest tags (Enum.QuestTag) the route leaves out by default.
+local TAG_KIND = { [1] = "group", [62] = "raid", [81] = "dungeon", [85] = "dungeon", [88] = "raid", [89] = "raid" }
+
+-- What kind of quest it is, for the route: "raid", "dungeon", "group",
+-- "elite", or nil for a normal one. The game's quest tag first (it knows the
+-- quests in the log, and may know others), then the quest log's suggested
+-- group size, then Questie's own checks when Questie is loaded.
+function QuestHelp.Kind(id, suggestedGroup)
+  if C_QuestLog and C_QuestLog.GetQuestTagInfo then
+    local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)
+    if ok and type(tag) == "table" then
+      if TAG_KIND[tag.tagID] then return TAG_KIND[tag.tagID] end
+      if tag.isElite then return "elite" end
+    end
+  end
+  if num(suggestedGroup) and suggestedGroup > 1 then return "group" end
+  local mod = questieModule()
+  if not mod then return nil end
+  if type(mod.GetQuestTagInfo) == "function" then
+    local ok, tagId = pcall(mod.GetQuestTagInfo, id)
+    if ok and TAG_KIND[tagId] then return TAG_KIND[tagId] end
+  end
+  if type(mod.IsRaidQuest) == "function" then
+    local ok, yes = pcall(mod.IsRaidQuest, id)
+    if ok and yes == true then return "raid" end
+  end
+  if type(mod.IsDungeonQuest) == "function" then
+    local ok, yes = pcall(mod.IsDungeonQuest, id)
+    if ok and yes == true then return "dungeon" end
+  end
+  return nil
+end
+
+-- Who a quest is handed in to and where (QuestieDB's finishedBy: NPCs, then
+-- objects), in the quest's own zone when they stand there.
+local function finisher(db, id)
+  local by = get(db.quest, id, "finishedBy")
+  if type(by) ~= "table" then return nil end
+  local area = num(get(db.quest, id, "zoneOrSort"))
+  local function place(name, spawns)
+    local zone, x, y = spawnIn(spawns, area)
+    if type(name) == "string" and zone and x then
+      return { name = name, at = { zone = (index and index.names[zone]) or areaName(zone), x = round1(x), y = round1(y) } }
+    end
+  end
+  for _, npc in ipairs(list(by[1])) do
+    local f = place(get(db.npc, npc, "name"), get(db.npc, npc, "spawns"))
+    if f then return f end
+  end
+  for _, object in ipairs(list(by[2])) do
+    local f = place(get(db.object, object, "name"), get(db.object, object, "spawns"))
+    if f then return f end
+  end
+end
+
+-- Where a quest is handed in (for a quest picked up after the route was
+-- planned): { name, at = { zone, x, y } } or nil without QuestieDB.
+function QuestHelp.Finisher(id)
+  local db = database()
+  return db and finisher(db, id) or nil
+end
+
+QuestHelp.ROUTE_HERE = 15     -- quests to pick up in the current zone, for the route
+QuestHelp.ROUTE_ZONES = 4     -- other zones the quest log points to...
+QuestHelp.ROUTE_PER_ZONE = 6  -- ...and quests to pick up in each
+
+-- The quests the route can pick up: in the current zone and the zones the
+-- quest log points to, grey ones included and marked (the route decides),
+-- each with its kind (QuestHelp.Kind); and where each quest in the log is
+-- handed in. nil without QuestieDB, or before its index is built (the first
+-- seconds after login). yield: called between pieces of work.
+function QuestHelp:ForRoute(yield)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  local area = currentArea(p)
+  p.area = area
+  local zones = {}
+  local function add(a, max)
+    local z = zoneList(db, a, p, max, yield)
+    if not z then return false end
+    for _, q in ipairs(z.quests) do q.kind = QuestHelp.Kind(q.id) end
+    zones[#zones + 1] = z
+    return true
+  end
+  if area then add(area, self.ROUTE_HERE) end
+  local others = 0
+  for _, header in ipairs(nearestZones(p)) do
+    local a = areaFor(header)
+    if a and a ~= area and others < self.ROUTE_ZONES and add(a, self.ROUTE_PER_ZONE) then others = others + 1 end
+  end
+  local finishers = {}
+  for id in pairs(p.log) do
+    finishers[id] = finisher(db, id)
+    yield()
+  end
+  return { zones = zones, finishers = finishers }
+end
+
+QuestHelp.OUTLOOK_ROWS = 6 -- quests to pick up returned for each zone of the outlook
+
+-- The zone outlook for the route (Route.Outlook): for each zone named in
+-- `names` (the character's continent), the quests this character can pick
+-- up there now, within the route's options. opts: { cap = levels above the
+-- character at most (0 = any), grey = keep grey quests, group = keep group,
+-- elite, dungeon and raid quests }. Returns { [zone name] = { n, levels =
+-- sorted list, rows = the OUTLOOK_ROWS nearest the character's level (as
+-- ForRoute gives them) } }, or nil without QuestieDB or its index. Runs a
+-- little per frame (yield), like the rest of QuestHelp.
+function QuestHelp:ZoneOutlook(yield, names, opts)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  opts = opts or {}
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = opts.grey and true or false
+  p.area = currentArea(p)
+  local out = {}
+  local n = 0
+  for area, ids in pairs(index.byArea) do
+    local name = index.names[area]
+    if name and names and names[name] then
+      local rows = {}
+      for i, id in ipairs(ids) do
+        local row = available(db, id, p, area)
+        if row then
+          local tooHard = (opts.cap or 0) > 0 and row.level and row.level - p.level > opts.cap
+          if not tooHard then
+            row.kind = QuestHelp.Kind(id)
+            if opts.group or not row.kind then rows[#rows + 1] = row end
+          end
+        end
+        if i % 10 == 0 then yield() end
+      end
+      if #rows > 0 then
+        local levels = {}
+        for _, row in ipairs(rows) do levels[#levels + 1] = row.level or p.level end
+        table.sort(levels)
+        local function gap(r) return abs((r.level or p.level) - p.level) end
+        table.sort(rows, function(a, b)
+          if gap(a) ~= gap(b) then return gap(a) < gap(b) end
+          return a.name < b.name
+        end)
+        local keep = {}
+        for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
+        out[name] = { n = #rows, levels = levels, rows = keep, area = area }
+      end
+    end
+    n = n + 1
+    if n % 5 == 0 then yield() end
+  end
+  return out
 end

@@ -615,7 +615,10 @@ function Core:Ask(question, extra, chatId, listen, again)
   -- Asking in combat is allowed, typed or by voice: the window then warns the
   -- player to keep an eye on the game, or dims, as chosen in the options (see
   -- Combat in UI.lua and Fade.lua). A resend never opens the window.
-  if not compact and not again then ns.UI:Show() end
+  if not compact and not again then
+    ns.UI:Show()
+    ns.UI:ShowChat() -- the answer shows in the chat, not behind the Route view
+  end
 
   if self.working or ns.Uplink.busy then
     say(L.WAIT_PREVIOUS)
@@ -984,6 +987,7 @@ local COMMANDS = {
   button = "button", boton = "button", ["botón"] = "button",
   sound = "sound", sonido = "sound",
   assistant = "assistant", asistente = "assistant",
+  route = "route", ruta = "route",
   help = "help", ayuda = "help",
 }
 Core.COMMANDS = COMMANDS
@@ -1030,6 +1034,9 @@ SlashCmdList.FOREVERAICOMPANION = function(msg)
   elseif cmd == "assistant" and (rest == "fizzi" or rest == "rizzik") then
     ns.Personas:Set(rest)
     chat(string.format(L.NOW_YOUR_ASSISTANT, ns.Personas:Current().name))
+  elseif cmd == "route" then
+    -- The quest route (Route.lua): /ia route [plan | local | skip | unskip | tracker | lock | clear | status].
+    if ns.Route then ns.Route:Command(rest, chat) else chat(L.ROUTE_RESTART) end
   elseif cmd == "help" and rest == "" then
     chat(L.HELP)
   else

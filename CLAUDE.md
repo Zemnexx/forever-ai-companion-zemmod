@@ -10,10 +10,11 @@ Standing rules from the owner of this fork. They apply to every session on this 
 
 ## Branches
 
-- **`main`** is the released app, without the Armory. It is only updated when the owner asks.
-- **`armory-addon`** is `main` plus the Armory: the plugin API in the main addon, `companion/src/armory` in the app, and the copy of the Armory addon the app carries. Armory work goes there. The Armory addon itself lives in its own repository (`Zemnexx/forever-ai-companion-armory`, branch `work-branch`).
-- **A change that is not about the Armory** (the app, the main addon, the guides) goes on a branch made from `main`. When the owner has it merged to `main`, `main` is merged into `armory-addon` so the Armory branch never misses a core change. Nothing flows from `armory-addon` to `main` until the owner decides the Armory is ready; then `armory-addon` is merged into `main` and there is one line.
-- **One working session.** This repository and the Armory's are worked on from a single session, so a change on one branch is known when the other is touched. A session that finds a branch it does not know asks the owner before building on it or deleting it.
+- **`armory-addon`** is the one working branch. It holds everything: the core app and main addon, the Armory (the plugin API in the main addon, `companion/src/armory` in the app, and the copy of the Armory addon the app carries), and new features of the main addon and the app such as the AI Quest Route. All work goes here, and test builds are made from it. The Armory addon itself lives in its own repository (`Zemnexx/forever-ai-companion-armory`, branch `work-branch`).
+- **`main`** is kept for the core addon and app as they are there: no Armory and no quest route (the owner's decision of 2026-12-06). It is only updated when the owner asks, and nothing is merged into it from `armory-addon` unless the owner says so.
+- **When `main` changes** (the owner or someone else pushes to it), `main` is merged into `armory-addon` so the working branch never misses a core change.
+- **No side branches left standing.** A feature may be built on a short-lived branch, but it is merged into `armory-addon` and the branch deleted when the owner accepts it.
+- **One working session.** This repository and the Armory's are worked on from a single session, so a change in one is known when the other is touched. A session that finds a branch it does not know asks the owner before building on it or deleting it.
 
 ## Delivering a test build
 
@@ -112,8 +113,7 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
 
 From the session that worked on `main` until then. Remove an item when it is settled.
 
-- **Spell ranks (`c412630`, main addon 1.17.2) are not confirmed in the game.** The fix rests on an inference from the owner's data: that Forever's spellbook lists every rank of a spell that costs mana, lowest first. `/ia datos` should show the highest rank under `spells` and a rank on each bar spell. If it still shows Rank 1, the owner runs this and sends what it prints:
-  `/run local n=0 for i=1,300 do local s=C_SpellBook.GetSpellBookItemInfo(i,0) if s and s.name=="Holy Light" then n=n+1 print(i,s.spellID,s.subName,s.itemType) end end print("Holy Light entries:",n)`
+- Spell ranks (`c412630`, main addon 1.17.2): confirmed in the game on 2026-12-04. The owner's `/ia datos` showed the highest ranks under `spells` and a rank on each bar spell. Settled.
 - Whether Forever moves a bar button to a new rank by itself is not known; the AI is given what is on the button.
 - The guide of 2026-11-27 runs in the owner's build, but answers have not been checked against it. It goes stale on 2026-12-18.
 - Not taken up, so not owed: a search count on the dashboard, and dashboard settings for the voice limits. If `talk.maxSeconds` is ever raised past about 35, the addon's 40-second `LISTEN_TIMEOUT` has to rise with it.

@@ -1,0 +1,498 @@
+// The quest route: the app's side of the addon's Route.lua, as a built-in
+// plugin ("route", see plugins.js). The addon sends what it built from the
+// game (Route:Payload): the stops (quests to pick up, objectives, turn-ins,
+// each with its place), the character's position and level, the flight
+// points it knows, the hearthstone and the order it worked out by distance.
+// The AI returns a better order; checkPlan() checks it before it goes back,
+// and the addon checks it again (Route.CheckAnswer).
+//
+// The AI proposes, code checks: a step that names a stop, a flight point or
+// a zone that was not sent is dropped; every quest keeps pick up, objective,
+// turn-in order; the hearthstone stays only for a real long skip; a stop the
+// AI neither used nor left out on purpose is added at the end, marked.
+import { ask as askProvider } from './providers.js';
+import { DEFAULTS } from './config.js';
+import { err, t } from './i18n.js';
+
+export const ROUTE_PLUGIN = 'route';
+export const MAX_STEPS = 25;           // steps in one route: about an hour (as Route.MAX_STEPS)
+export const RETRY_STEPS = 15;         // ...when a first answer was cut off and is asked for again
+export const HEARTH_MIN_YARDS = 3000;  // a hearthstone skip shorter than this is walked or flown
+export const HEARTH_READY_MIN = 5;     // minutes of cooldown still counted as ready
+export const REASON_MAX = 100;         // characters of a step's reason (10 words asked)
+export const ADVICE_MAX = 320;         // characters of the advice
+export const HOW_MAX = 220;            // characters of a step's "how to get there"
+export const MAX_LEFT_OUT = 20;
+export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
+export const FLY_CUT = 1 / 3;          // a leg into another zone needs a flight when one cuts the ground distance by a third
+
+const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
+
+// The AI's answer is one JSON object, but not every provider can be made to
+// return only JSON (the subscriptions run as plain chat): the biggest object
+// that parses is dug out of whatever came back.
+function firstObject(text, from = 0) {
+  const start = text.indexOf('{', from);
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (c === '\\') escaped = true;
+      else if (c === '"') inString = false;
+    } else if (c === '"') inString = true;
+    else if (c === '{') depth++;
+    else if (c === '}') {
+      depth--;
+      if (depth === 0) return { text: text.slice(start, i + 1), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+// True when `text` opens an object it never closes: what an answer cut off
+// in the middle of its JSON looks like.
+export function opensUnclosed(text) {
+  const s = String(text || '');
+  for (let at = 0; s.indexOf('{', at) >= 0;) {
+    const found = firstObject(s, at);
+    if (!found) return true;
+    at = found.end;
+  }
+  return false;
+}
+
+export function extractJson(text) {
+  const s = String(text || '');
+  let best = null;
+  let at = 0;
+  for (let n = 0; n < 20; n++) {
+    const found = firstObject(s, at);
+    if (!found) break;
+    at = found.end;
+    for (const candidate of [found.text, found.text.replace(/,(\s*[}\]])/g, '$1')]) {
+      try {
+        const value = JSON.parse(candidate);
+        if (value && typeof value === 'object' && !Array.isArray(value) && (!best || found.text.length > best.size)) {
+          best = { value, size: found.text.length };
+        }
+        break;
+      } catch { /* the trailing-comma copy, then the next object */ }
+    }
+  }
+  return best ? best.value : null;
+}
+
+const list = (v) => (Array.isArray(v) ? v : []);
+
+// Plain text the player reads in the game: no escape codes, markup or
+// control characters, cut at a word with "..." past `max`.
+export function plainText(v, max) {
+  if (typeof v !== 'string') return '';
+  let s = v.replace(/\|c[0-9a-fA-F]{8}/g, '').replace(/\|r/g, '').replace(/\|/g, '').replace(/\{\{|\}\}/g, '').replace(/[*_`#]/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max - 3);
+  const space = cut.lastIndexOf(' ');
+  s = `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,;:.(-]+$/, '')}...`;
+  return s;
+}
+
+// Yards between two places with world positions (c = continent), or null.
+export function yards(a, b) {
+  if (!a || !b || a.c == null || b.c == null || a.wx == null || b.wx == null) return null;
+  if (a.c !== b.c) return Infinity;
+  return Math.hypot(a.wx - b.wx, a.wy - b.wy);
+}
+
+// Prerequisites inside a route: the pickup before the objective; the
+// objective (or else the pickup) before the turn-in.
+function prerequisite(stops) {
+  const byQuest = new Map();
+  for (const s of stops.values()) {
+    if (!byQuest.has(s.quest)) byQuest.set(s.quest, {});
+    byQuest.get(s.quest)[s.kind] = s.id;
+  }
+  return (s) => {
+    const q = byQuest.get(s.quest) || {};
+    if (s.kind === 'objective') return q.pickup;
+    if (s.kind === 'turnin') return q.objective || q.pickup;
+    return undefined;
+  };
+}
+
+// Every step after the one it needs, the rest of the order kept. Returns
+// { steps, moved }.
+export function repairOrder(steps, stops) {
+  const prereq = prerequisite(stops);
+  const inRoute = new Set(steps.filter((s) => s.stop).map((s) => s.stop));
+  const out = [];
+  const emitted = new Set();
+  const waiting = new Map();
+  let moved = 0;
+  const emit = (st) => {
+    out.push(st);
+    if (!st.stop) return;
+    emitted.add(st.stop);
+    const w = waiting.get(st.stop) || [];
+    waiting.delete(st.stop);
+    for (const x of w) emit(x);
+  };
+  for (const st of steps) {
+    const s = st.stop && stops.get(st.stop);
+    const p = s && prereq(s);
+    if (p && inRoute.has(p) && !emitted.has(p)) {
+      if (!waiting.has(p)) waiting.set(p, []);
+      waiting.get(p).push(st);
+      moved++;
+    } else {
+      emit(st);
+    }
+  }
+  return { steps: out, moved };
+}
+
+// The place a step leads to.
+function placeOf(st, plan, stops, flights) {
+  if (st.stop) return stops.get(st.stop);
+  if (st.kind === 'fly') return flights.get(st.to);
+  if (st.kind === 'hearth') return plan.hearth;
+  if (st.kind === 'travel') return { zone: st.zone };
+  return null;
+}
+
+// Why a hearthstone step at i can't stay, or null. Rules: the hearthstone
+// must be ready (HEARTH_READY_MIN minutes of cooldown at most) and its bind
+// place known; it must be a long skip: from another zone than the bind
+// point's, and HEARTH_MIN_YARDS or more away or on another continent (with
+// world positions to measure; without them it is not kept); what follows it
+// at the bind point must not be only turn-ins (handing quests in is left to
+// the player) nor nothing; and once per route (its cooldown is an hour).
+export function hearthProblem(steps, i, plan, stops, flights, usedBefore) {
+  const h = plan.hearth;
+  if (usedBefore) return 'hearthstone used already';
+  if (!h || h.missing || typeof h.cooldownMin !== 'number' || h.cooldownMin > HEARTH_READY_MIN) return 'hearthstone not ready';
+  if (!h.zone) return 'bind place unknown';
+  let from = null;
+  for (let j = i - 1; j >= 0 && !from; j--) {
+    const p = placeOf(steps[j], plan, stops, flights);
+    if (p && p.wx != null) from = p;
+  }
+  from = from || plan.at;
+  if (from?.zone && from.zone === h.zone) return 'not a long skip';
+  const d = yards(from, h);
+  if (d == null || d < HEARTH_MIN_YARDS) return 'not a long skip';
+  let quests = 0;
+  let turnins = 0;
+  for (let j = i + 1; j < steps.length; j++) {
+    const p = steps[j].stop && stops.get(steps[j].stop);
+    if (!p || p.zone !== h.zone) break;
+    quests++;
+    if (steps[j].kind === 'turnin') turnins++;
+  }
+  if (quests === 0) return 'nothing to do at the bind point';
+  if (turnins === quests) return 'only turn-ins at the bind point';
+  return null;
+}
+
+// The known flight point nearest a place (with world positions), or null.
+function nearestKnown(flights, p) {
+  let best = null;
+  let bestD = Infinity;
+  for (const f of flights.values()) {
+    const d = yards(p, f);
+    if (d != null && d < bestD) { best = f; bestD = d; }
+  }
+  return best ? { f: best, d: bestD } : null;
+}
+
+// A ground leg into another zone where a flight between two known flight
+// points cuts the distance by FLY_CUT (the addon's own rule for its local
+// order, Route.FlightOption): the fly step is put in before it, marked as
+// added. Returns { steps, added }.
+export function addMissingFlights(steps, plan, stops, flights) {
+  const out = [];
+  let added = 0;
+  let at = plan?.at || null;
+  for (const st of steps) {
+    const p = st.stop ? stops.get(st.stop) : null;
+    const prev = out[out.length - 1];
+    if (p && at && at.zone && p.zone && at.zone !== p.zone && prev?.kind !== 'fly') {
+      const d = yards(at, p);
+      const a = nearestKnown(flights, at);
+      const b = nearestKnown(flights, p);
+      if (d != null && Number.isFinite(d) && d >= FLY_MIN && a && b && a.f.id !== b.f.id && a.d + b.d <= d * (1 - FLY_CUT)) {
+        const fly = { kind: 'fly', from: Number(a.f.id), to: Number(b.f.id), added: true };
+        // Before a walk into that zone, if the AI had one there.
+        if (prev?.kind === 'travel' && prev.zone === p.zone) out.splice(out.length - 1, 0, fly);
+        else out.push(fly);
+        added++;
+      }
+    }
+    out.push(st);
+    if (p && p.wx != null) at = p;
+    else if (st.kind === 'fly') at = flights.get(st.to) || at;
+    else if (st.kind === 'hearth' && plan?.hearth?.wx != null) at = plan.hearth;
+  }
+  return { steps: out, added };
+}
+
+// Code's zone order (the outlook's zones in this route): a quest step done
+// in a zone after a later zone's is moved back into code's order, with the
+// travel or flight steps that led to it. A zone whose stops the AI left out
+// (with a reason) is simply absent, so it doesn't count. Returns { steps, moved }.
+export function repairZoneOrder(steps, plan, stops) {
+  const rankOf = new Map(list(plan?.zoneOutlook).filter((z) => z && z.inRoute && Number.isFinite(Number(z.order))).map((z) => [z.zone, Number(z.order)]));
+  if (!rankOf.size) return { steps, moved: 0 };
+  const groups = [];
+  let lead = [];
+  let last = 0;
+  for (const st of steps) {
+    const s = st.stop ? stops.get(st.stop) : null;
+    if (!s) { lead.push(st); continue; }
+    const rank = Number.isFinite(Number(s.zoneOrder)) ? Number(s.zoneOrder) : rankOf.get(s.zone) ?? last;
+    last = rank;
+    groups.push({ steps: [...lead, st], rank, i: groups.length });
+    lead = [];
+  }
+  let ordered = true;
+  for (let i = 1; i < groups.length; i++) if (groups[i].rank < groups[i - 1].rank) ordered = false;
+  if (ordered) return { steps, moved: 0 };
+  const sorted = [...groups].sort((a, b) => a.rank - b.rank || a.i - b.i);
+  const moved = sorted.filter((g, i) => g.i !== i).length;
+  return { steps: [...sorted.flatMap((g) => g.steps), ...lead], moved };
+}
+
+// Checks the AI's answer against what was sent. Returns { steps, leftOut,
+// advice, dropped: [{ why, n }] }.
+export function checkPlan(answer, plan) {
+  const stops = new Map(list(plan?.stops).filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
+  const flights = new Map(list(plan?.flights).filter((f) => f && Number.isFinite(Number(f.id))).map((f) => [Number(f.id), f]));
+  const zones = new Map();
+  const addZone = (z) => { if (typeof z === 'string' && z) zones.set(z.toLowerCase(), z); };
+  for (const s of stops.values()) addZone(s.zone);
+  for (const f of flights.values()) addZone(f.zone);
+  addZone(plan?.at?.zone);
+  addZone(plan?.hearth?.zone);
+
+  const dropped = new Map();
+  const drop = (why, n = 1) => dropped.set(why, (dropped.get(why) || 0) + n);
+  const reason = (s) => plainText(s?.why ?? s?.reason, REASON_MAX) || undefined;
+  const how = (s) => plainText(s?.how, HOW_MAX) || undefined;
+  const seen = new Set();
+  let steps = [];
+  for (const s of list(answer?.steps).slice(0, MAX_STEPS * 3)) {
+    if (!s || typeof s !== 'object') { drop('not a step'); continue; }
+    const kind = String(s.kind ?? '').toLowerCase();
+    if (s.stop !== undefined && s.stop !== null) {
+      const st = stops.get(String(s.stop));
+      if (!st) drop('unknown stop');
+      else if (seen.has(st.id)) drop('duplicate');
+      else {
+        seen.add(st.id);
+        steps.push({ kind: st.kind, stop: st.id, why: reason(s), how: how(s) });
+      }
+    } else if (kind === 'fly') {
+      const a = flights.get(Number(s.from));
+      const b = flights.get(Number(s.to));
+      if (!a || !b) drop('unknown flight point');
+      else if (a.id === b.id) drop('same flight point');
+      else steps.push({ kind: 'fly', from: Number(a.id), to: Number(b.id), why: reason(s), how: how(s) });
+    } else if (kind === 'hearth') {
+      steps.push({ kind: 'hearth', why: reason(s), how: how(s) });
+    } else if (kind === 'travel') {
+      const zone = typeof s.zone === 'string' && zones.get(s.zone.toLowerCase());
+      if (!zone) drop('unknown zone');
+      else steps.push({ kind: 'travel', zone, why: reason(s), how: how(s) });
+    } else if (QUEST_KINDS.has(kind)) {
+      drop('unknown stop');
+    } else {
+      drop('unknown kind');
+    }
+  }
+
+  // Left out on purpose: kept with the AI's reason. Forgotten: added at the
+  // end, in the addon's local order, marked.
+  const leftOut = [];
+  for (const e of list(answer?.leftOut)) {
+    const id = e && e.stop != null ? String(e.stop) : null;
+    if (id && stops.has(id) && !seen.has(id) && !leftOut.some((x) => x.stop === id) && leftOut.length < MAX_LEFT_OUT) {
+      leftOut.push({ stop: id, why: plainText(e.why ?? e.reason, REASON_MAX) });
+    }
+  }
+  const order = [...list(plan?.localOrder).map((st) => st?.stop).filter(Boolean), ...stops.keys()];
+  let forgotten = 0;
+  for (const id of order) {
+    if (stops.has(id) && !seen.has(id) && !leftOut.some((x) => x.stop === id)) {
+      seen.add(id);
+      steps.push({ kind: stops.get(id).kind, stop: id, added: true });
+      forgotten++;
+    }
+  }
+  if (forgotten) drop('added: not in the AI\'s plan', forgotten);
+
+  const zoned = repairZoneOrder(steps, plan, stops);
+  steps = zoned.steps;
+  if (zoned.moved) drop('zone order repaired', zoned.moved);
+  const repaired = repairOrder(steps, stops);
+  steps = repaired.steps;
+  if (repaired.moved) drop('order repaired', repaired.moved);
+  const flown = addMissingFlights(steps, plan, stops, flights);
+  steps = flown.steps;
+  if (flown.added) drop('flight added', flown.added);
+
+  const out = [];
+  let hearthUsed = false;
+  steps.forEach((st, i) => {
+    const why = st.kind === 'hearth' ? hearthProblem(steps, i, plan, stops, flights, hearthUsed) : null;
+    if (why) { drop(why); return; }
+    if (st.kind === 'hearth') hearthUsed = true;
+    out.push(st);
+  });
+  if (out.length > MAX_STEPS) drop('too many steps', out.length - MAX_STEPS);
+  return {
+    steps: out.slice(0, MAX_STEPS),
+    leftOut,
+    advice: plainText(answer?.advice, ADVICE_MAX) || undefined,
+    dropped: [...dropped].map(([why, n]) => ({ why, n })),
+  };
+}
+
+const LANGUAGE = {
+  en: 'Write "why", "leftOut" reasons and "advice" in English. Use the quest, zone and flight point names exactly as they are in the data.',
+  es: 'Write "why", "leftOut" reasons and "advice" in Spanish (the player\'s game is in Spanish). Use the quest, zone and flight point names exactly as they are in the data (they are the Spanish names the player sees).',
+};
+
+// The instructions for the AI.
+export function buildRouteSystem(lang = 'en') {
+  return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
+- "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known), and "level";
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in;
+- "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
+- "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
+- "localOrder": the order the addon worked out by distance. Improve it.
+- "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options.
+- "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
+- "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
+- "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
+The stops are already limited to about an hour of play near the character.
+
+## Rules
+- Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
+- A quest is picked up before its objective, and its objective is done before it is handed in.
+- Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason. Never leave out handing in a complete quest because of its level.
+- Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
+- Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
+- Group stops that share an area: objectives and turn-ins close together go in one pass.
+- Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
+- For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
+- The distances in the data are straight lines, and zones only connect through certain passes: the way on the ground is longer. When a known flight point is in or near the destination's zone and the leg is long, the route MUST have a "fly" step to it rather than a ground leg.
+- Use the hearthstone only for a real long-distance skip (another zone, far beyond a short ride or flight) when "cooldownMin" is 0, and only when there is quest work to do at the bind point. Never use it just to go back and hand quests in: that is the player's choice.
+- Plan about one hour of play, at most ${MAX_STEPS} steps: the current zone and the nearest zones the quest log points to. If it is time to move on to another zone after this, say which in the advice.
+- In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
+- For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights". A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from. No invented NPCs or places: when unsure, give the direction and what to look for.
+- Leave out stops that do not fit that hour or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
+- ${LANGUAGE[lang] || LANGUAGE.en}
+
+## Answer
+Only one JSON object, no other text:
+{"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"..."}
+Steps, in order:
+- {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"...","how":"..."}
+- {"kind":"fly","from":<flight point id>,"to":<flight point id>,"why":"...","how":"..."}
+- {"kind":"hearth","why":"...","how":"..."}
+- {"kind":"travel","zone":"<a zone name from the data>","why":"...","how":"..."}
+"why": 10 words at most, saying why this step comes here. "how": 35 words at most. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
+}
+
+// The message with the data.
+export function buildRouteMessage(plan, character = {}) {
+  const who = {
+    name: character.name, level: character.level ?? plan.level, class: character.class, race: character.race, faction: character.faction,
+  };
+  return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(plan)}`;
+}
+
+// The chat's AI with the route's own room for an answer and patience
+// (config "route"): the output limit reaches the Claude API (max_tokens), the
+// OpenAI-compatible API (max_completion_tokens or max_tokens, providers.js)
+// and Claude Code (CLAUDE_CODE_MAX_OUTPUT_TOKENS). Codex has no output limit
+// to set: only the timeout applies there. No web search: everything the AI
+// needs is in the data.
+export function routeConfig(cfg = {}) {
+  const r = { ...DEFAULTS.route, ...(cfg.route || {}) };
+  return {
+    ...cfg,
+    webSearch: false,
+    timeoutMs: r.timeoutMs,
+    anthropic: { ...(cfg.anthropic || {}), maxTokens: r.maxTokens },
+    openai: { ...(cfg.openai || {}), maxTokens: r.maxTokens },
+    claudeCode: { ...(cfg.claudeCode || {}), maxTokens: r.maxTokens },
+    codex: { ...(cfg.codex || {}) },
+  };
+}
+
+// What is added to the message when a first answer was cut off.
+export const RETRY_NOTE = `Your previous answer was too long and was cut off. Answer again, shorter: at most ${RETRY_STEPS} steps, "why" of 6 words at most, "how" of 20 words at most, and at most 5 entries in "leftOut".`;
+
+// One line for the app's log about an answer that was not used: enough to
+// tell a cut-off answer from one that was not JSON. Only its end is shown.
+export function unusedLine(reply, attempt) {
+  const text = String(reply?.text || '');
+  const cut = reply?.truncated ? 'yes (the provider said so)' : opensUnclosed(text) ? 'probably (an object never closed)' : 'no';
+  return `Route: answer ${attempt} not used. ${text.length} characters, cut off: ${cut}, ends with: ${text.replace(/[\r\n]+/g, ' ').slice(-120)}`;
+}
+
+const sumUsage = (a, b) => (a && b ? { input: a.input + b.input, cached: a.cached + b.cached, output: a.output + b.output } : a || b || null);
+
+// The plugin: createRoute({ ask }) -> { name, handle(req, env) }. `ask` is
+// the provider call (providers.js), replaceable in tests.
+//
+// At most two requests: when the first answer was cut off by the output limit
+// (the provider said so, or its JSON never closes), it is asked once more
+// for a shorter route; any other unusable answer is not asked again.
+export function createRoute({ ask = askProvider } = {}) {
+  return {
+    name: ROUTE_PLUGIN,
+    async handle(req, env = {}) {
+      const plan = req.context?.route_plan;
+      if (!plan || typeof plan !== 'object' || !Array.isArray(plan.stops)) throw err('routeNoPlan');
+      const lang = env.lang || 'en';
+      const cfg = routeConfig(env.cfg || {});
+      const system = buildRouteSystem(lang);
+      const message = buildRouteMessage(plan, req.context?.character || {});
+      let usage = null;
+      let cutOff = false;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const content = attempt === 1 ? message : `${message}\n\n${RETRY_NOTE}`;
+        let reply;
+        try {
+          reply = await ask(cfg, system, [{ role: 'user', content }], req);
+        } catch (e) {
+          // Claude Code and an OpenAI-compatible API without any text say it as an error.
+          if (!e?.truncated) throw e;
+          reply = { text: '', truncated: true };
+        }
+        usage = sumUsage(usage, reply.usage || null);
+        const json = extractJson(reply.text);
+        if (json && Array.isArray(json.steps)) {
+          const checked = checkPlan(json, plan);
+          const dropped = checked.dropped.reduce((n, d) => n + d.n, 0);
+          if (checked.dropped.length) env.log?.(`Route: the check changed ${dropped}: ${checked.dropped.map((d) => `${d.why} (${d.n})`).join(', ')}`);
+          return {
+            text: t('routePlanned', { steps: checked.steps.length, dropped }),
+            data: checked,
+            model: reply.model,
+            usage,
+          };
+        }
+        env.log?.(unusedLine(reply, attempt));
+        cutOff = !!reply.truncated || opensUnclosed(reply.text);
+        if (!cutOff) break;
+      }
+      throw err(cutOff ? 'routeTooLong' : 'routeUnusable');
+    },
+  };
+}

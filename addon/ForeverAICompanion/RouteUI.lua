@@ -1,0 +1,757 @@
+-- What the player sees of the quest route (Route.lua):
+--   - the Route view, in the Companion window in place of the chat (the
+--     "Route" button in the window's top bar, or /ia route): every step in
+--     order with its kind, quest, place, distance, a checkmark and the AI's
+--     reason, the advice, what was left out, when and how it was planned,
+--     "Plan again" (asks the AI), "Local order", and the route's options;
+--   - the tracker, a small frame that stays on screen while a route exists:
+--     the current step and the next four, checkmarks that fade out as steps
+--     complete, the distance to the current step, Skip, Lock and hide. A
+--     click opens the Route view. Movable, and where it is is kept per
+--     character.
+-- Built from plain frames and the game's templates, in the window's two looks
+-- (UI.Kit).
+local _, ns = ...
+local L = ns.L
+
+local RouteUI = {}
+ns.RouteUI = RouteUI
+
+local Route = ns.Route
+local floor = math.floor
+
+local ROW_H = 38
+local TRACKER_W = 280
+local FADE_SECONDS = 0.9
+local READY = "Interface\\RaidFrame\\ReadyCheck-Ready"
+local NOT_READY = "Interface\\RaidFrame\\ReadyCheck-NotReady"
+local KIND_COLOR = {
+  pickup = { 1, 0.82, 0 }, objective = { 0.45, 0.8, 1 }, turnin = { 0.35, 0.9, 0.35 },
+  fly = { 0.8, 0.6, 1 }, hearth = { 1, 0.55, 0.25 }, travel = { 0.8, 0.8, 0.8 },
+}
+local STALE_COLOR = "|cffff9933"
+
+local function hex(c) return string.format("|cff%02x%02x%02x", floor(c[1] * 255), floor(c[2] * 255), floor(c[3] * 255)) end
+
+local function trackerStore()
+  local data = ns.Core and ns.Core:CharData()
+  if not data then return {} end
+  data.routeTracker = data.routeTracker or {}
+  return data.routeTracker
+end
+
+-- The data the view and the tracker show ---------------------------------------------------
+
+-- What the AI left out: "Title (why)", three at most, then how many more.
+local function aiLeftOutText(r)
+  local list = r and r.leftOut
+  if type(list) ~= "table" or #list == 0 then return nil end
+  local parts = {}
+  for i, e in ipairs(list) do
+    if i > 3 then
+      parts[#parts + 1] = string.format(L.ROUTE_AND_MORE, #list - 3)
+      break
+    end
+    local s = r.stops[e.stop]
+    local name = s and s.title or e.stop
+    parts[#parts + 1] = (e.why and e.why ~= "") and (name .. " (" .. e.why .. ")") or name
+  end
+  return string.format(L.ROUTE_AI_LEFT_OUT, table.concat(parts, "; "))
+end
+
+-- Everything the Route view shows, as text and rows (no frames).
+function RouteUI:ViewData()
+  local r = Route:Current()
+  local d = { title = L.ROUTE_TITLE, rows = {} }
+  if not r then
+    d.empty = Route.building and L.ROUTE_PLANNING_LOCAL or L.ROUTE_EMPTY_VIEW
+    return d
+  end
+  d.source = Route:SourceText(r)
+  d.stale = Route:StaleText(r)
+  d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
+  local left = {}
+  left[#left + 1] = Route:ExcludedText(r)
+  left[#left + 1] = Route.BeyondText(r.beyond)
+  if r.waiting then left[#left + 1] = string.format(L.ROUTE_WAITING, r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
+  left[#left + 1] = aiLeftOutText(r)
+  if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
+  if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
+  if r.notAdded and #r.notAdded > 0 then left[#left + 1] = string.format(L.ROUTE_NOT_ADDED, table.concat(r.notAdded, ", ")) end
+  d.leftOut = #left > 0 and table.concat(left, "\n") or nil
+  local zones = Route:ZonesAhead(r)
+  if #zones > 0 then d.zones = L.ROUTE_ZONES_AHEAD .. "\n" .. table.concat(zones, "\n") end
+  d.rows = Route:Rows()
+  -- The step whose details are open: followed by the step itself, so it
+  -- stays open where a re-sort moves it.
+  self.expanded = nil
+  for i, st in ipairs(r.steps) do
+    if st == self.expandedStep then self.expanded = i end
+  end
+  if self.expanded and d.rows[self.expanded] then
+    d.rows[self.expanded].details = Route:DetailsText(self.expanded)
+  else
+    self.expandedStep = nil
+  end
+  local done, total = Route:Progress()
+  d.progress = string.format(L.ROUTE_PROGRESS, done, total)
+  if total > 0 and done == total then d.finished = L.ROUTE_FINISHED end
+  return d
+end
+
+-- What the tracker shows: its header and the current step with the next four.
+function RouteUI:TrackerData()
+  local r = Route:Current()
+  if not r then return nil end
+  local done, total = Route:Progress()
+  local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows(), way = Route:TrackerWay() }
+  -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
+  if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
+  if r.stale then d.stale = L.ROUTE_STALE_SHORT end
+  if #d.rows == 0 then d.finished = L.ROUTE_FINISHED end
+  -- What planning is doing, for when the view is closed: under way, then the
+  -- outcome for STATUS_SECONDS.
+  local ai, t = r.ai, time()
+  if Route.building then
+    d.status, d.planning = L.ROUTE_T_PLANNING, true
+  elseif ai and ai.state == "asking" then
+    d.status, d.planning = L.ROUTE_T_ASKING, true
+  elseif ai and ai.state == "done" and r.aiAt and t - r.aiAt <= self.STATUS_SECONDS then
+    d.status = L.ROUTE_T_AI_DONE
+  elseif ai and ai.state == "failed" and ai.failedAt and t - ai.failedAt <= self.STATUS_SECONDS then
+    d.status = string.format(L.ROUTE_T_AI_FAILED, Route.Clean(ai.error or "?", 40) or "?")
+  end
+  return d
+end
+RouteUI.STATUS_SECONDS = 8
+
+-- "Plan" on the tracker: exactly the view's "Plan again" (the local order at
+-- once, then the AI's). Ignored while a plan is under way.
+function RouteUI:PlanFromTracker()
+  local r = Route:Current()
+  if Route.building or (r and r.ai and r.ai.state == "asking") then return false end
+  local ok, why = Route:Plan(false)
+  if not ok and why then self:Say(why) end
+  self:RefreshTracker()
+  return ok
+end
+
+-- The Route view -----------------------------------------------------------------------------
+
+local function checkbox(parent, text, onClick)
+  local c = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  c:SetSize(22, 22)
+  local fs = c:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+  fs:SetPoint("LEFT", c, "RIGHT", 2, 1)
+  fs:SetText(text)
+  c.label = fs
+  c:SetScript("OnClick", function(self) onClick(self:GetChecked() and true or false) end)
+  return c
+end
+
+function RouteUI:BuildView()
+  if self.view then return self.view end
+  local UI = ns.UI
+  UI:Build()
+  local K = UI.Kit
+  local v = K.newFrame("Frame", nil, UI.frame)
+  v:SetAllPoints(UI.main)
+  v:SetFrameLevel(((UI.main.GetFrameLevel and UI.main:GetFrameLevel()) or 1) + 5)
+  K.themedPanel(v, "panel")
+  v:EnableMouse(true)
+  v:Hide()
+
+  local title = v:CreateFontString(nil, "OVERLAY")
+  title:SetFontObject(UI.fonts and UI.fonts.Title or "GameFontNormalLarge")
+  title:SetPoint("TOPLEFT", 14, -10)
+  title:SetText(L.ROUTE_TITLE)
+
+  local back = K.linkButton(v, L.ROUTE_BACK, 90, 22)
+  back:SetPoint("TOPRIGHT", -8, -8)
+  back:SetScript("OnClick", function() RouteUI:HideView() end)
+  local planAI = K.panelButton(v, L.ROUTE_PLAN_AI, 112, 22, true)
+  planAI:SetPoint("RIGHT", back, "LEFT", -6, 0)
+  planAI:SetScript("OnClick", function() RouteUI:Say(select(2, Route:Plan(false))) end)
+  K.tooltip(planAI, L.ROUTE_PLAN_AI, L.ROUTE_PLAN_AI_TIP)
+  local planLocal = K.panelButton(v, L.ROUTE_PLAN_LOCAL, 100, 22)
+  planLocal:SetPoint("RIGHT", planAI, "LEFT", -6, 0)
+  planLocal:SetScript("OnClick", function() RouteUI:Say(select(2, Route:Plan(true))) end)
+  K.tooltip(planLocal, L.ROUTE_PLAN_LOCAL, L.ROUTE_PLAN_LOCAL_TIP)
+
+  local source = v:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  source:SetPoint("TOPLEFT", 16, -36)
+  source:SetPoint("RIGHT", -14, 0)
+  source:SetJustifyH("LEFT")
+  local stale = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  stale:SetPoint("TOPLEFT", source, "BOTTOMLEFT", 0, -4)
+  stale:SetPoint("RIGHT", -14, 0)
+  stale:SetJustifyH("LEFT")
+  local advice = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  advice:SetPoint("TOPLEFT", stale, "BOTTOMLEFT", 0, -4)
+  advice:SetPoint("RIGHT", -14, 0)
+  advice:SetJustifyH("LEFT")
+  -- "Zones ahead": the zones in the order the route intends.
+  local zones = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  zones:SetPoint("TOPLEFT", advice, "BOTTOMLEFT", 0, -4)
+  zones:SetPoint("RIGHT", -14, 0)
+  zones:SetJustifyH("LEFT")
+  local leftOut = v:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  leftOut:SetPoint("TOPLEFT", zones, "BOTTOMLEFT", 0, -4)
+  leftOut:SetPoint("RIGHT", -14, 0)
+  leftOut:SetJustifyH("LEFT")
+
+  -- The options, at the bottom.
+  local opts = CreateFrame("Frame", nil, v)
+  opts:SetPoint("BOTTOMLEFT", 10, 8)
+  opts:SetPoint("BOTTOMRIGHT", -10, 8)
+  opts:SetHeight(72)
+  local function option(key, text)
+    return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
+  end
+  local group = option("group", L.ROUTE_OPT_GROUP)
+  group:SetPoint("TOPLEFT", 0, 0)
+  local grey = option("grey", L.ROUTE_OPT_GREY)
+  grey:SetPoint("TOPLEFT", 250, 0)
+  local waypoint = option("waypoint", L.ROUTE_OPT_WAYPOINT)
+  waypoint:SetPoint("TOPLEFT", 0, -24)
+  local tracker = option("tracker", L.ROUTE_OPT_TRACKER)
+  tracker:SetPoint("TOPLEFT", 250, -24)
+  local lock = checkbox(opts, L.ROUTE_OPT_LOCK, function(on) RouteUI:SetLocked(on) end)
+  lock:SetPoint("LEFT", tracker.label, "RIGHT", 10, -1)
+  local resort = option("resort", L.ROUTE_OPT_RESORT)
+  resort:SetPoint("TOPLEFT", 0, -48)
+  -- The hardest quests the route takes: a button that cycles +1, +2, +3, any.
+  local levelCap = K.panelButton(opts, "", 210, 20)
+  levelCap:SetPoint("TOPLEFT", 250, -49)
+  levelCap:SetScript("OnClick", function() RouteUI:CycleLevelCap() end)
+  K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
+
+  local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
+  empty:SetPoint("RIGHT", -14, 0)
+  empty:SetJustifyH("LEFT")
+
+  local scroll = CreateFrame("ScrollFrame", "ForeverAICompanionRouteScroll", v, "UIPanelScrollFrameTemplate")
+  scroll:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", -8, -8)
+  scroll:SetPoint("BOTTOMRIGHT", opts, "TOPRIGHT", -18, 6)
+  local list = CreateFrame("Frame", nil, scroll)
+  list:SetSize(400, 10)
+  scroll:SetScrollChild(list)
+  K.themedScroll(scroll)
+  scroll:SetScript("OnSizeChanged", function() RouteUI:RefreshView() end)
+
+  local status = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  status:SetPoint("BOTTOMRIGHT", opts, "TOPRIGHT", 0, -2)
+  status:SetJustifyH("RIGHT")
+
+  self.view = v
+  self.viewParts = {
+    title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
+    scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
+    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
+  }
+  self.rows = {}
+  return v
+end
+
+-- One step's row in the view.
+function RouteUI:ViewRow(i)
+  local row = self.rows[i]
+  if row then return row end
+  local K = ns.UI.Kit
+  local list = self.viewParts.list
+  -- A click opens the step's details under it (and closes them again).
+  row = CreateFrame("Button", nil, list)
+  row:SetHeight(ROW_H)
+  row:SetScript("OnClick", function(self) RouteUI:ToggleDetails(self.step) end)
+  local bg = row:CreateTexture(nil, "BACKGROUND")
+  bg:SetAllPoints()
+  bg:SetColorTexture(1, 0.82, 0, 0.08)
+  row.bg = bg
+  -- The state (done, skipped, or the arrow of the current step), then the kind's icon.
+  local check = row:CreateTexture(nil, "ARTWORK")
+  check:SetSize(14, 14)
+  check:SetPoint("TOPLEFT", 4, -5)
+  row.check = check
+  local kindIcon = row:CreateTexture(nil, "ARTWORK")
+  kindIcon:SetSize(16, 16)
+  kindIcon:SetPoint("TOPLEFT", 20, -4)
+  row.kindIcon = kindIcon
+  local marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  marker:SetPoint("TOPLEFT", 40, -5)
+  marker:SetWidth(66)
+  marker:SetJustifyH("LEFT")
+  row.marker = marker
+  local skip = K.linkButton(row, L.ROUTE_SKIP, 64, 18)
+  skip:SetPoint("TOPRIGHT", -2, -3)
+  skip:SetScript("OnClick", function(self)
+    if self.step and self.skipped then Route:Unskip(self.step) elseif self.step then Route:Skip(self.step) end
+  end)
+  row.skip = skip
+  local distance = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  distance:SetPoint("RIGHT", skip, "LEFT", -4, 0)
+  distance:SetJustifyH("RIGHT")
+  row.distance = distance
+  local title = row:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+  title:SetPoint("TOPLEFT", marker, "TOPRIGHT", 4, 1)
+  title:SetPoint("RIGHT", distance, "LEFT", -6, 0)
+  title:SetJustifyH("LEFT")
+  if title.SetWordWrap then title:SetWordWrap(false) end
+  row.title = title
+  local sub = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  sub:SetPoint("TOPLEFT", 40, -21)
+  sub:SetPoint("RIGHT", -4, 0)
+  sub:SetJustifyH("LEFT")
+  if sub.SetWordWrap then sub:SetWordWrap(false) end
+  row.sub = sub
+  local details = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  details:SetPoint("TOPLEFT", 40, -ROW_H + 2)
+  details:SetPoint("RIGHT", -8, 0)
+  details:SetJustifyH("LEFT")
+  details:Hide()
+  row.details = details
+  local showOnMap = K.linkButton(row, L.ROUTE_SHOW_ON_MAP, 130, 18)
+  showOnMap:SetPoint("TOPLEFT", details, "BOTTOMLEFT", -4, -2)
+  showOnMap:SetScript("OnClick", function() RouteUI:ShowOnMap(row.step) end)
+  showOnMap:Hide()
+  row.showOnMap = showOnMap
+  self.rows[i] = row
+  return row
+end
+
+-- The state mark: a checkmark when done, a cross when skipped or gone, a
+-- small arrow for the current step (never a question mark: in this game a
+-- yellow "?" means a quest to hand in).
+local function stateIcon(tex, state)
+  if state == "done" then tex:SetTexture(READY) tex:Show()
+  elseif state == "skipped" or state == "gone" then tex:SetTexture(NOT_READY) tex:Show()
+  elseif state == "current" then tex:SetTexture(Route.CURRENT_ICON) tex:Show()
+  else tex:Hide() end
+end
+
+-- The kind's icon on a texture: dimmed for a step that is over. A texture
+-- the game can't load (SetTexture answers false) is hidden, leaving the
+-- coloured kind word. Returns whether it shows.
+local function kindIcon(tex, icon, dim)
+  if not icon then tex:Hide() return false end
+  local ok, set = pcall(tex.SetTexture, tex, icon)
+  if not ok or set == false then tex:Hide() return false end
+  if tex.SetDesaturated then tex:SetDesaturated(dim and true or false) end
+  tex:SetAlpha(dim and 0.45 or 1)
+  tex:Show()
+  return true
+end
+RouteUI.KindIconOn = kindIcon
+
+
+
+-- The quest's level in the quest log's difficulty colour, compact: "[47] ".
+function RouteUI.LevelTag(row, dim)
+  if not row.level then return "" end
+  return "|cff" .. (dim and "808080" or row.levelColor or "ffffff") .. "[" .. row.level .. "]|r "
+end
+
+-- One row's texts (shared by the view and the tracker).
+local function rowSub(row)
+  local parts = {}
+  if row.place then parts[#parts + 1] = row.place end
+  if row.why then parts[#parts + 1] = row.why end
+  if row.added then parts[#parts + 1] = L.ROUTE_ADDED end
+  if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
+  return table.concat(parts, " · ")
+end
+RouteUI.RowSub = rowSub
+
+function RouteUI:RefreshView()
+  if not (self.view and self.view:IsShown()) then return end
+  local p = self.viewParts
+  local d = self:ViewData()
+  p.source:SetText(d.source or "")
+  p.stale:SetText(d.stale and (STALE_COLOR .. d.stale .. "|r") or "")
+  p.advice:SetText(d.advice or (d.finished or ""))
+  p.zones:SetText(d.zones or "")
+  p.leftOut:SetText(d.leftOut or "")
+  p.empty:SetText(d.empty or "")
+  p.empty:SetShown(d.empty ~= nil)
+  -- A message just said (Show on map...) stays a few seconds over the progress line.
+  local m = self.message
+  if m and GetTime() >= m.untilT then self.message, m = nil, nil end
+  p.status:SetText(m and m.text or d.progress or "")
+  p.group:SetChecked(Route:Option("group"))
+  p.grey:SetChecked(Route:Option("grey"))
+  p.waypoint:SetChecked(Route:Option("waypoint"))
+  p.tracker:SetChecked(Route:Option("tracker"))
+  p.resort:SetChecked(Route:Option("resort"))
+  p.levelCap:SetText(RouteUI.LevelCapText())
+  p.lock:SetChecked(trackerStore().locked and true or false)
+  local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
+  if not width or width < 100 then width = 400 end
+  p.list:SetWidth(width)
+  local y = 0
+  for i, data in ipairs(d.rows) do
+    local row = self:ViewRow(i)
+    row.step = data.n
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 0, -y)
+    row:SetPoint("RIGHT", p.list, "RIGHT", 0, 0)
+    -- Open details make the row taller: the text, then "Show on map".
+    local h = ROW_H
+    if data.details then
+      row.details:SetText(data.details)
+      row.details:Show()
+      row.showOnMap:Show()
+      h = ROW_H + math.max(12, (row.details.GetStringHeight and row.details:GetStringHeight()) or 12) + 26
+    else
+      row.details:Hide()
+      row.showOnMap:Hide()
+    end
+    row:SetHeight(h)
+    y = y + h
+    local c = KIND_COLOR[data.kind] or KIND_COLOR.travel
+    row.marker:SetText(hex(c) .. data.marker .. "|r")
+    local dim = data.state == "done" or data.state == "skipped" or data.state == "gone"
+    -- The current step's title is the brightest; the rest a little softer.
+    local color = dim and "|cff808080" or (data.state == "current" and "|cffffffff" or "|cffc8c8c8")
+    row.title:SetText(RouteUI.LevelTag(data, dim) .. color .. data.title .. "|r")
+    kindIcon(row.kindIcon, data.icon, dim)
+    row.distance:SetText(not dim and data.distText or "")
+    row.sub:SetText(rowSub(data))
+    stateIcon(row.check, data.state)
+    row.bg:SetShown(data.state == "current")
+    row.skip.step = data.n
+    row.skip.skipped = data.state == "skipped"
+    row.skip.label:SetText(data.state == "skipped" and L.ROUTE_UNSKIP or L.ROUTE_SKIP)
+    row.skip:SetShown(data.state ~= "done" and data.state ~= "gone")
+    row:Show()
+  end
+  for i = #d.rows + 1, #self.rows do self.rows[i]:Hide() end
+  p.list:SetHeight(math.max(10, y))
+end
+
+-- Opens step n's details (closing any other), or closes them.
+function RouteUI:ToggleDetails(n)
+  local r = Route:Current()
+  local st = r and r.steps[n]
+  self.expandedStep = (st and st ~= self.expandedStep) and st or nil
+  self:RefreshView()
+end
+
+-- "Show on map": the waypoint points at that step, under the route's rules.
+-- The message says what happened: success only when the waypoint is there
+-- after the call (read back), otherwise the reason.
+local MAP_MESSAGES = {
+  set = "ROUTE_SHOWN_ON_MAP", off = "ROUTE_MAP_OFF", ["not on this map"] = "ROUTE_MAP_NOT_ALLOWED",
+  ["no place"] = "ROUTE_MAP_NO_PLACE", unavailable = "ROUTE_MAP_UNAVAILABLE",
+}
+function RouteUI:ShowOnMap(n)
+  local state = Route:PointAt(n)
+  self:Say(L[MAP_MESSAGES[state] or "ROUTE_MAP_NOT_SET"])
+  return state
+end
+
+-- "Hardest quests: my level +2" / "...: any level".
+function RouteUI.LevelCapText()
+  local cap = tonumber(Route:Option("levelCap")) or 0
+  return string.format(L.ROUTE_OPT_LEVEL, cap > 0 and string.format(L.ROUTE_LEVEL_PLUS, cap) or L.ROUTE_LEVEL_ANY)
+end
+
+-- The next choice of the level limit; it applies from the next plan.
+function RouteUI:CycleLevelCap()
+  local caps, cur = Route.LEVEL_CAPS, tonumber(Route:Option("levelCap")) or 0
+  local nextCap = caps[1]
+  for i, c in ipairs(caps) do if c == cur then nextCap = caps[i % #caps + 1] break end end
+  Route:SetOption("levelCap", nextCap)
+  self:Say(L.ROUTE_OPT_NEXT_PLAN)
+  return nextCap
+end
+
+function RouteUI:ShowView()
+  local UI = ns.UI
+  UI:Show()
+  local v = self:BuildView()
+  UI.main:Hide()
+  v:Show()
+  self:RefreshView()
+end
+
+function RouteUI:HideView()
+  if not (self.view and self.view:IsShown()) then return end
+  self.view:Hide()
+  ns.UI.main:Show()
+  ns.UI:Refresh()
+end
+
+function RouteUI:ToggleView()
+  if self.view and self.view:IsShown() and ns.UI:IsShown() then self:HideView() else self:ShowView() end
+end
+
+function RouteUI:IsViewShown()
+  return self.view ~= nil and self.view:IsShown() and ns.UI:IsShown() and true or false
+end
+
+-- A short message: in the view when it is open, else in the chat frame.
+RouteUI.MESSAGE_SECONDS = 6 -- a message stays this long before the progress line comes back
+function RouteUI:Say(msg)
+  if not msg or msg == "" then return end
+  if self:IsViewShown() then
+    self.message = { text = msg, untilT = GetTime() + self.MESSAGE_SECONDS }
+    self.viewParts.status:SetText(msg)
+  else
+    print("|cff66ccffForever AI:|r " .. msg)
+  end
+end
+
+-- The tracker --------------------------------------------------------------------------------
+
+local BACKDROP = {
+  bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+  edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+  tile = true, tileSize = 16, edgeSize = 12,
+  insets = { left = 3, right = 3, top = 3, bottom = 3 },
+}
+
+local function savePosition(t)
+  local point, _, relPoint, x, y = t:GetPoint(1)
+  if type(point) ~= "string" then return end
+  local s = trackerStore()
+  s.point, s.relPoint, s.x, s.y = point, relPoint, x, y
+end
+
+function RouteUI:BuildTracker()
+  if self.tracker then return self.tracker end
+  local K = ns.UI.Kit
+  local t = CreateFrame("Button", "ForeverAICompanionRouteTracker", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+  t:SetSize(TRACKER_W, 128)
+  local s = trackerStore()
+  if s.point then t:SetPoint(s.point, UIParent, s.relPoint or s.point, s.x or 0, s.y or 0)
+  else t:SetPoint("RIGHT", UIParent, "RIGHT", -60, 80) end
+  t:SetFrameStrata("MEDIUM")
+  t:SetClampedToScreen(true)
+  t:SetMovable(true)
+  t:EnableMouse(true)
+  t:RegisterForDrag("LeftButton")
+  if t.RegisterForClicks then t:RegisterForClicks("LeftButtonUp") end
+  if t.SetBackdrop then
+    t:SetBackdrop(BACKDROP)
+    t:SetBackdropColor(0, 0, 0, 0.55)
+    t:SetBackdropBorderColor(0.6, 0.55, 0.45, 0.8)
+  end
+  t:Hide()
+  t:SetScript("OnDragStart", function(self)
+    if trackerStore().locked then return end
+    self.dragged = true
+    self:StartMoving()
+  end)
+  t:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    savePosition(self)
+  end)
+  t:SetScript("OnClick", function(self)
+    if self.dragged then self.dragged = nil return end
+    RouteUI:ShowView()
+  end)
+
+  local header = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  header:SetPoint("TOPLEFT", 10, -8)
+  header:SetJustifyH("LEFT")
+  if header.SetWordWrap then header:SetWordWrap(false) end
+  local close = K.linkButton(t, "x", 18, 18)
+  close:SetPoint("TOPRIGHT", -4, -4)
+  close:SetScript("OnClick", function() Route:SetOption("tracker", false) end)
+  K.tooltip(close, L.ROUTE_HIDE_TRACKER, L.ROUTE_HIDE_TRACKER_TIP)
+  local lock = K.linkButton(t, L.ROUTE_LOCK, 54, 18)
+  lock:SetPoint("RIGHT", close, "LEFT", -2, 0)
+  lock:SetScript("OnClick", function() RouteUI:ToggleLock() end)
+  local skip = K.linkButton(t, L.ROUTE_SKIP, 54, 18)
+  skip:SetPoint("RIGHT", lock, "LEFT", -2, 0)
+  skip:SetScript("OnClick", function() Route:Skip() end)
+  K.tooltip(skip, L.ROUTE_SKIP, L.ROUTE_SKIP_TIP)
+  -- "Plan": a fresh plan without opening the window.
+  local plan = K.linkButton(t, L.ROUTE_T_PLAN, 54, 18)
+  plan:SetPoint("RIGHT", skip, "LEFT", -2, 0)
+  plan:SetScript("OnClick", function() RouteUI:PlanFromTracker() end)
+  K.tooltip(plan, L.ROUTE_T_PLAN, L.ROUTE_T_PLAN_TIP)
+  -- The header's text ends where the buttons begin: cut, never under them.
+  header:SetPoint("RIGHT", plan, "LEFT", -4, 0)
+  -- "Out of date", "Re-sorted around you" and what planning is doing: a line
+  -- of its own at the bottom, so the header stays short.
+  local status = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  status:SetPoint("BOTTOMLEFT", 10, 6)
+  status:SetPoint("RIGHT", -10, 0)
+  status:SetJustifyH("LEFT")
+  if status.SetWordWrap then status:SetWordWrap(false) end
+
+  local icon = t:CreateTexture(nil, "ARTWORK")
+  icon:SetSize(14, 14)
+  icon:SetPoint("TOPLEFT", 10, -28)
+  local current = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  current:SetPoint("TOPLEFT", 28, -27)
+  current:SetPoint("RIGHT", -64, 0)
+  current:SetJustifyH("LEFT")
+  if current.SetWordWrap then current:SetWordWrap(false) end
+  local distance = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  distance:SetPoint("TOPRIGHT", -10, -29)
+  distance:SetJustifyH("RIGHT")
+  local detail = t:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  detail:SetPoint("TOPLEFT", 28, -44)
+  detail:SetPoint("RIGHT", -10, 0)
+  detail:SetJustifyH("LEFT")
+  if detail.SetWordWrap then detail:SetWordWrap(false) end
+  -- Which way and how far, then how to get there (cut to fit).
+  local way = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  way:SetPoint("TOPLEFT", 28, -58)
+  way:SetPoint("RIGHT", -10, 0)
+  way:SetJustifyH("LEFT")
+  if way.SetWordWrap then way:SetWordWrap(false) end
+
+  local nextLines = {}
+  for i = 1, Route.TRACKER_NEXT do
+    local line = t:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    line:SetPoint("TOPLEFT", 28, -62 - i * 14)
+    line:SetPoint("RIGHT", -10, 0)
+    line:SetJustifyH("LEFT")
+    if line.SetWordWrap then line:SetWordWrap(false) end
+    line:SetAlpha(0.8)
+    -- The kind's icon on a texture of its own (one the game can't load is
+    -- hidden and the coloured word shows instead, never a blank square).
+    local lineIcon = t:CreateTexture(nil, "ARTWORK")
+    lineIcon:SetSize(12, 12)
+    lineIcon:SetPoint("RIGHT", line, "LEFT", -3, 0)
+    line.icon = lineIcon
+    nextLines[i] = line
+  end
+
+  -- A step just done: its checkmark and title fade out over the current step.
+  local fade = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  fade:SetPoint("TOPLEFT", 10, -27)
+  fade:SetPoint("RIGHT", -10, 0)
+  fade:SetJustifyH("LEFT")
+  fade:Hide()
+  t:SetScript("OnUpdate", function(_, elapsed)
+    local f = RouteUI.fading
+    if not f then return end
+    f.t = f.t + (elapsed or 0)
+    local k = f.t / FADE_SECONDS
+    if k >= 1 then
+      RouteUI.fading = nil
+      fade:Hide()
+      icon:SetAlpha(1)
+      current:SetAlpha(1)
+      return
+    end
+    fade:SetAlpha(1 - k)
+    fade:ClearAllPoints()
+    fade:SetPoint("TOPLEFT", 10, -27 + k * 16)
+    fade:SetPoint("RIGHT", -10, 0)
+    current:SetAlpha(k)
+    icon:SetAlpha(k)
+  end)
+
+  self.tracker = t
+  self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
+    next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status }
+  return t
+end
+
+function RouteUI:RefreshTracker()
+  local d = self:TrackerData()
+  local want = d ~= nil and Route:Option("tracker")
+  if not want then
+    if self.tracker then self.tracker:Hide() end
+    return
+  end
+  local t = self:BuildTracker()
+  local p = self.trackerParts
+  p.header:SetText(d.header)
+  -- The bottom line: planning first, then a re-sort note, then "out of date".
+  local status = (d.status and ("|cff66ccff" .. d.status .. "|r")) or (d.note and ("|cff66ccff" .. d.note .. "|r"))
+    or (d.stale and (STALE_COLOR .. d.stale .. "|r")) or nil
+  p.status:SetText(status or "")
+  p.status:SetShown(status ~= nil)
+  -- While a plan is under way the control shows it and does nothing.
+  p.plan.label:SetText(d.planning and L.ROUTE_T_PLANNING_SHORT or L.ROUTE_T_PLAN)
+  p.plan:SetAlpha(d.planning and 0.5 or 1)
+  if p.plan.SetEnabled then p.plan:SetEnabled(not d.planning) end
+  p.lock.label:SetText(trackerStore().locked and L.ROUTE_UNLOCK or L.ROUTE_LOCK)
+  local cur = d.rows[1]
+  if cur then
+    local c = KIND_COLOR[cur.kind] or KIND_COLOR.travel
+    -- The kind's icon in front (the coloured word when there is none), and the
+    -- word after it: the tracker is wide enough for both.
+    local shown = kindIcon(p.icon, cur.icon, false)
+    p.current:SetText(hex(c) .. cur.marker .. "|r " .. RouteUI.LevelTag(cur) .. cur.title)
+    p.distance:SetText(cur.distText or "")
+    p.detail:SetText(rowSub(cur))
+    p.way:SetText(d.way and ("|cffffd100" .. d.way .. "|r") or "")
+    if not shown then stateIcon(p.icon, "current") end
+    p.skip:Show()
+  else
+    p.current:SetText(d.finished or "")
+    p.distance:SetText("")
+    p.detail:SetText("")
+    p.way:SetText("")
+    p.icon:Hide()
+    p.skip:Hide()
+  end
+  for i, line in ipairs(p.next) do
+    local row = d.rows[i + 1]
+    if row then
+      local shown = kindIcon(line.icon, row.icon, false)
+      line:SetText(shown and row.title or (hex(KIND_COLOR[row.kind] or KIND_COLOR.travel) .. row.marker .. "|r " .. row.title))
+      line:Show()
+    else
+      line:Hide()
+      line.icon:Hide()
+    end
+  end
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0))
+  t:Show()
+end
+
+-- A step was checked off: its line fades out of the tracker.
+function RouteUI:Animate(step)
+  if not (self.tracker and self.tracker:IsShown()) then return end
+  local r = Route:Current()
+  if not r or not step.stop then return end
+  local s = r.stops[step.stop]
+  local p = self.trackerParts
+  p.fade:SetText("|T" .. READY .. ":14|t " .. ((s and s.title) or ""))
+  p.fade:SetAlpha(1)
+  p.fade:Show()
+  self.fading = { t = 0, step = step.n }
+end
+
+function RouteUI:SetLocked(on)
+  trackerStore().locked = on and true or false
+  self:Refresh()
+  return trackerStore().locked
+end
+
+function RouteUI:ToggleLock()
+  return self:SetLocked(not trackerStore().locked)
+end
+
+function RouteUI:Refresh()
+  self:RefreshTracker()
+  self:RefreshView()
+end
+
+-- Route.lua tells this file when to redraw.
+Route.onChange = function(message)
+  RouteUI:Refresh()
+  if message then RouteUI:Say(message) end
+end
+Route.onTick = function() RouteUI:Refresh() end
+Route.onStepDone = function(step) RouteUI:Animate(step) end
+Route.onResort = function()
+  RouteUI.noteUntil = GetTime() + Route.NOTE_SECONDS
+end
+
+-- The tracker comes back after /reload when a route is kept.
+local events = CreateFrame and CreateFrame("Frame")
+if events then
+  pcall(events.RegisterEvent, events, "PLAYER_LOGIN")
+  events:SetScript("OnEvent", function()
+    pcall(RouteUI.RefreshTracker, RouteUI)
+  end)
+end

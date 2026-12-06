@@ -131,7 +131,8 @@ test('OpenAI-compatible: an answer ended by the length limit says so; no limit i
 
 test('Claude Code is told a long answer\'s limit, and nothing for a chat question', () => {
   assert.deepEqual(claudeCodeEnv({ maxTokens: 64000 }), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '64000' });
-  assert.equal(claudeCodeEnv({ maxTokens: LONG_ANSWER_TOKENS }), null);
+  assert.deepEqual(claudeCodeEnv({ maxTokens: LONG_ANSWER_TOKENS }), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(LONG_ANSWER_TOKENS) }, 'the route\'s limit');
+  assert.equal(claudeCodeEnv({ maxTokens: LONG_ANSWER_TOKENS - 1 }), null);
   assert.equal(claudeCodeEnv(DEFAULTS.claudeCode), null);
   assert.equal(claudeCodeEnv(armoryConfig({ ...DEFAULTS, provider: 'claude-code' }).claudeCode).CLAUDE_CODE_MAX_OUTPUT_TOKENS, '64000');
   assert.equal(claudeCodeEnv(lookupConfig({ ...DEFAULTS, provider: 'claude-code' }).claudeCode), null, 'the short id lookup is not');
