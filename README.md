@@ -135,6 +135,21 @@ Coming from version 1.5.0 or earlier, the app and the addon move to new folder n
 - **In combat** you can still ask, typed or by voice, but keep your eyes on the game. In **Options > AddOns > Forever AI Companion** you choose what the window does in combat: **dim** (it turns see-through, as above; the default) or **warn** (it stays fully visible, a red bar shows your health, and the window's edge glows red each time you get hit).
 
 
+### AI Quest Route
+
+The **AI Quest Route** button in the window's top bar (or `/ia route`) plans about an hour of questing from where you stand and keeps the plan current while you play.
+
+- **A list of steps:** pick up, do the objectives, turn in, fly, go to a zone. Each step shows the quest's level in the game's difficulty colours and the distance. Click a step for its details: the quest's own text and your progress, where it is, the direction and distance from you, a flight you can take, and how to get there.
+- **A small tracker** stays on screen with the current step and the next four. It has its own Plan and Skip controls, and you can move and lock it.
+- **Steps check themselves off** from what happens in the game, in any order. The current step sets the game's map waypoint, and "Show on map" points it at any other step.
+- **The order comes twice.** The addon orders the stops at once by itself. The AI is then asked for a better order with a short reason and directions for each step, and its answer is checked before it is shown: a quest, place or flight point it invents is dropped, the order within a quest is repaired, and a flight you can take is put in if it left one out. If the AI does not answer, the addon's own order stays.
+- **Around your level:** quests more than two levels above you are left out until you are closer (you can change the limit), and so are group, elite, dungeon, raid and grey quests unless you turn them on. Handing in a quest you have completed always stays.
+- **Zones in a sensible order:** the zone you are in first for what is at hand, then the zones worth a trip with the lowest content first, one zone at a time. "Zones ahead" in the view shows the order and why.
+- **It follows you:** when you do a step out of order, pick up or abandon a quest, or clearly go somewhere else, the remaining steps are re-sorted around you without asking the AI again.
+- What you can pick up, and the zone outlook, need Questie's **QuestieDB**. Without it the route covers the quests in your log only.
+
+Distances are straight lines; across zones the way on the ground is longer, and the route says so. The AI's directions are the one part the app cannot check, and they are marked "AI:".
+
 ### Asking with your voice (optional)
 
 Turn on **Voice questions** in the app's dashboard. It needs invisible sending, a microphone and an OpenAI API key; the key you saved for ChatGPT works, or you can add one just for this.
@@ -156,6 +171,7 @@ Every command also works with its Spanish word (shown in parentheses).
 | `/ia options` (`opciones`) | Opens the addon's settings (Options > AddOns > Forever AI Companion) |
 | `/ia compact` (`compacto`) | Turns compact answers on or off |
 | `/ia new` (`nuevo`) | Starts a new chat |
+| `/ia route` (`ruta`) | Opens the AI Quest Route. With `plan`, `local`, `skip`, `unskip`, `tracker`, `lock`, `clear` or `status` (`planear`, `saltar`, `recuperar`, `rastreador`, `bloquear`, `borrar`, `estado`) it does that directly |
 | `/ia assistant` (`asistente`) | Choose between Fizzi and Rizzik (`/ia assistant fizzi` or `/ia assistant rizzik`) |
 | `/ia button` (`boton`) | Shows or hides the minimap button (`/ia button reset` puts it back in place) |
 | `/ia sound` (`sonido`) | Turns the answer notification sound on or off |
@@ -395,6 +411,8 @@ addon/ForeverAICompanion/   Addon (Lua 5.1, modern client, interface 16001)
   Chats.lua Notify.lua      Conversations and notifications
   Personas.lua              Fizzi and Rizzik
   Plugins.lua               Other addons asking the app through this one (ForeverAICompanionAPI)
+  Route.lua                 The quest route: stops, orders, check-offs, re-sorting, the map waypoint
+  RouteUI.lua               The AI Quest Route view and the on-screen tracker
   Core.lua                  Events and /ia commands
 companion/
   src/app/                  App: main (self-install, tray), controller,
@@ -417,6 +435,7 @@ companion/
   src/guide.js              WoW Forever guide: date, version, downloads and picking topic sections
   src/providers.js          Claude, OpenAI/Gemini/Ollama, Claude Code, Codex, test
   src/plugins.js            Plugins: the app's side of other addons' requests
+  src/route.js              The quest route's AI request: its instructions and the checks on the answer
   src/codex.js              Codex: install, sign-in and running it
   src/claude-code.js        Claude Code: install and sign-in
   src/tts-voice.js          Installs the silent voice

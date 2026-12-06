@@ -112,8 +112,7 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
 
 From the session that worked on `main` until then. Remove an item when it is settled.
 
-- **Spell ranks (`c412630`, main addon 1.17.2) are not confirmed in the game.** The fix rests on an inference from the owner's data: that Forever's spellbook lists every rank of a spell that costs mana, lowest first. `/ia datos` should show the highest rank under `spells` and a rank on each bar spell. If it still shows Rank 1, the owner runs this and sends what it prints:
-  `/run local n=0 for i=1,300 do local s=C_SpellBook.GetSpellBookItemInfo(i,0) if s and s.name=="Holy Light" then n=n+1 print(i,s.spellID,s.subName,s.itemType) end end print("Holy Light entries:",n)`
+- Spell ranks (`c412630`, main addon 1.17.2): confirmed in the game on 2026-12-04. The owner's `/ia datos` showed the highest ranks under `spells` and a rank on each bar spell. Settled.
 - Whether Forever moves a bar button to a new rank by itself is not known; the AI is given what is on the button.
 - The guide of 2026-11-27 runs in the owner's build, but answers have not been checked against it. It goes stale on 2026-12-18.
 - Not taken up, so not owed: a search count on the dashboard, and dashboard settings for the voice limits. If `talk.maxSeconds` is ever raised past about 35, the addon's 40-second `LISTEN_TIMEOUT` has to rise with it.
