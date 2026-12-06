@@ -766,19 +766,6 @@ local function bestRotation(blocks, best, unit)
   if #facts > 0 then add(blocks, { t = "p", text = table.concat(facts, " · "), color = "muted" }) end
 end
 
--- What the list for Forever One Button is worth in the simulator in this
--- kind of fight, and who wrote it. Lists from before the app measured them
--- say nothing of the sort, and get no line.
-local function oneButtonWorth(blocks, sent, unit)
-  if type(sent) ~= "table" then return end
-  local value, source = Util.num(sent.value), ns.OneButton.SourceText(sent.source)
-  local line
-  if value and source then line = string.format(L.OB_PROFILE_BOTH, Util.fmt(value, 1), unit, source)
-  elseif value then line = string.format(L.OB_PROFILE_VALUE, Util.fmt(value, 1), unit)
-  elseif sent.source == "ai" then line = string.format(L.OB_PROFILE_SOURCE, source) end
-  if line then add(blocks, { t = "p", text = line, color = "muted" }) end
-end
-
 local FIGHT_HEADING = { short = "FIGHT_SHORT", long = "FIGHT_LONG" }
 local FIGHTS = { short = "FIGHTS_SHORT", long = "FIGHTS_LONG" }
 
@@ -828,9 +815,9 @@ local function talentEntries(list, field)
     if #out >= MAX_TALENTS then break end
     local name, extra
     if type(e) == "table" then
-      name, extra = ns.OneButton.Plain(e.name, 80), ns.OneButton.Plain(e[field], 160)
+      name, extra = Util.plain(e.name, 80), Util.plain(e[field], 160)
     elseif field == nil then
-      name = ns.OneButton.Plain(e, 80)
+      name = Util.plain(e, 80)
     end
     if name then out[#out + 1] = { name = name, extra = extra } end
   end
@@ -865,8 +852,8 @@ end
 
 -- A result from a newer app simulates two kinds of fight (data.otherFight):
 -- the primary one, which every number of the result is about, and the other,
--- with its own best rotation, the candidates' numbers there and its own list
--- for One Button. Older results have one fight and draw as they did.
+-- with its own best rotation and the candidates' numbers there. Older
+-- results have one fight and draw as they did.
 function Panels.Rotation()
   local blocks = {}
   local result = ns.Store:Result("rotation")
@@ -895,7 +882,6 @@ function Panels.Rotation()
     add(blocks, { t = "p", text = L.FIGHT_PRIMARY, color = "muted" })
   end
   if best then bestRotation(blocks, best, unit) end
-  oneButtonWorth(blocks, data.oneButton, unit)
   if other then
     fightHeading(blocks, otherKind, other)
     -- The same rotation as above: its steps are not repeated.
@@ -904,11 +890,9 @@ function Panels.Rotation()
     elseif otherBest then
       bestRotation(blocks, otherBest, unit)
     end
-    oneButtonWorth(blocks, other.oneButton, unit)
   end
-  -- The lists kept for Forever One Button, as a profile to paste into it.
-  local built, profile = pcall(ns.OneButton.Build)
-  if built and profile then add(blocks, { t = "action", id = "onebutton", text = L.OB_BUTTON }) end
+  -- The rotation as plain text, to copy.
+  if best then add(blocks, { t = "action", id = "export", text = L.EXPORT_BUTTON }) end
 
   -- What to have on before the fight, and whether it is on right now.
   if type(data.buffs) == "table" and #data.buffs > 0 then

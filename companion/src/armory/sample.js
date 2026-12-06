@@ -7,7 +7,7 @@ import { shapeBuild, talentIndex, validateOrder } from './talents.js';
 import { SLOTS, shapeGear } from './gear.js';
 import { runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
-import { namedBuffs, talentNames, trackedForPrompt } from './accounting.js';
+import { talentNames } from './accounting.js';
 
 // The chosen tree first (by name), row by row, then the other trees.
 function sampleOrder(index, spec) {
@@ -61,15 +61,14 @@ function sampleGear({ ctx }) {
 }
 
 // A spell of the character for the placeholder ability to be named after, so
-// that its One Button lists name a real spell: the first one that is not
-// passive, or none.
+// that its steps and its export name a real spell with its id: the first one
+// that is not passive, or none.
 function borrowed(ctx) {
   const spell = list(ctx.armory_spells).find((s) => s && !s.passive && str(s.name, 80) && num(s.id));
   return spell ? { name: str(spell.name, 80), spellId: num(spell.id) } : null;
 }
 
-// A model with the character's auto attack (or a plain bolt for a caster),
-// with a One Button list for each kind of fight.
+// A model with the character's auto attack (or a plain bolt for a caster).
 function sampleModel(ctx) {
   const combat = ctx.armory_combat || {};
   const level = num(ctx.character?.level) || 60;
@@ -94,8 +93,6 @@ function sampleModel(ctx) {
         { name: 'Auto attack only', actions: [] },
         { name: 'Auto attack and a strike', actions: [{ use: 'strike', note: 'on cooldown' }] },
       ],
-      // Two different lists, the long one with a condition only One Button lists have.
-      oneButton: { short: [{ use: 'strike' }], long: [{ use: 'strike', if: { not: { usedOnTarget: 'strike' } } }] },
     };
   }
   return {
@@ -107,7 +104,6 @@ function sampleModel(ctx) {
     },
     abilities: [{ id: 'bolt', name: 'Test bolt', ...named, type: 'spell', school: 'fire', cost: 60, castTime: 2.5, gcd: 1.5, damage: { min: 180, max: 220, spCoef: 0.71 } }],
     rotations: [{ name: 'Bolt', actions: [{ use: 'bolt', note: 'always' }] }],
-    oneButton: { short: [{ use: 'bolt' }], long: [{ use: 'bolt' }] },
   };
 }
 
@@ -128,7 +124,7 @@ function sampleRotation({ ctx, profile, iterations }) {
   if (run.fatal) throw new Error(run.problems.join('; ') || 'the test model could not be simulated');
   const assumptions = ['The abilities are placeholders, not your spells.'];
   const name = model.abilities[0].name;
-  if (!/^Test /.test(name)) assumptions.push(`The placeholder ability borrows the name of your ${name}, so that its One Button lists can be tried.`);
+  if (!/^Test /.test(name)) assumptions.push(`The placeholder ability borrows the name of your ${name}, so that its steps and its export can be tried.`);
   if (tank) assumptions.push('The threat numbers and the enemy are placeholders too: the enemy hits for 8 damage per level every 2 seconds.');
   // Every talent accounted for, as a real answer must be: none is in the placeholder.
   const talents = talentNames(ctx.armory_talents);
@@ -137,8 +133,7 @@ function sampleRotation({ ctx, profile, iterations }) {
     assumptions,
     talents: talents.map((name) => ({ name, in: [], how: 'Test mode: no talent is in the placeholder model.' })),
     model,
-  }, run, { spells: ctx.armory_spells, auras: namedBuffs(ctx.armory_auras, ctx.armory_tracked),
-    cooldowns: list(trackedForPrompt(ctx.armory_tracked)), context: profile?.aoe ? 'aoe' : 'st', talents });
+  }, run, { spells: ctx.armory_spells, auras: list(ctx.armory_auras), talents, character: ctx.character });
 }
 
 function sampleIdeas() {

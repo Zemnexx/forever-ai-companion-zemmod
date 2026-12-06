@@ -721,291 +721,33 @@ test('survival leaves out what the game did not give, and says so', () => {
   near(Object.values(wall.table).reduce((a, b) => a + b, 0), 100, 1e-9);
 });
 
-test('usedOnTarget: the ability was used less than 30 seconds ago in this fight', () => {
-  // Mark once at the start (its cooldown outlasts the fight); Hit only while Mark counts.
-  const abilities = [
-    { id: 'mark', name: 'Mark', type: 'spell', school: 'holy', canMiss: false, cooldown: 900, damage: { min: 1, max: 1 } },
-    { id: 'hit', name: 'Hit', type: 'spell', school: 'holy', canMiss: false, canCrit: false, damage: { min: 100, max: 100 } },
-  ];
-  const m = base({
-    autoAttack: 'none', weapons: null, fight: { duration: 60 }, abilities,
-    rotations: [
-      { name: 'never used', actions: [{ use: 'hit', if: { usedOnTarget: 'mark' } }] },
-      { name: 'used at the start', actions: ['mark', { use: 'hit', if: { usedOnTarget: 'mark' } }] },
-      { name: 'until used', actions: [{ use: 'hit', if: { not: { usedOnTarget: 'mark' }, timeAtLeast: 0 } }, 'mark'] },
-    ],
-  });
-  const [never, used, until] = run(m, { iterations: 5 }).rotations;
-  assert.equal(entry(never, 'hit'), undefined, 'never used: false');
-  // Hit from 1.5 s (after Mark's global cooldown) while Mark is under 30 seconds old
-  // (10 seconds after it: yes; 40 seconds after it: no): 1.5, 3, ... 28.5.
-  assert.equal(entry(used, 'hit').perMinute, 19);
-  assert.equal(entry(until, 'hit').perMinute, 40, 'Mark never used: its "not" holds all fight');
-  const { problems } = normalizeModel(base({ abilities, rotations: [{ name: 'r', actions: [{ use: 'hit', if: { usedOnTarget: 'nothing' } }] }] }));
-  assert.ok(problems.some((p) => /usedOnTarget references unknown ability "nothing": ignored/.test(p)), problems.join(' | '));
-});
-
-test('usedOnTarget with times: a run of uses, each less than 30 seconds after the one before', () => {
-  const abilities = [
-    { id: 'mark', name: 'Mark', type: 'spell', school: 'holy', canMiss: false, damage: { min: 1, max: 1 } },
-    { id: 'hit', name: 'Hit', type: 'spell', school: 'holy', canMiss: false, canCrit: false, damage: { min: 100, max: 100 } },
-  ];
-  // Mark every "every" seconds (its "not usedWithin"), Hit while the condition holds.
-  const spaced = (name, every, used) => ({ name, actions: [
-    { use: 'mark', if: { not: { usedWithin: { id: 'mark', sec: every } } } }, { use: 'hit', if: { usedOnTarget: used } },
-  ] });
-  const m = base({
-    autoAttack: 'none', weapons: null, fight: { duration: 60 }, abilities,
-    rotations: [
-      spaced('twice, 25 apart', 25, { id: 'mark', times: 2 }),
-      spaced('twice, 35 apart', 35, { id: 'mark', times: 2 }),
-      spaced('once, 35 apart', 35, { id: 'mark', times: 1 }),
-      // Marked for the first 15 seconds only: the run ends 30 seconds after its last use.
-      { name: 'run ends', actions: [{ use: 'mark', if: { not: { timeAtLeast: 15 } } }, { use: 'hit', if: { usedOnTarget: { id: 'mark', times: 2 } } }] },
-    ],
-  });
-  assert.deepEqual(normalizeModel(m).model.rotations.map((r) => r.actions[1].if.usedOnTarget), [{ id: 'mark', times: 2 }, { id: 'mark', times: 2 }, 'mark', { id: 'mark', times: 2 }],
-    'one use reads as the plain string form');
-  const [twice, broken, once, ends] = run(m, { iterations: 5 }).rotations;
-  // Mark at 0 and 25: Hit from 26.5 to the end, but for Mark again at 50.
-  assert.equal(entry(twice, 'hit').perMinute, 22);
-  assert.equal(entry(broken, 'hit'), undefined, 'a 35 second gap starts the run again: never two');
-  // Once: 1.5 to 28.5, then 36.5 to the end (Mark at 35).
-  assert.equal(entry(once, 'hit').perMinute, 35);
-  // Mark at 0, 1.5 ... 13.5; Hit from 15 while the last Mark is under 30 seconds old: 15 ... 42.
-  assert.equal(entry(ends, 'hit').perMinute, 19);
-});
-
-test('usedWithin: the ability was used less than so many seconds ago, never when it was not used', () => {
-  const abilities = [
-    { id: 'mark', name: 'Mark', type: 'spell', school: 'holy', canMiss: false, cooldown: 900, damage: { min: 1, max: 1 } },
-    { id: 'hit', name: 'Hit', type: 'spell', school: 'holy', canMiss: false, canCrit: false, damage: { min: 100, max: 100 } },
-  ];
-  const within = (sec) => ({ use: 'hit', if: { usedWithin: { id: 'mark', sec } } });
-  const m = base({
-    autoAttack: 'none', weapons: null, fight: { duration: 60 }, abilities,
-    rotations: [
-      { name: 'just inside', actions: ['mark', within(9.1)] },
-      { name: 'just outside', actions: ['mark', within(9)] },
-      { name: 'never used', actions: [within(30)] },
-      { name: 'not within', actions: [{ use: 'hit', if: { not: { usedWithin: { id: 'mark', sec: 30 } }, timeAtLeast: 0 } }, 'mark'] },
-    ],
-  });
-  const [inside, outside, never, notWithin] = run(m, { iterations: 5 }).rotations;
-  // Mark at 0, Hit at 1.5, 3 ... 9: the use at 9 is 9 seconds after Mark.
-  assert.equal(entry(inside, 'hit').perMinute, 6);
-  assert.equal(entry(outside, 'hit').perMinute, 5, 'exactly 9 seconds after is no longer within 9');
-  assert.equal(entry(never, 'hit'), undefined, 'never used: false');
-  assert.equal(entry(notWithin, 'hit').perMinute, 40, 'never used: its "not" holds all fight');
-});
-
-test('usedOnTarget and usedWithin are checked: unknown abilities, times and seconds out of range', () => {
-  const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', damage: { min: 100, max: 100 } }];
-  const cond = (c) => ({ name: 'r', actions: [{ use: 'hit', if: c }] });
-  const { model, problems } = normalizeModel(base({ autoAttack: 'none', weapons: null, abilities, rotations: [
-    cond({ usedOnTarget: { id: 'nothing', times: 2 } }), cond({ usedWithin: { id: 'nothing', sec: 5 } }),
-    cond({ usedOnTarget: { id: 'hit', times: 6 } }), cond({ usedOnTarget: { id: 'hit', times: 0 } }),
-    cond({ usedWithin: { id: 'hit', sec: 0 } }), cond({ usedWithin: { id: 'hit', sec: 301 } }), cond({ usedWithin: { id: 'hit' } }),
-  ] }));
-  const said = problems.join(' | ');
-  for (const p of [
-    /action 1 condition usedOnTarget references unknown ability "nothing": ignored/,
-    /action 1 condition usedWithin references unknown ability "nothing": ignored/,
-    /usedOnTarget\.times 6 is out of range: clamped to 5/,
-    /usedOnTarget\.times 0 is out of range: clamped to 1/,
-    /usedWithin\.sec 0 is out of range: clamped to 1/,
-    /usedWithin\.sec 301 is out of range: clamped to 300/,
-    /usedWithin needs an id and a number: ignored/,
-  ]) assert.match(said, p);
-  assert.deepEqual(model.rotations.map((r) => r.actions[0].if ?? null), [
-    null, null, { usedOnTarget: { id: 'hit', times: 5 } }, { usedOnTarget: 'hit' },
-    { usedWithin: { id: 'hit', sec: 1 } }, { usedWithin: { id: 'hit', sec: 300 } }, null,
-  ]);
-});
-
-test('the One Button lists of a model are kept apart from its candidates and its problems', () => {
-  const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', damage: { min: 100, max: 100 } }];
-  const out = normalizeModel(base({
-    autoAttack: 'none', weapons: null, abilities, rotations: [{ name: 'r', actions: ['hit'] }],
-  }));
-  assert.equal(out.model.oneButton, undefined);
-  const withLists = normalizeModel({
-    ...base({ autoAttack: 'none', weapons: null, abilities, rotations: [{ name: 'r', actions: ['hit'] }] }),
-    oneButton: { short: ['Hit', { use: 'missing' }], long: [{ use: 'hit', if: { usedOnTarget: 'hit', madeUp: 1 } }], other: ['hit'] },
-  });
-  assert.deepEqual(withLists.model.oneButton, { short: [{ use: 'hit' }], long: [{ use: 'hit', if: { usedOnTarget: 'hit' } }] });
-  assert.equal(withLists.model.rotations.length, 1, 'not a candidate');
-  assert.deepEqual(withLists.problems, [], 'nothing in them counts as a problem of the model');
-  assert.deepEqual(withLists.oneButtonProblems, [
-    'oneButton.short action 2 uses unknown ability "missing"',
-    'oneButton.long action 1 condition has unknown key "madeUp": ignored',
-  ]);
-  assert.equal(simulate(withLists.model, { iterations: 2 }).rotations.length, 1);
-});
-
-// "swingsSince" probes: Probe (off the global cooldown, used once) fires only
-// if the condition holds at some decision in [at, at + 0.3). Main-hand swings
-// every 2 seconds from 0; Mark, Seal and Pause are used at fixed times.
-const SWING_ABILITIES = [
-  { id: 'probe', name: 'Probe', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
-  { id: 'mark', name: 'Mark', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
-  { id: 'seal', name: 'Seal', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, damage: { min: 1, max: 1 } },
-  // A 3 second cast: no swings while it lasts, the next one 2 seconds after it.
-  { id: 'pause', name: 'Pause', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 900, castTime: 3, damage: { min: 1, max: 1 } },
-  { id: 'hs', name: 'Heroic Strike', type: 'melee', nextSwing: true, canMiss: false, cooldown: 900, damage: { weaponPct: 100 } },
-];
-const useAt = (id, sec) => ({ use: id, if: { timeAtLeast: sec } });
-const probe = (cond, at, before = []) => ({
-  name: `${JSON.stringify(cond)} at ${at}`,
-  actions: [...before, { use: 'probe', if: { timeAtLeast: at, not: { timeAtLeast: at + 0.3 }, all: [cond] } }],
-});
-// Whether each probe fired.
-function probed(rotations, weapons = { mainHand: { min: 100, max: 200, speed: 2 } }, more = {}) {
-  const m = base({ fight: { duration: 20 }, weapons, abilities: [...SWING_ABILITIES, ...(more.abilities || [])], buffs: more.buffs, rotations });
-  const { model, problems } = normalizeModel(m);
-  assert.deepEqual(problems, []);
-  return simulate(model, { iterations: 1 }).rotations.map((r) => entry(r, 'probe') !== undefined);
-}
-
-test('swingsSince: main-hand swings in the fight, and since an ability was last used', () => {
-  assert.deepEqual(probed([
-    // Swings at 0, 2, 4: three by 4.5, two at 3.5.
-    probe({ swingsSince: { n: 3 } }, 3.5), probe({ swingsSince: { n: 3 } }, 4.5),
-    // Mark at 5: none of the earlier swings counts, the one at 6 does.
-    probe({ swingsSince: { id: 'mark', n: 1 } }, 5.5, [useAt('mark', 5)]),
-    probe({ swingsSince: { id: 'mark', n: 1 } }, 6.5, [useAt('mark', 5)]),
-    probe({ swingsSince: { id: 'mark', n: 2 } }, 6.5, [useAt('mark', 5)]),
-    probe({ swingsSince: { id: 'mark', n: 2 } }, 8.5, [useAt('mark', 5)]),
-    // Never used: every swing of the fight counts.
-    probe({ swingsSince: { id: 'mark', n: 3 } }, 4.5),
-    // Used at the start, at the moment of the first swing: as in One Button,
-    // only a later swing counts.
-    probe({ swingsSince: { id: 'mark', n: 1 } }, 0.5, [useAt('mark', 0)]),
-    probe({ swingsSince: { id: 'mark', n: 1 } }, 2.5, [useAt('mark', 0)]),
-  ]), [false, true, false, true, false, true, true, false, true]);
-});
-
-test('swingsSince within: the trailing run of swings close enough together, none once the last is too old', () => {
-  // Pause from 5 to 8: swings at 0, 2, 4, then 10, 12, 14 (a gap of 6).
-  const paused = [useAt('pause', 5)];
-  assert.deepEqual(probed([
-    probe({ swingsSince: { n: 3, within: 5 } }, 12.5, paused),
-    probe({ swingsSince: { n: 2, within: 5 } }, 12.5, paused),
-    probe({ swingsSince: { n: 3, within: 5 } }, 14.5, paused),
-    probe({ swingsSince: { n: 4, within: 7 } }, 10.5, paused),
-    probe({ swingsSince: { n: 5 } }, 12.5, paused),
-    // Expiry: the swing at 0 is under a second old at 0.5, not at 1.2.
-    probe({ swingsSince: { n: 1, within: 1 } }, 0.5),
-    probe({ swingsSince: { n: 1, within: 1 } }, 1.2),
-    // A gap exactly as long as "within" does not break the run.
-    probe({ swingsSince: { n: 3, within: 2 } }, 4.5),
-  ]), [false, true, true, true, true, true, false, true]);
-});
-
-test('swingsSince: an ability that replaces the next swing counts as that swing', () => {
-  // Heroic Strike queued at 0 replaces the swing at 0.
-  const queued = [{ use: 'hs', if: { not: { timeAtLeast: 1 } } }];
-  assert.deepEqual(probed([
-    probe({ swingsSince: { n: 1 } }, 0.5, queued),
-    probe({ swingsSince: { n: 2 } }, 2.5, queued),
-    probe({ swingsSince: { n: 3 } }, 2.5, queued),
-    // The swing it replaced does not follow its own use; the next one does.
-    probe({ swingsSince: { id: 'hs', n: 1 } }, 0.5, queued),
-    probe({ swingsSince: { id: 'hs', n: 1 } }, 2.5, queued),
-  ]), [true, true, false, false, true]);
-});
-
-test('swingsSince unless: none once the ability that spends the stacks was used after the one that builds them', () => {
-  // Swings every 3 seconds from 0. Mark (Seal of Righteousness) at about 0.5:
-  // the swings at 3 and 6 follow it. Seal (Seal of Command) at about 7: the
-  // swing at 9 follows it.
-  const weapons = { mainHand: { min: 100, max: 200, speed: 3 } };
-  const twist = [useAt('mark', 0.5), useAt('seal', 7)];
-  const command = (n) => ({ swingsSince: { id: 'seal', n, within: 15, unless: 'mark' } });
-  const righteousness = (n) => ({ swingsSince: { id: 'mark', n, within: 15, unless: 'seal' } });
-  assert.deepEqual(probed([
-    // Before Seal: none for it, Mark used and Seal never.
-    probe(command(1), 6.5, twist),
-    // After the swing at 9: one for Seal, not two.
-    probe(command(1), 9.5, twist), probe(command(2), 9.5, twist),
-    // Two for Mark after the swing at 6, none once Seal was used after it.
-    probe(righteousness(2), 6.5, twist), probe(righteousness(3), 6.5, twist), probe(righteousness(1), 9.5, twist),
-    // Without "unless" the count since Mark runs on through the twist: three by 9.5.
-    probe({ swingsSince: { id: 'mark', n: 3, within: 15 } }, 9.5, twist),
-    // Neither used: "unless" changes nothing.
-    probe(command(3), 6.5),
-  ], weapons), [false, true, false, true, false, false, true, true]);
-});
-
-test('swingsSince with buff: that buff\'s real stacks, not the swings', () => {
-  // Stack applies a stack of Store at 0 and 2; swings at 0, 2, 4.
-  const more = {
-    abilities: [{ id: 'stack', name: 'Stack', type: 'spell', school: 'holy', canMiss: false, gcd: 0, cooldown: 2, applies: ['store'] }],
-    buffs: [{ id: 'store', name: 'Store', duration: 30, maxStacks: 5 }],
+test('conditions older versions wrote (usedOnTarget, usedWithin, swingsSince, all) are unknown keys now: ignored, the action stays', () => {
+  const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', school: 'holy', canMiss: false, canCrit: false, damage: { min: 100, max: 100 } }];
+  const old = { usedOnTarget: 'hit', usedWithin: { id: 'hit', sec: 5 }, swingsSince: { n: 3 }, all: [{ targetsAtLeast: 2 }] };
+  const raw = {
+    ...base({ autoAttack: 'none', weapons: null, fight: { duration: 60 }, abilities, rotations: [
+      { name: 'old', actions: [{ use: 'hit', if: old }] },
+      { name: 'old and new', actions: [{ use: 'hit', if: { ...old, targetsAtLeast: 2 } }] },
+      { name: 'plain', actions: ['hit'] },
+    ] }),
+    // A key of the model an older version wrote and this one does not know: not read at all.
+    retiredLists: { short: ['hit'] },
   };
-  const stacked = [{ use: 'stack', if: { not: { timeAtLeast: 3 } } }];
-  assert.deepEqual(probed([
-    probe({ swingsSince: { n: 3 } }, 4.5, stacked),
-    probe({ swingsSince: { n: 3, buff: 'store' } }, 4.5, stacked),
-    probe({ swingsSince: { n: 2, buff: 'store' } }, 4.5, stacked),
-    // id, within and unless only matter to One Button then.
-    probe({ swingsSince: { id: 'mark', n: 2, within: 1, unless: 'stack', buff: 'store' } }, 4.5, stacked),
-  ], undefined, more), [true, false, true, true]);
+  const { model, problems, fatal } = normalizeModel(raw);
+  assert.equal(fatal, false);
+  assert.equal('retiredLists' in model, false);
+  for (const key of Object.keys(old)) assert.ok(problems.includes(`rotation "old" action 1 condition has unknown key "${key}": ignored`), problems.join(' | '));
+  assert.deepEqual(model.rotations.map((r) => r.actions), [[{ use: 'hit' }], [{ use: 'hit', if: { targetsAtLeast: 2 } }], [{ use: 'hit' }]]);
+  const [first, both, plain] = simulate(model, { iterations: 2 }).rotations;
+  assert.equal(first.value, plain.value, 'without the condition it is a plain action');
+  assert.equal(entry(both, 'hit'), undefined, 'the conditions it still has hold it back (one target)');
 });
 
-test('swingsSince with buff follows the stacks a proc builds on hits: a missed swing does not count', () => {
-  // Every hit stores a stack (an enemy 3 levels up misses and dodges some
-  // swings); Spend uses three.
-  const m = base({
-    fight: { duration: 120, targetLevel: 63 },
-    abilities: [{ id: 'spend', name: 'Spend', type: 'spell', school: 'holy', canMiss: false, damage: { min: 100, max: 100 }, consumes: ['store'] }],
-    buffs: [{ id: 'store', name: 'Store', duration: 15, maxStacks: 3 }],
-    procs: [{ id: 'keep', name: 'Keep', trigger: 'meleeHit', chance: 1, effect: { buff: 'store' } }],
-    rotations: [
-      { name: 'stacks', actions: [{ use: 'spend', if: { swingsSince: { n: 3, buff: 'store' } } }] },
-      { name: 'same', actions: [{ use: 'spend', if: { buffStacksAtLeast: { id: 'store', n: 3 } } }] },
-      { name: 'swings', actions: [{ use: 'spend', if: { swingsSince: { n: 3, within: 15, id: 'spend' } } }] },
-    ],
-  });
-  const [stacks, same, swings] = run(m, { iterations: 50, seed: 3 }).rotations;
-  assert.equal(stacks.value, same.value, 'exactly the stacks');
-  assert.ok(entry(swings, 'spend').perMinute > entry(stacks, 'spend').perMinute, 'counting swings, misses included, spends sooner');
-});
-
-test('swingsSince is checked: unknown abilities, numbers out of range, unless without id', () => {
-  const abilities = [{ id: 'hit', name: 'Hit', type: 'spell', damage: { min: 100, max: 100 } }];
-  const cond = (c) => ({ name: 'r', actions: [{ use: 'hit', if: c }] });
-  const { model, problems } = normalizeModel(base({ abilities, buffs: [{ id: 'flurry', name: 'Flurry', duration: 10 }], rotations: [
-    cond({ swingsSince: { id: 'nothing', n: 2 } }), cond({ swingsSince: { id: 'hit', n: 0 } }), cond({ swingsSince: { n: 11, within: 0 } }),
-    cond({ swingsSince: { id: 'Hit', n: 2.4, within: 121 } }), cond({ swingsSince: { id: 'hit' } }), cond({ swingsSince: { n: 2, within: 'soon' } }),
-    cond({ swingsSince: { id: 'hit', n: 3, unless: 'nothing' } }), cond({ swingsSince: { n: 3, unless: 'hit' } }),
-    cond({ swingsSince: { id: 'hit', n: 3, within: 15, unless: 'Hit' } }),
-    cond({ swingsSince: { n: 2, buff: 'nothing' } }), cond({ swingsSince: { n: 2, buff: 'Flurry' } }),
-  ] }));
-  const said = problems.join(' | ');
-  for (const p of [
-    /action 1 condition swingsSince references unknown ability "nothing": ignored/,
-    /swingsSince\.n 0 is out of range: clamped to 1/,
-    /swingsSince\.n 11 is out of range: clamped to 10/,
-    /swingsSince\.within 0 is out of range: clamped to 1/,
-    /swingsSince\.within 121 is out of range: clamped to 120/,
-    /swingsSince needs a number of swings, and "within" in seconds if given: ignored/,
-    /action 1 condition swingsSince unless references unknown ability "nothing": ignored/,
-    /action 1 condition swingsSince unless needs id: ignored/,
-    /action 1 condition swingsSince buff references unknown buff "nothing": ignored/,
-  ]) assert.match(said, p);
-  assert.deepEqual(model.rotations.map((r) => r.actions[0].if ?? null), [
-    null, { swingsSince: { id: 'hit', n: 1 } }, { swingsSince: { n: 10, within: 1 } },
-    { swingsSince: { id: 'hit', n: 2, within: 120 } }, null, null,
-    null, { swingsSince: { n: 3 } }, { swingsSince: { id: 'hit', n: 3, within: 15, unless: 'hit' } },
-    { swingsSince: { n: 2 } }, { swingsSince: { n: 2, buff: 'flurry' } },
-  ]);
-});
-
-test('a model without swingsSince simulates exactly as before it existed', () => {
-  // Numbers recorded with this seed before "swingsSince" was added: auto
-  // attacks of both hands, a next-swing ability, extra attacks, charges, a
-  // DoT, an execute phase and every timing condition.
+test('a model that uses none of the removed conditions simulates exactly as before they went', () => {
+  // Numbers recorded with this seed before usedOnTarget, usedWithin and
+  // swingsSince were removed: auto attacks of both hands, a next-swing
+  // ability, extra attacks, charges, a DoT, an execute phase and the
+  // conditions that stay.
   const m = {
     kind: 'damage', fight: { duration: 90, targets: 2, targetLevel: 62, targetArmor: 3000, executePct: 20 },
     player: { level: 60, stats: { attackPower: 1200, critPct: 15, hitPct: 5 },
@@ -1023,14 +765,15 @@ test('a model without swingsSince simulates exactly as before it existed', () =>
       { id: 'wf', name: 'Windfury', trigger: 'meleeHit', chance: 0.2, icd: 0.5, effect: { extraAttacks: 1 } }],
     rotations: [
       { name: 'a', actions: [{ use: 'ex' }, { use: 'bt' }, { use: 'rend', if: { buffDown: 'rend' } }, { use: 'hs', if: { resourceAtLeast: 40 } }] },
-      { name: 'b', actions: [{ use: 'bt', if: { usedOnTarget: { id: 'rend', times: 2 } } }, { use: 'rend', if: { not: { usedWithin: { id: 'rend', sec: 6 } } } }, { use: 'hs', if: { swingTimerAbove: 0.5 } }] },
+      { name: 'b', actions: [{ use: 'bt', if: { buffStacksAtLeast: { id: 'bt_buff', n: 2 } } }, { use: 'rend', if: { buffRemainsBelow: { id: 'rend', sec: 3 } } },
+        { use: 'hs', if: { swingTimerAbove: 0.5, any: [{ cooldownRemainsAbove: { id: 'bt', sec: 2 } }, { not: { buffUp: 'flurry' } }] } }] },
     ],
   };
   const r = simulate(normalizeModel(m).model, { iterations: 30, seed: 11 });
   assert.deepEqual(r.rotations.map((x) => [x.value, x.breakdown.map((b) => [b.id, b.perMinute])]), [
     [304.02810376431887, [['auto', 54.733333333333334], ['hs', 7.822222222222222], ['bt', 7.488888888888889], ['ex', 6.4222222222222225],
       ['rend', 3.2222222222222223], ['fl', 10.355555555555556], ['wf', 10.088888888888889]]],
-    [243.38500126011, [['auto', 50.77777777777778], ['hs', 10.133333333333333], ['bt', 5.488888888888889], ['rend', 9.8],
-      ['fl', 9.022222222222222], ['wf', 8.622222222222222]]],
+    [213.41700434361917, [['auto', 46.71111111111111], ['hs', 13.4], ['rend', 3.6222222222222222], ['fl', 8.422222222222222],
+      ['wf', 8.044444444444444]]],
   ]);
 });

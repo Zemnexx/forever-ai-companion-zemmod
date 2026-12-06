@@ -53,6 +53,16 @@ function Util.trim(s)
   return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- A text from the app as plain text: no markup, no line breaks, no runs of
+-- spaces, bounded (300 characters unless said).
+function Util.plain(s, limit)
+  s = Util.clean(s)
+  if not s then return nil end
+  s = Util.trim((s:gsub("[%c|]", " "):gsub("  +", " ")))
+  if s == "" then return nil end
+  return s:sub(1, limit or 300)
+end
+
 -- 1234567 copper -> "123g 45s 67c" (short: "123g" once gold is involved).
 function Util.money(copper, short)
   copper = Util.num(copper)

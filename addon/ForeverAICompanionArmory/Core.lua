@@ -181,8 +181,6 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     for _, line in ipairs(ns.Scan.Diagnose()) do Util.chat(line) end
     local read, auras = pcall(ns.Auras.Diagnose)
     Util.chat(read and auras or ("buffs seen: " .. tostring(auras)))
-    local read2, cooldowns = pcall(ns.Cooldowns.Diagnose)
-    Util.chat(read2 and cooldowns or ("cooldown manager: " .. tostring(cooldowns)))
     local calibrated, line = pcall(ns.Calibrate.Diagnose)
     Util.chat(calibrated and line or ("calibration: " .. tostring(line)))
     Util.chat("companion: " .. tostring(ns.Advisor:Blocked() or ("ready, app " .. tostring(ns.Advisor:AppState()))))
@@ -192,16 +190,13 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     for _, line in ipairs(ok and type(lines) == "table" and lines or {}) do Util.chat(tostring(line)) end
     local scanned, scan = pcall(ns.AuctionScan.Diagnose)
     Util.chat(scanned and scan or ("auction scan: " .. tostring(scan)))
-    local exported, line = pcall(ns.OneButton.Diagnose)
-    Util.chat(exported and line or ("one button: " .. tostring(line)))
     if Core.lastError then Util.chat("last error: " .. Core.lastError) end
     if ns.UI and ns.UI.lastError then Util.chat("window error: " .. ns.UI.lastError) end
-  elseif word == "onebutton" then
-    -- The rotation as a profile for Forever One Button, or why there is none.
-    local ok, why = ns.UI:ShowOneButton()
-    if not ok then Util.chat(why == "class" and L.OB_NO_CLASS or L.OB_NOTHING) end
+  elseif word == "export" then
+    -- The rotation as plain text to copy, or why there is none.
+    if not ns.UI:ShowExport() then Util.chat(L.EXPORT_NOTHING) end
   elseif word == "buffs" then
-    -- Every buff remembered for this character, with its spell id: what One Button lists can check.
+    -- Every buff remembered for this character, with its spell id.
     local ok, lines = pcall(ns.Auras.Lines)
     for _, line in ipairs(ok and lines or { "buffs: " .. tostring(lines) }) do Util.chat(line) end
   elseif word == "dump" then

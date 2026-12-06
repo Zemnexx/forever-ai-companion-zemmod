@@ -155,33 +155,7 @@ CONDITION = an object; every key in it must hold:
   "targetHealthBelow": 20, "targetHealthAbove": 20,
   "timeAtLeast": 5, "timeRemainingBelow": 20, "targetsAtLeast": 3,
   "swingTimerAbove": 1.0,                           // seconds until the next main-hand auto attack
-  "usedOnTarget": "abilityId",                      // that ability was used in the last 30 seconds
-  "usedOnTarget": { "id": "abilityId", "times": 2 }, // used at least 2 times (1 to 5), each within 30 seconds of the one before
-  "usedWithin": { "id": "abilityId", "sec": 12 },  // that ability was used in the last 12 seconds (1 to 300)
-  "swingsSince": { "id": "abilityId", "n": 3, "within": 15, "unless": "otherAbilityId", "buff": "buffId" },
-                                                    // at least n (1 to 10) main-hand swings since that ability was last used
-                                                    // ("id" optional: since the fight began); with "within" (1 to 120) only the last
-                                                    // run of swings at most that many seconds apart, 0 once the last swing is older;
-                                                    // with "unless" (needs "id"): 0 once that other ability was used after "id";
-                                                    // "buff" (optional): the buff these swings build, simulated as its stacks
   "any": [ CONDITION ], "not": CONDITION`;
-
-// The lists for Forever One Button (onebutton.js), a key of the model that
-// only rotation analyses ask for: it goes into those instructions after
-// MODEL_SPEC, word for word.
-export const ONE_BUTTON_SPEC = `### One Button lists: "oneButton" in "model"
-"oneButton": { "short": [ ACTION ], "long": [ ACTION ] }
-Lists that the addon Forever One Button plays by itself, one per kind of fight ("short": about 25 seconds against an ordinary enemy; "long": a minute or more against an elite or boss). They may be the same list. The simulator measures each one next to the candidates.
-These limits are for the "oneButton" lists only. The candidate rotations in "rotations" are not bound by them: they use everything the character has, procs, any buff and conditions on time included.
-- Each ability at most once. The first action that can be used is used.
-- One Button already waits for cooldowns, costs and range, and does not repeat its own DoT while it runs: no condition needed for those.
-- Only these conditions: "resourceAtLeast", "resourceBelow"; "buffUp", "buffDown", "buffStacksAtLeast" of a buff on the player; combo points; "cooldownUp" of another ability; "targetHealthBelow", "targetHealthAbove", "targetsAtLeast", "swingTimerAbove", "swingsSince", "usedWithin"; "buffDown" of an ability's own DoT or debuff on its own action (keep it up); "usedOnTarget"; "any" / "not" of these.
-- Buffs on the player, cast or not (procs, talents): in a fight One Button follows every buff the game's Cooldown Manager tracks (up or down, stacks), and the profile tells the player which buffs to add there. When the result is the same, prefer buffs "armory_tracked" shows as tracked.
-- Buffs that share one tracked entry and are not cast (in "armory_tracked" an entry with several buffs, such as a talent that stores a different buff per seal): One Button knows the stacks but not which buff, so use "swingsSince" with "buff", "id" the ability that selects it and "unless" the one that spends or replaces it.
-- "usedOnTarget" counts the player's casts on the current target, up to 5, 30 seconds each: a debuff applied or built up, a target judged ("not": { "usedOnTarget": "judgement" } = not yet). Not for a DoT it tracks itself.
-- Not available: time conditions, "buffRemainsBelow", "cooldownRemainsAbove", other target effects.
-- Time what it cannot read by what it counts: enough uses on the target to build it up, not again before it can rebuild.
-- Write each list as the strongest these limits allow for its kind of fight.`;
 
 // Stats the engine can move one at a time to get stat weights (see
 // sim/engine.js statWeights). Primary stats go through "statConversions".

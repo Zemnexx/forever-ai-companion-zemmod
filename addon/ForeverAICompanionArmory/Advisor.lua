@@ -7,8 +7,7 @@
 --   talents   the talent trees with descriptions
 --   gear      what is worn and owned, the talents taken, items seen in the game
 --   rotation  the spellbook with tooltips, combat numbers, talents, gear effects,
---             the buffs seen on the character with their spell ids, and what
---             the game's Cooldown Manager tracks (Cooldowns.lua)
+--             and the buffs seen on the character with their spell ids
 --   discover  all of the above
 -- Rotations and interactions also carry what calibration measured of how
 -- this character's abilities scale (Calibrate.lua), once there is something.
@@ -52,14 +51,6 @@ function Advisor.Auras()
   return ok and type(section) == "table" and section or {}
 end
 
--- What the Cooldown Manager tracks and could track (Cooldowns.lua), for
--- rotations only: nil when it could not be read (in a fight, or a client
--- without it), and a failure there never stops a request.
-function Advisor.Tracked()
-  local ok, section = pcall(ns.Cooldowns.Section)
-  return ok and type(section) == "table" and section or nil
-end
-
 -- What the slot searches at the auction house found (AuctionScan.lua), or
 -- nil; a failure there never stops a request.
 function Advisor.Finds()
@@ -83,7 +74,7 @@ local REQUESTS = {
     sections = function()
       return {
         talents = ns.Scan.Talents(), spells = ns.Scan.Spells(), combat = ns.Scan.Combat(), scaling = Advisor.Scaling(),
-        auras = Advisor.Auras(), tracked = Advisor.Tracked(),
+        auras = Advisor.Auras(),
       }
     end,
     needs = "spells",

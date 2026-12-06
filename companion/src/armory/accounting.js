@@ -11,9 +11,6 @@ const NAME_LEN = 80;
 const TEXT_LEN = 120;
 const MAX_AURAS = 120;
 const AURA_DESC = 200;
-// The Cooldown Manager's entries the AI is shown, and the buffs of each.
-const MAX_TRACKED = 60;
-const MAX_TRACKED_BUFFS = 12;
 // A line of the correction round names this many talents at most.
 const MAX_NAMED = 12;
 
@@ -128,41 +125,4 @@ export function aurasForPrompt(section) {
     if (out.length >= MAX_AURAS) break;
   }
   return out.length ? out : null;
-}
-
-// What the game's Cooldown Manager follows on the character (the addon's
-// armory_tracked), as the AI gets it: each entry with its name, the buffs it
-// shows ({ name, id }) and whether the player tracks it now, bounded. Null
-// when there is nothing.
-export function trackedForPrompt(section) {
-  const out = [];
-  for (const e of list(section)) {
-    const name = str(e?.name, NAME_LEN);
-    if (!name) continue;
-    const buffs = [];
-    for (const b of list(e.buffs)) {
-      const buffName = str(b?.name, NAME_LEN);
-      if (!buffName) continue;
-      buffs.push(num(b.id) !== null ? { name: buffName, id: num(b.id) } : { name: buffName });
-      if (buffs.length >= MAX_TRACKED_BUFFS) break;
-    }
-    out.push({ name, buffs, tracked: e.tracked === true });
-    if (out.length >= MAX_TRACKED) break;
-  }
-  return out.length ? out : null;
-}
-
-// The buffs a One Button list may name by their game id: those seen on the
-// character, then those the Cooldown Manager shows, each name once.
-export function namedBuffs(auras, tracked) {
-  const out = list(auras).filter((a) => str(a?.name, NAME_LEN));
-  const names = new Set(out.map((a) => key(a.name)));
-  for (const e of list(trackedForPrompt(tracked))) {
-    for (const b of e.buffs) {
-      if (b.id === undefined || names.has(key(b.name))) continue;
-      names.add(key(b.name));
-      out.push(b);
-    }
-  }
-  return out;
 }

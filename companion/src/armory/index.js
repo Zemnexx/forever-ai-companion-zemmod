@@ -26,9 +26,9 @@ import { buildArmoryMessage, buildArmorySystem, repairMessage } from './prompts.
 import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
 import { auctionFinds, equippable, leftOut, shapeGear } from './gear.js';
-import { baselineOf, fitRotation, keepFromRun, oneButtonLists, runModel, shapeRotation } from './rotation.js';
+import { baselineOf, currentKept, fitRotation, keepFromRun, runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
-import { accountTalents, aurasForPrompt, namedBuffs, talentNames, trackedForPrompt } from './accounting.js';
+import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
 import { fillIds } from './item-ids.js';
 import { compareScaling, shapeScaling } from './scaling.js';
 import { openArmoryStore } from './store.js';
@@ -142,9 +142,8 @@ function noteUnusable(log, kind, reply) {
 // One request's conversation with the AI: asks, reads the JSON, and asks once
 // more with what was wrong when `check` says the answer can't be used. A
 // first answer that was cut off is asked for again from the start, shorter.
-// check(raw) -> { result, score, retry: [problems] | null, also: [problems
-// worth fixing that would not send the answer back on their own], fatal:
-// message key }. Returns the verdict of the answer that was kept.
+// check(raw) -> { result, score, retry: [problems] | null, fatal: message
+// key }. Returns the verdict of the answer that was kept.
 // ai(system, messages) -> { text, truncated, output }.
 async function converse(ai, system, data, check, { kind = 'request', log = () => {} } = {}) {
   const messages = [{ role: 'user', content: buildArmoryMessage(data) }];
@@ -166,7 +165,7 @@ async function converse(ai, system, data, check, { kind = 'request', log = () =>
   if (!verdict.result) noteUnusable(log, kind, reply);
   if (verdict.retry?.length) {
     reply = await ai(system, [...messages, { role: 'assistant', content: String(reply.text || '(empty)') },
-      { role: 'user', content: repairMessage(verdict.retry, verdict.also) }]);
+      { role: 'user', content: repairMessage(verdict.retry) }]);
     const second = reply.truncated ? null : extractJson(reply.text);
     const again = second ? check(second) : null;
     // The second answer wins unless it is worse than the first.
@@ -242,36 +241,31 @@ const handlers = {
       request: profile,
       ...pick(ctx, [...BASE, 'armory_combat', 'armory_spells', 'gear', 'buffs', 'pet']),
       armory_auras: aurasForPrompt(ctx.armory_auras) || undefined,
-      armory_tracked: trackedForPrompt(ctx.armory_tracked) || undefined,
       armory_talents: takenTalents(ctx.armory_talents) || undefined,
       armory_scaling: scaling || undefined,
       armory_model: last?.model || undefined,
     };
     // The talents the character has: the answer has to account for each one.
     const talents = talentNames(ctx.armory_talents);
-    const shape = { spells: ctx.armory_spells, auras: namedBuffs(ctx.armory_auras, ctx.armory_tracked),
-      cooldowns: list(trackedForPrompt(ctx.armory_tracked)), context: profile.aoe ? 'aoe' : 'st', talents };
+    const shape = { spells: ctx.armory_spells, auras: list(ctx.armory_auras), talents, character: ctx.character };
     // A tank's rotations are ranked by threat, and survival is estimated with
     // the defensive numbers the game gave (never the AI's).
     const tank = profile.role === 'tank';
     const verdict = await converse(ai, system('rotation', { hasModel: !!last }), data, (raw) => {
       const run = runModel(withTargets(raw.model, profile), { iterations, tank, defense: tank ? ctx.armory_combat : null, goal: profile.goal, kept: last });
       if (run.fatal) return { result: null, retry: run.problems.length ? run.problems : ['"model" is missing or empty'], fatal: 'armoryNoModel' };
-      const lists = oneButtonLists(run, shape);
-      const result = shapeRotation(raw, run, { ...shape, lists });
+      const result = shapeRotation(raw, run, shape);
       // The model's scaling next to what was measured (only reported, not changed).
       const compared = scaling ? compareScaling(run.model, scaling) : null;
       if (compared) result.scaling = compared;
       // Simulated, but with parts the simulator had to drop, or with talents
       // the model does not account for: worth one correction (the model's
       // own smaller problems ride along). Either way the answer can be used.
-      // The One Button lists are a by-product, too costly to ask again for:
-      // what was wrong with them only rides along.
       const accounted = accountTalents(raw.talents, run.model, talents);
       const retry = run.problems.length >= 3 || accounted.problems.length ? [...accounted.problems, ...run.problems] : null;
       return {
         result, keep: keepFromRun(run, { rawModel: raw.model }), score: 1000 - run.problems.length - accounted.missing.length,
-        retry, also: lists.problems,
+        retry,
       };
     }, { kind: 'rotation', log });
     // Kept on this PC for the gear plan (measured weights), for testing ideas
@@ -330,7 +324,8 @@ export function createArmory({ store = null, askImpl = ask, fetchImpl = globalTh
       const ctx = req.context && typeof req.context === 'object' ? req.context : {};
       const profile = profileOf(req, kind);
       const charKey = str(req.charKey, 80);
-      const kept = opened.get(charKey);
+      // Kept by an older version, read as this one reads it.
+      const kept = currentKept(opened.get(charKey));
       const iterations = Math.min(Math.max(num(cfg.armory?.iterations) || 300, 50), 2000);
 
       // What every answer needs from the game, test mode included.

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountTalents, aurasForPrompt, namedBuffs, shapeTalents, talentNames } from '../src/armory/accounting.js';
+import { accountTalents, aurasForPrompt, shapeTalents, talentNames } from '../src/armory/accounting.js';
 import { fitRotation, runModel, shapeRotation } from '../src/armory/rotation.js';
 import { buildArmorySystem } from '../src/armory/prompts.js';
 import { createArmory } from '../src/armory/index.js';
@@ -59,13 +59,6 @@ const MODEL = {
     { name: 'Command', actions: [{ use: 'judge' }, { use: 'soc', if: { buffDown: 'soc_buff' } }] },
     { name: 'Swap at 3 echoes', actions: [{ use: 'sor', if: { buffStacksAtLeast: { id: 'echo_cmd', n: 3 } } }, { use: 'judge' }, { use: 'soc', if: { buffDown: 'soc_buff' } }] },
   ],
-  // One Button cannot read Echo of Command in a fight: its list times the
-  // swap by what it counts, after two Judgements on the target and at most
-  // once every 12 seconds.
-  oneButton: { short: [
-    { use: 'sor', if: { buffUp: 'soc_buff', usedOnTarget: { id: 'judge', times: 2 }, not: { usedWithin: { id: 'sor', sec: 12 } } } },
-    { use: 'judge' }, { use: 'soc', if: { buffDown: 'soc_buff' } },
-  ] },
 };
 const ACCOUNTED = [
   { name: ' unsealed WRATH', in: ['echo_cmd', 'store'], how: 'stored seals as Echo of Command, spent by the swap' },
@@ -100,7 +93,7 @@ test('the AI is told to account for every talent, and how, in the task and the a
   const system = buildArmorySystem('rotation', {});
   assert.match(system, /- "talents": every talent in "armory_talents" \(this request sends only the ones the character has points in\), named exactly as there: in "counted" with where the model carries it \("in"\), or in "left" with why it does not, grouped by that reason\./);
   assert.match(system, /a talent the character has that "armory_model" does not carry is something that was wrong in it/);
-  assert.match(system, /A talent that only pays off when the rotation plays around it \(a swap, stacks to spend, a buff to consume\) is played around by at least one candidate, and by the One Button lists where they can\./);
+  assert.match(system, /A talent that only pays off when the rotation plays around it \(a swap, stacks to spend, a buff to consume\) is played around by at least one candidate\. The program checks/);
   assert.match(system, /"talents": \{\n    "counted": \[ \{ "name": "exactly as in armory_talents", "in": \[/);
   assert.match(system, /\n    "left": \[ \{ "names": \[ "every talent left out for the same reason, exactly as in armory_talents" \], "why": "a few words" \} \]\n  \},/);
   assert.match(system, /otherwise in one group of "left", whose "why" says why those talents do not change the result for this role \(utility, defense for a damage dealer, healing only, not usable in this fight\)/);
@@ -232,18 +225,7 @@ test('the buffs seen go to the AI with what the game says about them, bounded', 
   assert.deepEqual(auras.slice(0, 2), AURAS);
 });
 
-test('a One Button list names buffs seen on the character first, then those the Cooldown Manager shows', () => {
-  const tracked = [
-    { name: 'Unsealed Wrath', buffs: [{ name: 'echo of command', id: 1 }, { name: 'Echo of Righteousness', id: 1311704 }, { name: 'No id' }], tracked: true },
-    { name: 'Vengeance', buffs: [{ name: 'Vengeance', id: 20050 }], tracked: false },
-  ];
-  assert.deepEqual(namedBuffs(AURAS, tracked).map((b) => [b.name, b.id]), [
-    ...AURAS.map((a) => [a.name, a.id]), ['Vengeance', 20050],
-  ], 'a name already seen keeps the id it was seen with');
-  assert.deepEqual(namedBuffs(undefined, undefined), []);
-});
-
-test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, the swap timed by what One Button can know', async () => {
+test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, named by its game id for the export', async () => {
   const ai = scripted({ summary: 'Swap seals at 3 echoes.', model: MODEL, talents: ACCOUNTED });
   const out = await createArmory({ store: tmpStore(), askImpl: ai.askImpl }).handle(request(), { cfg });
   assert.equal(ai.calls.length, 1);
@@ -256,33 +238,14 @@ test('the owner\'s case: Unsealed Wrath counted in its Echo of Command buff, the
   });
   // The aura reached the AI with what it is and how many stacks were seen.
   assert.deepEqual(sent(ai.calls[0]).armory_auras[0], { name: 'Echo of Command', id: 1311703, desc: 'A stored copy of Seal of Command.', stacks: 3 });
-  // The short list (goal leveling): Seal of Command up from its cast,
-  // Judgement counted twice on the target, not swapped in the last 12 seconds.
-  const ob = out.data.oneButton;
-  assert.equal(ob.source, 'ai');
-  assert.deepEqual(ob.list[0], { id: 20293, name: 'Seal of Righteousness', gates: [
-    { t: 'buff', id: 20920, dur: 30 }, { t: 'stack', id: 20271, op: '>=', n: 2, tgt: true }, { t: 'cast', id: 20293, dur: 12, neg: true },
-  ] });
-  assert.equal(ob.left, undefined);
-  assert.deepEqual(ob.tracked, [{ id: 20920, name: 'Seal of Command', cast: true }]);
-  // The same swap on 3 stacks of the buff: carried over by the Echo's own id
-  // (from the buffs seen) while nothing says it shares a Cooldown Manager entry.
-  const old = { ...MODEL, oneButton: { short: [{ use: 'sor', if: { buffStacksAtLeast: { id: 'echo_cmd', n: 3 } } }, ...MODEL.oneButton.short.slice(1)] } };
-  const again = await createArmory({ store: tmpStore(), askImpl: scripted({ summary: 's', model: old, talents: ACCOUNTED }).askImpl }).handle(request(), { cfg });
-  assert.deepEqual(again.data.oneButton.list[0].gates, [{ t: 'stack', id: 1311703, op: '>=', n: 3 }]);
-  assert.deepEqual(again.data.oneButton.tracked, [{ id: 1311703, name: 'Echo of Command', cast: false }, { id: 20920, name: 'Seal of Command', cast: true }]);
-  assert.equal(again.data.oneButton.minBuild, 13);
-  // The Cooldown Manager shows the talent as one entry for all its Echoes:
-  // One Button could not tell which one, so the swap is left out, and said why.
-  const tracked = [
-    { name: 'Unsealed Wrath', buffs: [{ name: 'Echo of Command', id: 1311703 }, { name: 'Echo of Righteousness', id: 1311704 }], tracked: true },
-    { name: 'Seal of Command', buffs: [{ name: 'Seal of Command', id: 20920 }], tracked: false },
-  ];
-  const sharedAi = scripted({ summary: 's', model: old, talents: ACCOUNTED });
-  const shared = await createArmory({ store: tmpStore(), askImpl: sharedAi.askImpl }).handle(request({ armory_tracked: tracked }), { cfg });
-  assert.deepEqual(sent(sharedAi.calls[0]).armory_tracked, tracked, 'the AI is shown what the Cooldown Manager follows');
-  assert.deepEqual(shared.data.oneButton.list.map((e) => e.name), ['Judgement', 'Seal of Command']);
-  assert.match(shared.data.oneButton.left[0], /^Seal of Righteousness was left out: One Button cannot check for 3 or more stacks of Echo of Command \(it shares a Cooldown Manager entry\)/);
+  // The swap wins: its export says what it waits for, with the Echo's game id
+  // from the buffs seen and what stores it.
+  const best = out.data.rotations.find((r) => r.best);
+  assert.equal(best.name, 'Swap at 3 echoes');
+  assert.equal(best.steps[0].cond, 'Echo of Command has at least 3 stacks');
+  assert.equal(best.steps[0].if, '{"buffStacksAtLeast":{"id":"echo_cmd","n":3}}');
+  assert.deepEqual(out.data.glossary.find((g) => g.ref === 'echo_cmd'),
+    { ref: 'echo_cmd', name: 'Echo of Command', kind: 'buff', spellId: 1311703, duration: 15, maxStacks: 3, from: ['Unsealed Wrath (a proc)'] });
 });
 
 test('test mode accounts for the talents it is given', async () => {

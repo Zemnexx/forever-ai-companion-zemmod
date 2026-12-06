@@ -5,7 +5,6 @@
 // ability's value per use, per second and per point of resource.
 import { num, round, str, text, texts, list } from './json.js';
 import { abilityTable, fitActions, normalizeModel, simulate, statWeights, survival } from './sim/engine.js';
-import { oneButtonFor } from './onebutton.js';
 import { accountTalents, shapeTalents } from './accounting.js';
 
 const MAX_ROTATIONS = 4;
@@ -30,9 +29,6 @@ const CONDITION_TEXT = {
   timeRemainingBelow: (v) => `last ${v}s of the fight`,
   targetsAtLeast: (v) => `${v}+ targets`,
   swingTimerAbove: (v) => `more than ${v}s before the next swing`,
-  usedOnTarget: (v) => (typeof v === 'string' ? `once ${v} was used on the target` : `once ${v?.id} was used ${v?.times} times on the target`),
-  usedWithin: (v) => `within ${v?.sec}s of ${v?.id}`,
-  swingsSince: (v) => `after ${v?.n}+ swings ${v?.id ? `since ${v.id}` : 'in the fight'}${v?.within ? `, ${v.within}s apart at most` : ''}${v?.unless ? `, none once ${v.unless} was used` : ''}${v?.buff ? ` (stacks of ${v.buff})` : ''}`,
 };
 export function describeCondition(cond) {
   if (!cond || typeof cond !== 'object') return '';
@@ -73,6 +69,56 @@ export function otherFight(primary, { level = 60, goal = 'leveling' } = {}) {
   };
 }
 const withoutKind = ({ kind, ...fight }) => fight;
+
+// Conditions older versions of the app wrote into models that this one no
+// longer has (usedOnTarget, usedWithin, swingsSince, all). A model kept from
+// then (store.js) loses them the way the normalizer drops any key it does not
+// know: the action stays, without that condition. Its other keys are kept.
+const RETIRED_CONDITIONS = ['usedOnTarget', 'usedWithin', 'swingsSince', 'all'];
+function withoutRetiredCond(cond) {
+  if (!cond || typeof cond !== 'object' || Array.isArray(cond)) return cond;
+  const out = {};
+  for (const [key, v] of Object.entries(cond)) {
+    if (RETIRED_CONDITIONS.includes(key)) continue;
+    if (key === 'not') {
+      const inner = withoutRetiredCond(v);
+      if (inner && Object.keys(inner).length) out.not = inner;
+    } else if (key === 'any') {
+      const members = list(v).map(withoutRetiredCond).filter((m) => m && Object.keys(m).length);
+      if (members.length) out.any = members;
+    } else out[key] = v;
+  }
+  return out;
+}
+const withoutRetiredAction = (a) => {
+  if (!a || typeof a !== 'object' || a.if === undefined) return a;
+  const { if: cond, ...rest } = a;
+  const kept = withoutRetiredCond(cond);
+  return kept && Object.keys(kept).length ? { ...rest, if: kept } : rest;
+};
+
+// The keys of a model this version reads (normalizeModel's); a key an older
+// version kept besides them is left behind.
+const MODEL_KEYS = ['version', 'kind', 'fight', 'player', 'enemy', 'abilities', 'buffs', 'procs', 'statConversions', 'rotations'];
+
+/**
+ * What the store kept for a character, as this version reads it: the kept
+ * model with only the keys above and without the conditions above. Anything
+ * else is returned as it is.
+ */
+export function currentKept(kept) {
+  if (!kept?.model || typeof kept.model !== 'object') return kept;
+  const model = {};
+  for (const key of MODEL_KEYS) if (Object.hasOwn(kept.model, key)) model[key] = kept.model[key];
+  model.rotations = list(model.rotations).map((r) => (r && typeof r === 'object' ? { ...r, actions: list(r.actions).map(withoutRetiredAction) } : r));
+  model.abilities = list(model.abilities).map((ab) => {
+    if (!ab || typeof ab !== 'object' || ab.requires === undefined) return ab;
+    const requires = withoutRetiredCond(ab.requires);
+    const { requires: old, ...rest } = ab;
+    return requires && Object.keys(requires).length ? { ...rest, requires } : rest;
+  });
+  return { ...kept, model };
+}
 
 // The rotations that won the last analysis (store.js, keepFromRun below),
 // each with "won": its value per kind of fight it won. An entry kept before
@@ -147,14 +193,14 @@ export function carryOver(model, kept) {
 // kept: what the last analysis of this character kept (store.js): its
 // winning rotations are made sure of among the candidates (carryOver).
 export function runModel(rawModel, { iterations = 300, seed = 1, weights = true, tank = false, defense = null, goal = 'leveling', kept = null } = {}) {
-  const { model, problems, fatal, oneButtonProblems = [] } = normalizeModel(rawModel);
+  const { model, problems, fatal } = normalizeModel(rawModel);
   if (fatal) return { model, problems, fatal: true };
   const carried = kept ? carryOver(model, kept) : [];
   const metric = tank ? 'tps' : undefined;
   const opts = { iterations, seed, metric };
   const sim = simulate(model, opts);
   if (!sim.rotations.length) return { model, problems: [...problems, 'no rotation could be simulated'], fatal: true };
-  const out = { model, problems, oneButtonProblems, fatal: false, sim, opts, kind: fightKind(goal) };
+  const out = { model, problems, fatal: false, sim, opts, kind: fightKind(goal) };
   if (carried.length) out.carried = carried;
   // The same candidates in the other kind of fight: ranked only, no weights.
   const fight = otherFight(model.fight, { level: model.player.level, goal });
@@ -209,9 +255,33 @@ function shapeSurvival(s) {
 }
 
 // The steps of a rotation as the player reads them. The notes come from the
-// AI's own model (the simulator ignores them).
-function stepsOf(rawRotation, abilities) {
+// AI's own model (the simulator ignores them). exact: the rotation as the
+// simulator ran it ({ actions } with the model's ids), for the best rotation
+// of a fight: each step then also carries its conditions in full, in words
+// ("cond") and in the model's own form ("if"), and the spell's id and rank
+// as the character has it, so that the addon can export the rotation as a
+// text complete on its own.
+const MAX_COND = 400;
+function stepsOf(rawRotation, abilities, { exact = null, words = null } = {}) {
   const steps = [];
+  if (exact) {
+    for (const action of withNotesFrom(exact.actions, list(rawRotation?.actions), [...abilities.values()])) {
+      const ability = abilities.get(action.use);
+      if (!ability) continue;
+      const step = { spell: ability.name, when: text(action.note, 160) || describeCondition(action.if) || undefined };
+      const spell = words.spellOf(ability);
+      if (spell.id !== null) step.spellId = spell.id;
+      if (spell.rank) step.rank = spell.rank;
+      // What the ability itself always needs ("requires") holds besides the action's own condition.
+      const both = [ability.requires, action.if].filter(Boolean).map(words.explain).filter(Boolean);
+      if (both.length) step.cond = text(both.join(' and '), MAX_COND);
+      if (action.if) step.if = JSON.stringify(action.if).slice(0, MAX_COND);
+      if (ability.requires) step.requires = JSON.stringify(ability.requires).slice(0, MAX_COND);
+      steps.push(step);
+      if (steps.length >= MAX_STEPS) break;
+    }
+    return steps;
+  }
   for (const action of list(rawRotation?.actions)) {
     const ability = abilities.get(str(action?.use, 60));
     if (!ability) continue;
@@ -221,6 +291,130 @@ function stepsOf(rawRotation, abilities) {
     if (steps.length >= MAX_STEPS) break;
   }
   return steps;
+}
+
+// The words for conditions and the facts about what they name, from the
+// model and what the game told of the character (spells: its spellbook;
+// auras: the buffs seen on it, with their spell ids).
+function wordsFor(model, { spells = [], auras = [] } = {}) {
+  const abilities = new Map(list(model.abilities).map((a) => [a.id, a]));
+  const buffs = new Map(list(model.buffs).map((b) => [b.id, b]));
+  const byName = (rows) => {
+    const out = new Map();
+    for (const r of list(rows)) {
+      const name = str(r?.name, 80).toLowerCase();
+      if (name && !out.has(name)) out.set(name, r);
+    }
+    return out;
+  };
+  const spellNames = byName(spells);
+  const auraNames = byName(auras);
+  // An ability's spell as the character has it: by its name in the
+  // spellbook, else the model's own spell id.
+  const spellOf = (ability) => {
+    const known = spellNames.get(str(ability?.name, 80).toLowerCase());
+    if (known && num(known.id) !== null) return { id: num(known.id), rank: str(known.rank, 40) || null };
+    return { id: num(ability?.spellId), rank: null };
+  };
+  const resource = model.player?.resource?.type && model.player.resource.type !== 'none' ? model.player.resource.type : 'resource';
+  const name = (ref) => {
+    const buff = buffs.get(ref);
+    if (buff) return `${buff.name || buff.id}${buff.onTarget ? ' (on the target)' : ''}`;
+    const ab = abilities.get(ref);
+    if (ab) return ab.dot ? `${ab.name || ab.id}'s damage over time (on the target)` : (ab.name || ab.id);
+    return String(ref);
+  };
+  const one = {
+    resourceAtLeast: (v) => `${resource} is at least ${v}`,
+    resourceBelow: (v) => `${resource} is below ${v}`,
+    buffUp: (v) => `${name(v)} is active`,
+    buffDown: (v) => `${name(v)} is not active`,
+    buffStacksAtLeast: (v) => `${name(v?.id)} has at least ${v?.n} stacks`,
+    buffRemainsBelow: (v) => `${name(v?.id)} is not active or has less than ${v?.sec} seconds left`,
+    cooldownUp: (v) => `${name(v)} is off cooldown`,
+    cooldownRemainsAbove: (v) => `${name(v?.id)} has more than ${v?.sec} seconds of cooldown left`,
+    targetHealthBelow: (v) => `the target is below ${v}% health`,
+    targetHealthAbove: (v) => `the target is above ${v}% health`,
+    timeAtLeast: (v) => `at least ${v} seconds of the fight have passed`,
+    timeRemainingBelow: (v) => `less than ${v} seconds of the fight remain`,
+    targetsAtLeast: (v) => `at least ${v} enemies are in reach`,
+    swingTimerAbove: (v) => `the next main-hand auto attack is more than ${v} seconds away`,
+  };
+  // Every key of a condition, all of which must hold.
+  const explain = (cond) => {
+    const parts = [];
+    for (const [key, v] of Object.entries(cond || {})) {
+      if (key === 'any') {
+        const members = list(v).map((c) => `(${explain(c)})`);
+        parts.push(members.length > 1 ? `[either ${members.slice(0, -1).join(', ')} or ${members.at(-1)}]` : `[${members.join('')}]`);
+      }
+      else if (key === 'not') parts.push(`not (${explain(v)})`);
+      else if (one[key]) parts.push(one[key](v));
+    }
+    return parts.join(' and ');
+  };
+  return { abilities, buffs, auraNames, spellNames, spellOf, explain, resource };
+}
+
+// The ids a condition names: buffs, debuffs and dots by buffUp and the like,
+// abilities by their cooldown.
+function refsOf(cond, into) {
+  for (const [key, v] of Object.entries(cond || {})) {
+    if (key === 'any') list(v).forEach((c) => refsOf(c, into));
+    else if (key === 'not') refsOf(v, into);
+    else if (key === 'buffUp' || key === 'buffDown' || key === 'cooldownUp') into.add(v);
+    else if (v && typeof v === 'object' && v.id !== undefined) into.add(v.id);
+  }
+  return into;
+}
+
+// What the conditions of these rotations refer to (rotations: the model's,
+// as run), for the export: each buff, debuff, dot or ability with its game
+// name, its spell id when known, its duration and most stacks, and what
+// applies it; the resource when a condition names it. Bounded.
+const MAX_REFS = 24;
+function glossaryOf(rotations, words, model) {
+  const ids = new Set();
+  let resource = false;
+  for (const r of rotations) {
+    for (const a of list(r?.actions)) {
+      refsOf(a.if, ids);
+      refsOf(words.abilities.get(a.use)?.requires, ids);
+      if (/resource/.test(JSON.stringify(a.if || {}))) resource = true;
+    }
+  }
+  const appliers = (id) => list(model.abilities).filter((a) => list(a.applies).includes(id)).map((a) => a.name || a.id);
+  const procs = (id) => list(model.procs).filter((p) => p.effect?.buff === id).map((p) => p.name || p.id);
+  const out = [];
+  for (const id of ids) {
+    const buff = words.buffs.get(id);
+    const ab = words.abilities.get(id);
+    let entry = null;
+    if (buff) {
+      entry = { ref: id, name: str(buff.name, 80) || id, kind: buff.onTarget ? 'debuff' : 'buff' };
+      const seen = words.auraNames.get(str(buff.name, 80).toLowerCase()) || words.spellNames.get(str(buff.name, 80).toLowerCase());
+      if (num(seen?.id) !== null) entry.spellId = num(seen.id);
+      entry.duration = num(buff.duration) ?? 0;
+      if ((num(buff.maxStacks) || 1) > 1) entry.maxStacks = num(buff.maxStacks);
+      if (num(buff.charges) > 0) entry.charges = num(buff.charges);
+      const by = [...appliers(id), ...procs(id).map((n) => `${n} (a proc)`)];
+      if (by.length) entry.from = by.slice(0, 4).map((n) => str(n, 80));
+      if (buff.initial) entry.initial = true;
+    } else if (ab) {
+      entry = { ref: id, name: str(ab.name, 80) || id, kind: ab.dot ? 'dot' : 'ability' };
+      const spell = words.spellOf(ab);
+      if (spell.id !== null) entry.spellId = spell.id;
+      if (ab.dot) entry.duration = num(ab.dot.duration);
+      if (num(ab.cooldown) > 0) entry.cooldown = num(ab.cooldown);
+    }
+    if (entry) out.push(entry);
+    if (out.length >= MAX_REFS) break;
+  }
+  if (resource) {
+    const r = model.player?.resource || {};
+    out.push({ ref: 'resource', name: words.resource, kind: 'resource', max: num(r.max), start: num(r.start) });
+  }
+  return out;
 }
 
 // Where the damage (or healing) came from, one line per name. A model may
@@ -300,34 +494,19 @@ export function shapeBuffs(raw, spells) {
 // The best rotation of a simulation, from the model the simulator ran.
 const bestOf = (model, sim) => model.rotations?.[sim.rotations[sim.best]?.index ?? sim.best] || null;
 
-/**
- * The One Button list of each fight (onebutton.js): the AI's list for that
- * kind, or the best candidate of that fight, cleaned and measured in that
- * fight. Healing analyses get none: One Button suggests attacks. Returns {
- * primary, other, problems }: problems are what was wrong with the AI's lists
- * (said to the AI only if the model is sent back anyway).
- */
-export function oneButtonLists(run, { spells = [], auras = [], cooldowns = [], context = 'st' } = {}) {
-  const out = { primary: null, other: null, problems: [] };
-  if (run.model.kind === 'healing') return out;
-  out.problems.push(...(run.oneButtonProblems || []));
-  const lists = [['primary', run.kind, run.model.fight, run.sim]];
-  if (run.other) lists.push(['other', run.other.fight.kind, withoutKind(run.other.fight), run.other.sim]);
-  for (const [place, kind, fight, sim] of lists) {
-    const measure = (actions) => {
-      const measured = simulate({ ...run.model, fight, rotations: [{ name: 'One Button', actions }] }, run.opts);
-      return round(measured.rotations[0]?.value ?? 0, 1);
-    };
-    const made = oneButtonFor(run.model, { kind, best: bestOf(run.model, sim), spells, auras, cooldowns, context, measure });
-    out[place] = made.list;
-    out.problems.push(...made.problems.map((p) => `oneButton.${kind}: ${p}`));
-  }
-  return out;
+// The character as the analysis knew it (the request's "character"): class and level.
+function characterOf(c) {
+  if (!c || typeof c !== 'object') return null;
+  const out = {};
+  const cls = str(c.class, 40);
+  if (cls) out.class = cls;
+  if (num(c.level) !== null) out.level = num(c.level);
+  return Object.keys(out).length ? out : null;
 }
 
 // One rotation's result as the addon shows it. source: the AI's rotation
 // (for the steps and their notes).
-function shapeEntry(r, i, { best, kept, source, abilities, tank }) {
+function shapeEntry(r, i, { best, kept, source, abilities, tank, exact, words }) {
   return {
     name: str(r.name, 80) || `Rotation ${i + 1}`,
     value: round(r.value, 1),
@@ -337,7 +516,7 @@ function shapeEntry(r, i, { best, kept, source, abilities, tank }) {
     best: best || undefined,
     // A candidate from the last analysis (carryOver).
     kept: kept || undefined,
-    steps: stepsOf(source, abilities),
+    steps: stepsOf(source, abilities, best && exact ? { exact, words } : {}),
     // The simulator gives shares and percentages as 0..100.
     breakdown: breakdownOf(r.breakdown),
     idle: round(r.idlePct, 1),
@@ -357,7 +536,7 @@ function shown(ranked, isKept) {
 // The same candidates in the other kind of fight, best first: the best in
 // full, the others by their numbers only (the steps are those of the
 // primary fight's list).
-function shapeOther(run, entryOf, oneButton, isKept) {
+function shapeOther(run, entryOf, isKept) {
   const { fight, sim } = run.other;
   const ranked = shown(sim.rotations.map((r, i) => ({ r, i })).sort((a, b) => b.r.value - a.r.value), ({ r }) => isKept(r));
   const out = {
@@ -371,20 +550,17 @@ function shapeOther(run, entryOf, oneButton, isKept) {
   };
   const best = sim.rotations[sim.best];
   if (best && best.index === run.sim.rotations[run.sim.best]?.index) out.sameBest = true;
-  if (oneButton) out.oneButton = oneButton;
   return out;
 }
 
 // The data the addon gets. raw: the AI's parsed answer ({ summary,
 // assumptions, notes, model }); run: runModel()'s result for raw.model.
-// context: "aoe" when the analysis was asked for several enemies, else "st"
-// (the list a One Button profile fills). auras: the buffs the addon saw on
-// the character. lists: oneButtonLists() already made for this run. talents:
-// the names of the talents the character has (accounting.js), which the
-// answer's "talents" is checked against.
-export function shapeRotation(raw, run, { spells = [], auras = [], cooldowns = [], context = 'st', lists = null, talents = [] } = {}) {
+// talents: the names of the talents the character has (accounting.js), which
+// the answer's "talents" is checked against.
+export function shapeRotation(raw, run, { spells = [], auras = [], talents = [], character = null } = {}) {
   const { model, sim } = run;
   const abilities = new Map(list(model.abilities).map((a) => [a.id, a]));
+  const words = wordsFor(model, { spells, auras });
   const rawRotations = list(raw?.model?.rotations);
   const carried = list(run.carried).filter((c) => c.index >= 0);
   const isKept = (r) => carried.some((c) => c.index === r.index);
@@ -393,7 +569,7 @@ export function shapeRotation(raw, run, { spells = [], auras = [], cooldowns = [
     // A rotation the app added is not in the AI's answer: its steps come from the model.
     const source = (added(r) && model.rotations?.[r.index])
       || rawRotations.find((x) => str(x?.name, 80) === r.name) || rawRotations[r.index ?? i] || model.rotations?.[r.index ?? i];
-    return shapeEntry(r, i, { best, kept: isKept(r), source, abilities, tank: run.tank });
+    return shapeEntry(r, i, { best, kept: isKept(r), source, abilities, tank: run.tank, exact: model.rotations?.[r.index ?? i], words });
   };
   const ranked = sim.rotations.map((r, i) => ({ r, entry: entryOf(r, i, i === sim.best) }))
     .sort((a, b) => b.entry.value - a.entry.value);
@@ -440,10 +616,17 @@ export function shapeRotation(raw, run, { spells = [], auras = [], cooldowns = [
       castTime: num(row.castTime) ? round(row.castTime, 2) : undefined,
     }));
   if (table.length) data.table = table;
-  // A Forever One Button priority list per fight (onebutton.js).
-  const made = lists || oneButtonLists(run, { spells, auras, cooldowns, context });
-  if (made.primary) data.oneButton = made.primary;
-  if (run.other) data.otherFight = shapeOther(run, entryOf, made.other, isKept);
+  if (run.other) data.otherFight = shapeOther(run, entryOf, isKept);
+  // What the export of the best rotations needs besides their steps: who the
+  // analysis was for, and what their conditions refer to.
+  const bests = [bestOf(model, sim), run.other ? bestOf(model, run.other.sim) : null].filter(Boolean);
+  const glossary = glossaryOf(bests, words, model);
+  if (glossary.length) data.glossary = glossary;
+  // The best rotations' steps carry what a full export needs (a result from
+  // before has no such mark, and its export says so).
+  data.export = 1;
+  const who = characterOf(character);
+  if (who) data.character = who;
   const continuity = continuityOf(run);
   if (continuity.length) data.continuity = continuity;
   return data;
@@ -484,7 +667,9 @@ export function continuityOf(run) {
 // about each talent first (a talent's name says most of it), then by
 // trimming the other fight: its best candidate's breakdown, then the other
 // candidates (not those from the last analysis), then its best candidate's
-// steps, then its One Button lines left out. data is changed in place.
+// steps; last, the compact form of the conditions the export carries (the
+// other fight's, then the primary fight's), which the words also say. data
+// is changed in place.
 const SHORT_TALENT_TEXT = 50;
 function talentTexts(data, cut) {
   for (const entry of [...list(data.talents?.counted), ...list(data.talents?.left)]) {
@@ -510,7 +695,8 @@ export function fitRotation(data, maxBytes) {
     () => { if (other) other.rotations = first(2); },
     () => { if (other) other.rotations = first(1); },
     () => { if (best) best.steps = best.steps.slice(0, 6); },
-    () => { if (other?.oneButton) delete other.oneButton.left; },
+    () => { for (const step of list(best?.steps)) { delete step.if; delete step.requires; } },
+    () => { for (const step of list(data.rotations?.find((r) => r.best)?.steps)) { delete step.if; delete step.requires; } },
   ];
   for (const step of steps) {
     step();
@@ -524,9 +710,11 @@ export function fitRotation(data, maxBytes) {
 // normalizer only drops actions, so the AI's actions are walked in order.
 function withNotes(rotation, rawModel, abilities) {
   const raw = list(rawModel?.rotations).find((x) => nameKey(x?.name) === nameKey(rotation.name));
-  const rawActions = list(raw?.actions);
+  return withNotesFrom(rotation.actions, list(raw?.actions), abilities);
+}
+function withNotesFrom(actions, rawActions, abilities) {
   let j = 0;
-  return rotation.actions.map((a) => {
+  return list(actions).map((a) => {
     if (a.note) return a;
     // The AI may have named the ability instead of giving its id.
     const refs = [nameKey(a.use), nameKey(abilities.find((x) => x.id === a.use)?.name)].filter(Boolean);
@@ -557,8 +745,7 @@ export function keepFromRun(run, { rawModel = null } = {}) {
   const weights = run.weights ? { metric: run.weights.metric, reference: run.weights.reference, perPoint: measured(run.weights.perPoint) } : null;
   const worth = run.tank ? shapeSurvival(run.survival)?.worth : undefined;
   if (weights && worth) weights.survival = worth;
-  // The One Button lists are a by-product: not kept for later requests.
-  const { oneButton, ...model } = run.model;
+  const { model } = run;
   return {
     model: { ...model, rotations: winners.map(({ rotation, won: w }) => ({ name: rotation.name, actions: withNotes(rotation, rawModel, list(model.abilities)), won: w })) },
     weights,

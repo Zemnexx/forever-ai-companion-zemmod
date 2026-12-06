@@ -1,8 +1,8 @@
 -- What the Armory remembers between sessions (ForeverAICompanionArmory_DB):
 --   chars[key]   per character: the build the player is going for (profile),
---                the last result of each analysis, what is being asked now, and
---                the rotation's lists for Forever One Button (oneButton, OneButton.lua)
---                and the buffs seen on the character (auras, Auras.lua)
+--                the last result of each analysis, what is being asked now, the
+--                buffs seen on the character (auras, Auras.lua) and the rest of
+--                Store.CHAR_KEYS
 --   seen         items the addon has seen in the game, for every character
 --   ui           the window's place and options
 local _, ns = ...
@@ -28,8 +28,25 @@ function Store:Init()
   db.ui = db.ui or {}
   if db.ui.tooltip == nil then db.ui.tooltip = true end
   if db.ui.button == nil then db.ui.button = true end
+  for _, c in pairs(db.chars) do Store.Tidy(c) end
   ns.db = db
   return db
+end
+
+-- What is kept per character: the build the player is going for, the results,
+-- what is being asked, the rotation's kind of fight, the gear sources left
+-- out, the buffs seen (Auras.lua), calibration (Calibrate.lua) and the auction
+-- house (Auction.lua, AuctionScan.lua). A key an older version kept besides
+-- these (data of a feature since removed) is dropped when the addon loads.
+Store.CHAR_KEYS = {
+  profile = true, results = true, asking = true, aoe = true, gearWithout = true,
+  auras = true, calib = true, auction = true, ahScan = true, ahLast = true,
+}
+function Store.Tidy(c)
+  if type(c) ~= "table" then return end
+  for key in pairs(c) do
+    if not Store.CHAR_KEYS[key] then c[key] = nil end
+  end
 end
 
 -- This character's data.
@@ -128,10 +145,6 @@ function Store:SaveResult(kind, result, weapon)
     data = result.data, text = result.text, model = result.model, tokens = result.tokens,
     at = time(), profile = { spec = p.spec, goal = p.goal, role = p.role }, weapon = weapon,
   }
-  -- The rotation's lists for Forever One Button are kept apart: one per kind
-  -- of fight and per context, while only the last result is kept. Guarded: they came over
-  -- the wire, and the result itself is saved whatever happens to them.
-  if kind == "rotation" and ns.OneButton then pcall(ns.OneButton.Remember, c, result.data) end
 end
 
 -- The stat weights the item scores use: from the gear plan (keyed like the

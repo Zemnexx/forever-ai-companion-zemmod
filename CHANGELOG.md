@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.11.0 (addon 1.18.8)
+
+The Armory's addon 0.9.0.
+
+### Removed
+
+- **Unused code.** A rotation feature of the Armory that was no longer used is gone, with everything that existed only for it: the extra lists the AI was asked to write with every rotation analysis, the checks on them, three conditions of the combat model that only those lists needed, and what the Armory read from the game for it. A rotation analysis now asks the AI for less. A model or a result kept from before is still read; the removed parts are ignored.
+
+### Added
+
+- **Export a rotation as text.** The Armory's Rotation tab has a button, **Export as text** (or `/armory export`). It opens a box with the best rotation as plain text to copy: the character and the fight it was measured in, the simulated result, the actions in order with each ability's spell id and rank and its conditions in words and in the model's compact form, and what those conditions refer to. It is written to be read on its own, by a person or by another AI. With a short and a long fight in the result there is a button for each.
+
+Tested against a stand-in only; the export box has not been seen in the game.
+
 ## 2.10.0 (addon 1.18.8)
 
 The AI Quest Route joins the working branch, next to the Armory. It is a feature of the main addon and the app; `main` does not carry it.
@@ -54,78 +68,32 @@ Tested against a stand-in only. Nothing is ever bid on or bought. `/armory debug
 
 ## 2.7.0 (addon 1.17.1)
 
-One Button profiles that check buffs during a fight (the Armory's addon 0.6.0, for Forever One Button 1.1.4-zm13 or newer). It comes from the owner's test of 2.6.0, where One Button suggested a seal swap almost always because it could not read the stacks the swap waits for.
-
-What was found: during a fight this client hides a buff on the player from addons completely (the owner's first recording), but the game's own Cooldown Manager is told about every change of a buff it tracks, and an addon can watch its icons refresh. The owner's second recording confirmed it on the live client: whether a tracked buff is up and each stack it gains are known in a fight (Echo of Command believed at 3 and read as 3 afterwards, Vengeance 2 and 2). One Button follows buffs that way from 1.1.4-zm13. Hidden still: which buff it is when one Cooldown Manager entry covers several, as the talent Unsealed Wrath does for its six Echo buffs.
-
-### Added
-
-- **What the Cooldown Manager tracks goes with a rotation analysis (`armory_tracked`).** The Armory reads, outside a fight, which buffs are in the Cooldown Manager's Tracked Buffs and Tracked Bars and which could be added, with the buffs each entry shows, so the AI knows what One Button can follow on this character.
-- **The export box says which buffs a profile needs tracked.** It names the buffs to add to the Cooldown Manager and those already there, and warns about a buff One Button cannot follow at all without it: the ability such a buff guards would be suggested too often.
-- **`swingsSince` in the combat model:** at least n main-hand swings since an ability was used, none once another ability was used after it, and optionally the buff those swings build. With the buff named, the simulator tests its real stacks and One Button counts the stacks the Cooldown Manager shows; without tracking One Button counts the swings themselves. It is the form for buffs that share one tracked entry and are not cast: the abilities named say which one it is.
-- **A profile says which One Button it needs** (`minBuild`), and the export box warns when the installed one is older or its version cannot be read: an older One Button leaves a condition it does not know out on import.
-
-### Changed
-
-- **One Button lists may check any buff on the player again:** up, down and stacks, also for a proc or a talent's buff. 2.6.0 had limited them to buffs the player casts. A buff the player does not cast that shares a Cooldown Manager entry with others is not carried over that way (One Button cannot tell which one is up) and is written with `swingsSince`.
-- **"Used in the last N seconds" is carried over both ways,** as One Button's new condition for it. It used to be written as a buff condition, which now means the buff itself when the Cooldown Manager tracks it.
-
-### Not run in the game yet
-
-The signal is confirmed by the owner's recording. One Button's use of it for every buff condition (zm13), the Armory's own reading of the Cooldown Manager, and everything in this version were tested against stand-ins only.
+The Armory's addon 0.6.0. This version only changed a rotation feature that was later removed as unused code (see 2.11.0).
 
 ## 2.6.0 (addon 1.17.1)
 
-Short and long fights, and One Button lists written by the AI and measured (the Armory's addon 0.5.0). Both come from the owner's first test of 2.5.0 in the game.
+Short and long fights for every rotation analysis (the Armory's addon 0.5.0), from the owner's first test of 2.5.0 in the game. Parts of this version belonged to a feature that was later removed as unused code (see 2.11.0) and are not listed.
 
 ### Added
 
 - **Every rotation analysis simulates two kinds of fight.** Whatever your goal, you meet ordinary enemies (a short fight, about 25 seconds) and elites or bosses (a long one: about a minute two levels above you, or three minutes against a raid boss with a raid goal), and the best rotation differs. The fight of your goal stays the main one: stat worth, the ability table, a tank's survival and the gear plan's weights are measured there. The app derives the other fight from it and simulates every candidate in both. The Armory's Rotation tab shows the best rotation of each kind and each candidate's number in both (`fight.kind` and `otherFight` in the result). The AI is asked for candidates made for each kind.
-- **Buffs seen on your character.** The Armory remembers the name and spell id of the buffs it sees on your character and sends them with a rotation analysis (`armory_auras`). A buff that no spell of yours gives, such as a talent's or an item's proc, can then be checked in a One Button list.
-- **`usedOnTarget` in the combat model:** an ability was used in the last 30 seconds. It is how Forever One Button knows that an opener was done or a debuff applied, and the simulator now has the same condition.
-
-### Changed
-
-- **The AI writes the lists for Forever One Button, and the simulator measures them.** In 2.5.0 the app translated the best rotation by code. In the game that gave a profile without two of a rotation's six abilities: "on the pull" and "at 3 stacks of a proc buff" have no direct equivalent in One Button, and code cannot re-express what was meant. Now the combat model carries a list for One Button per kind of fight (`oneButton.short`, `oneButton.long`), written by the AI under One Button's limits: each ability once, only conditions One Button can check, no conditions on time. The app still checks: spell ids come from your own spell list or the buffs seen, anything One Button cannot do is cleaned out by the rules of 2.5.0 and said, and exactly the cleaned list is simulated in its fight. The Armory shows what each list is worth next to the best rotation, and whether the AI wrote it or it was translated from the best rotation (when the AI gave none).
-- **A One Button profile per kind of fight.** One Button cannot tell an ordinary enemy from a boss, so the lists for short and long fights are two profiles to switch between ("... short" and "... long"); the Armory's export box has a button for each. When both lists are the same there is one profile.
-- What was wrong with a One Button list is only said to the AI when its model is sent back anyway: a list alone never causes a second request.
+- **Buffs seen on your character.** The Armory remembers the name and spell id of the buffs it sees on your character and sends them with a rotation analysis (`armory_auras`). A buff that no spell of yours gives, such as a talent's or an item's proc, then has a name and a spell id the AI can use.
 
 ### Fixed
 
 - **A rotation analysis builds on the last one.** Two analyses of an unchanged character could give unrelated answers: each started from nothing, with a new model and new candidates, so last time's winner might not even be compared. The app now gives the AI the model and the winning rotations of the character's last rotation analysis (same specialization and role) and tells it to keep what has not changed and to say what it changed. Last time's winners are always candidates: when the AI leaves one out, the app adds it itself if the new model can run it. The result says, per kind of fight, that the best is the same as last time, what last time's best scores now against the new best, or why it could not be simulated again, and the Armory shows that under the summary.
-- **The limits for One Button lists are stated as applying to those lists only.** The candidates the simulator compares use everything the character has; the first wording may have made the AI drop a proc buff from them.
 - **Every talent is accounted for in a rotation analysis.** A talent the character has (Unsealed Wrath, which stores copies of the active seal) was in the first analysis's model and missing from the next two, and nothing noticed. The AI now has to list every talent the character has with where the combat model carries it, or why it does not change the result for the role, and the app checks the list against the character's talents (`companion/src/armory/accounting.js`): a talent that is not listed, or points at something the model does not have, sends the answer back once. A talent missing from the last model counts as something wrong in it, so building on the last analysis no longer keeps an omission. The result says which talents were counted and how, which were not and why, and which the AI did not account for (`talents`), and the Armory shows it on the Rotation tab.
-- **A buff can be a talent under another name.** The stored seals of that talent show in the game as "Echo of Command" and "Echo of Righteousness". The buffs the Armory has seen now come with what the game's tooltip says about them and the most stacks seen, and the AI is told to match them to talents by what they do and to name the model's buff as the game does, so a One Button list can check it.
+- **A buff can be a talent under another name.** The stored seals of that talent show in the game as "Echo of Command" and "Echo of Righteousness". The buffs the Armory has seen now come with what the game's tooltip says about them and the most stacks seen, and the AI is told to match them to talents by what they do and to name the model's buff as the game does.
 - **A long Armory answer is no longer cut off, and a cut-off one is recognized.** After the talent accounting every rotation analysis failed with "The AI's answer could not be read". The most likely cause (not confirmed from a log): the answer had grown past the Armory's output limit of 16000 tokens, which the AI's reasoning shares, so it ended in the middle and had no complete JSON. Now:
   - the Armory's limit is 64000 (`armory.maxTokens`); with the Claude API a request above 16000 is streamed, so a long answer does not run into a network timeout, and Claude Code is told the limit (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`). Chat questions are untouched;
   - the providers say when the output limit ended an answer, and the Armory then asks again from the start with an instruction to be brief instead of sending the broken text back. Cut off twice, the request fails with a message of its own ("The AI's answer was too long and was cut off...");
   - the talent accounting is smaller: talents that are not in the model are grouped by reason;
   - the log says, for every Armory answer that was not used, how long it was, whether the provider cut it off, the output tokens and how it ended.
-- **A One Button list only uses what One Button can know in a fight.** A list checked "3 stacks of Echo of Command" by the buff's id, and in play One Button suggested the swap almost always: on this client buff values are hidden from addons during a fight, and a condition One Button cannot answer never holds an ability back. Now:
-  - the AI is told what One Button can know there: a buff the player casts, the player's own casts on the target (`usedOnTarget`, now also "at least N times", up to 5), and "not used in the last N seconds" (`usedWithin`, under `not`). Stacks of a buff on the player and buffs the player does not cast are not available, and the app no longer exports a condition on them;
-  - the simulator has both conditions, so a list written this way is measured as it will play;
-  - a condition that counts casts on the target is written with the spell's rank-1 id: One Button 1.1.4-zm9 only counts those (fixed there from zm10).
 - **The Armory shows which buffs it learned.** Its debug line named the buffs on the character right now instead of the ones newly learned. It now names the newest, and `/armory buffs` lists them all with their spell ids. The Armory stays 0.5.0.
 
 ## 2.5.0 (addon 1.17.1)
 
-The Armory's best rotation as a profile for Forever One Button (the Armory's addon 0.4.0).
-
-### Added
-
-- **A rotation profile for Forever One Button.** [Forever One Button](https://github.com/Zemnexx/forever-one-button-zemmod) (the ZemMod build) suggests abilities from priority lists and imports a list as a rotation profile from one line of text. A rotation analysis now also carries the rotation the simulator ranked best as such a list (`oneButton` in the result, `companion/src/armory/onebutton.js`), and the Armory shows it as text to copy: the Rotation tab's **Forever One Button profile** button, or `/armory onebutton`. In One Button: `/fob rot`, **Import**, paste, then choose the profile and click **Use**.
-  - **Translated by code, not written by the AI.** The profile is the rotation that was simulated: the combat model's conditions become One Button's own (resources, buffs, cooldowns, target health, enemies, swing timer, stacks, combo points, either-or groups and their opposites). No extra request to the AI is made.
-  - **Your own spell ids.** Every ability is named by the id of the spell in your character's spell list, as the game gave it, never by an id from the AI's model. An ability that is not in your spell list is left out.
-  - **What One Button does itself is left to it:** it already holds an ability back while it is unknown, short of resources, on cooldown, out of range, or a DoT it knows is still ticking.
-  - **What cannot be carried over is said.** One Button cannot check how long a buff or the fight has left, and it counts effects on the target from your own casts. The Armory lists every condition that was left out or is only approximate. An ability with no cooldown that loses a condition it depended on is left out, since it would otherwise always be suggested first.
-  - **One entry per ability.** One Button reads each spell once per list, so an ability the rotation uses in more than one place keeps its lowest place, held back unless one of its conditions holds.
-  - **Single target and several enemies in one profile.** Each kind of analysis fills its own list; the Armory remembers both per character. With only an analysis for several enemies, that list is used for single target too.
-  - **Checked against One Button's own code.** The Armory leaves out anything One Button's importer would refuse (a copy of its rules, from 1.1.4-zm9), and a test imports a profile with every condition type through One Button's real import code. The list of DoTs One Button tracks by itself comes from its data files (imported there from JustAC, GPL-3.0-or-later) and says so.
-  - Not for healers: One Button suggests attacks. Nothing here has been run in the game.
-
-### Changed
-
-- **The built-in WoW Forever guide is up to date to November 27, 2026** (game version 1.60.1, build 71139). The update listed under 2.2.0 is part of this version too.
+The Armory's addon 0.4.0. This version only added a rotation feature that was later removed as unused code (see 2.11.0).
 
 ## 2.4.0 (addon 1.17.1)
 

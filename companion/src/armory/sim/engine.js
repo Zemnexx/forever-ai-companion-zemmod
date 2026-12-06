@@ -50,18 +50,6 @@ export const RULES = Object.freeze({
   // Event loop: while idle and blocked only by a condition (target health,
   // time), decisions are re-checked this often.
   IDLE_POLL: 0.1,
-  // "usedOnTarget": how long a use counts, as Forever One Button counts the
-  // player's own casts on a target (Engine/Dots.lua DEFAULT_STACKING).
-  USED_ON_TARGET_SEC: 30,
-  // The most uses it counts on one target (Dots.DEFAULT_STACKING max).
-  USED_ON_TARGET_MAX: 5,
-  // "usedWithin": the longest look back a condition may ask for.
-  USED_WITHIN_MAX_SEC: 300,
-  // "swingsSince": the most swings a condition may ask for and the longest
-  // gap it may allow between them, Forever One Button's limits for its
-  // "swings" gate (1.1.4-zm11).
-  SWINGS_MAX: 10,
-  SWINGS_WITHIN_MAX_SEC: 120,
   MAX_ACTIONS_PER_DECISION: 32,
   MAX_EVENTS_PER_FIGHT: 500000,
   EPS: 1e-9,
@@ -113,7 +101,6 @@ const TRIGGERS = ['meleeHit', 'meleeCrit', 'swing', 'rangedHit', 'spellHit', 'sp
   'anyHit', 'anyCrit', 'dotTick', 'abilityUse'];
 const CHARGE_ON = ['swing', 'ability', 'spell'];
 const WEAPON_SLOTS = ['mainHand', 'offHand', 'ranged'];
-const FIGHT_KINDS = ['short', 'long'];
 const NUM_CONDS = ['resourceAtLeast', 'resourceBelow', 'targetHealthBelow', 'targetHealthAbove',
   'timeAtLeast', 'timeRemainingBelow', 'targetsAtLeast', 'swingTimerAbove'];
 // Extra statConversions targets besides player.stats (see statWeights).
@@ -306,31 +293,6 @@ function normDot(d, label, R, problems) {
   return out;
 }
 
-// One "swingsSince": { id?, n, within?, unless?, buff? }, or null (with a problem).
-function normSwings(v, where, refs, R, problems) {
-  const o = asObj(v);
-  // Without an id the swings count from the start of the fight.
-  const id = o.id == null ? null : refs.ability(o.id);
-  if (o.id != null && !id) { problems.push(`${where} references unknown ability ${quote(o.id)}: ignored`); return null; }
-  const unless = o.unless == null ? null : refs.ability(o.unless);
-  if (o.unless != null && !unless) { problems.push(`${where} unless references unknown ability ${quote(o.unless)}: ignored`); return null; }
-  const n = R.num(o.n, NaN, 1, RULES.SWINGS_MAX, `${where}.n`);
-  const within = o.within == null ? null : R.num(o.within, NaN, 1, RULES.SWINGS_WITHIN_MAX_SEC, `${where}.within`);
-  if (Number.isNaN(n) || Number.isNaN(within)) { problems.push(`${where} needs a number of swings, and "within" in seconds if given: ignored`); return null; }
-  const out = id ? { id, n: Math.round(n) } : { n: Math.round(n) };
-  if (within !== null) out.within = within;
-  // "unless" only means something after a use of "id": without one it is left out.
-  if (unless && !id) problems.push(`${where} unless needs id: ignored`);
-  else if (unless) out.unless = unless;
-  // The buff these swings build: a buff the model does not have is left out.
-  if (o.buff != null) {
-    const buff = refs.buff(o.buff);
-    if (buff) out.buff = buff;
-    else problems.push(`${where} buff references unknown buff ${quote(o.buff)}: ignored`);
-  }
-  return out;
-}
-
 // Conditions keep only known keys; ids are resolved to canonical ids.
 function normCond(c, where, refs, R, problems) {
   if (c == null) return null;
@@ -358,25 +320,7 @@ function normCond(c, where, refs, R, problems) {
       if (!id) { problems.push(`${where} ${key} references unknown ability ${quote(o.id)}: ignored`); continue; }
       if (key === 'cooldownUp') out[key] = id;
       else out[key] = { id, sec: R.num(o.sec, 0, 0, 1e6, `${where} ${key}.sec`) };
-    } else if (key === 'usedOnTarget' || key === 'usedWithin') {
-      const o = key === 'usedOnTarget' && !isObj(v) ? { id: v } : asObj(v);
-      const id = refs.ability(o.id);
-      if (!id) { problems.push(`${where} ${key} references unknown ability ${quote(o.id)}: ignored`); continue; }
-      if (key === 'usedWithin') {
-        const sec = R.num(o.sec, NaN, 1, RULES.USED_WITHIN_MAX_SEC, `${where} ${key}.sec`);
-        if (Number.isNaN(sec)) { problems.push(`${where} ${key} needs an id and a number: ignored`); continue; }
-        out[key] = { id, sec };
-        continue;
-      }
-      // One use is the plain string form, so the two forms of it read alike.
-      const times = Math.round(R.num(o.times, 1, 1, RULES.USED_ON_TARGET_MAX, `${where} ${key}.times`));
-      out[key] = times > 1 ? { id, times } : id;
-    } else if (key === 'swingsSince') {
-      const swings = normSwings(v, `${where} ${key}`, refs, R, problems);
-      if (swings) out[key] = swings;
-    } else if (key === 'any' || key === 'all') {
-      // "all" is not in the spec: the One Button translation (onebutton.js)
-      // uses it when two conditions of one action share a key.
+    } else if (key === 'any') {
       out[key] = asList(v).map((x, i) => normCond(x, `${where} ${key} ${i + 1}`, refs, R, problems)).filter(Boolean);
     } else if (key === 'not') {
       const inner = normCond(v, `${where} not`, refs, R, problems);
@@ -389,8 +333,8 @@ function normCond(c, where, refs, R, problems) {
 }
 
 // A priority list's actions, with ids resolved: what the normalizer does for
-// the rotations and the One Button lists, and fitActions() for a rotation
-// brought over from another model.
+// the rotations, and fitActions() for a rotation brought over from another
+// model.
 function normActions(list, label, { findAb, refs, R }, into) {
   const actions = [];
   asList(list).forEach((act, ai) => {
@@ -423,7 +367,7 @@ export function fitActions(model, actions, { alias = () => null } = {}) {
     return id;
   };
   const findAb = noting(byAbility);
-  const refs = { ability: findAb, buff: noting(byBuff), any: noting(either) };
+  const refs = { ability: findAb, any: noting(either) };
   const out = normActions(actions, 'rotation', { findAb, refs, R: reader(problems) }, problems);
   return { actions: out, problems, missing };
 }
@@ -574,7 +518,7 @@ function normalizeInner(raw, problems) {
   if (type === 'none' && abilities.some((a) => a.cost > 0)) problems.push('abilities have a cost but player.resource.type is "none": costs are ignored');
 
   // References that need every id: modifier filters, conditions, procs.
-  const refs = { ability: findAb, buff: findBuff, any: (r) => findBuff(r) || findAb(r) };
+  const refs = { ability: findAb, any: (r) => findBuff(r) || findAb(r) };
   const fixFilters = (mods, where) => mods.forEach((m) => { if (m.abilities) m.abilities = resolveFilter(m.abilities, findAb, where, problems); });
   fixFilters(playerMods, 'player modifier');
   buffs.forEach((b) => fixFilters(b.modifiers, `buff "${b.id}" modifier`));
@@ -641,19 +585,6 @@ function normalizeInner(raw, problems) {
     rotations.push({ name, actions });
   });
 
-  // The AI's lists for Forever One Button, one per kind of fight: not
-  // candidates. What is wrong with them is kept apart, so that it never sends
-  // a model back by itself (see index.js).
-  const oneButtonProblems = [];
-  const oneButton = {};
-  if (src.oneButton != null && !isObj(src.oneButton)) oneButtonProblems.push('oneButton is not an object: ignored');
-  for (const kind of FIGHT_KINDS) {
-    const raw = asObj(src.oneButton)[kind];
-    if (raw == null) continue;
-    const actions = actionsOf(raw, `oneButton.${kind}`, oneButtonProblems);
-    if (actions.length) oneButton[kind] = actions;
-  }
-
   let fatal = false;
   if (!rotations.length) { problems.push('no rotations'); fatal = true; }
   if (!abilities.length && autoAttack === 'none') { problems.push('no abilities and no auto attack: nothing to simulate'); fatal = true; }
@@ -664,8 +595,7 @@ function normalizeInner(raw, problems) {
     abilities, buffs, procs, statConversions, rotations,
   };
   if (enemy) model.enemy = enemy;
-  if (Object.keys(oneButton).length) model.oneButton = oneButton;
-  return { model, problems, fatal, oneButtonProblems };
+  return { model, problems, fatal };
 }
 
 // --------------------------------------------------------------- compile
@@ -785,60 +715,12 @@ function compileCond(c, C) {
       case 'buffRemainsBelow': { const L = look(v.id); tests.push((S) => remains(L, S) < v.sec); break; }
       case 'cooldownUp': { const i = C.abIdx.get(v); tests.push((S) => S.cd[i] <= S.t + RULES.EPS); break; }
       case 'cooldownRemainsAbove': { const i = C.abIdx.get(v.id); tests.push((S) => S.cd[i] - S.t > v.sec); break; }
-      case 'usedOnTarget': {
-        const i = C.abIdx.get(typeof v === 'string' ? v : v.id);
-        const times = typeof v === 'string' ? 1 : v.times;
-        tests.push((S) => S.t - S.lastUse[i] < RULES.USED_ON_TARGET_SEC && S.useRun[i] >= times);
-        break;
-      }
-      case 'usedWithin': { const i = C.abIdx.get(v.id); tests.push((S) => S.t - S.lastUse[i] < v.sec); break; }
-      case 'swingsSince': {
-        // With the buff the swings build, its real stacks: what One Button
-        // reads when the Cooldown Manager tracks that buff.
-        if (v.buff != null && C.buffIdx.has(v.buff)) {
-          const b = C.buffIdx.get(v.buff);
-          tests.push((S) => S.bStacks[b] >= v.n);
-          break;
-        }
-        const i = v.id != null ? C.abIdx.get(v.id) : -1;
-        const u = v.unless != null ? C.abIdx.get(v.unless) : -1;
-        tests.push((S) => swingsSince(S, i, v.within, u) >= v.n);
-        break;
-      }
       case 'any': { const fs = v.map((x) => compileCond(x, C)).filter(Boolean); tests.push((S) => fs.some((f) => f(S))); break; }
-      case 'all': { const fs = v.map((x) => compileCond(x, C)).filter(Boolean); tests.push((S) => fs.every((f) => f(S))); break; }
       case 'not': { const f = compileCond(v, C); if (f) tests.push((S) => !f(S)); break; }
       default: break;
     }
   }
   return (S) => { for (let i = 0; i < tests.length; i++) if (!tests[i](S)) return false; return true; };
-}
-
-// The player's main-hand swings since ability i was last used (all of the
-// fight's when i is -1 or it was never used), counted as Forever One Button's
-// "swings" gate counts them: only swings later than the use, so one at the
-// same moment does not count. within: only the trailing run in which no two
-// neighbouring swings are more than that many seconds apart, and none once
-// the last swing is longer ago than that. unless (an ability, or -1): none
-// once it was used later than i (or at all, while i never was): the stacks
-// i's buff builds were spent or replaced. The ring of swing times holds as
-// many swings as a condition may ask for.
-function swingsSince(S, i, within, unless) {
-  const since = i >= 0 ? S.lastUse[i] : -Infinity;
-  if (unless >= 0 && S.lastUse[unless] > since) return 0;
-  const ring = S.swingAt, size = ring.length;
-  const known = Math.min(S.swings, size);
-  if (known === 0) return 0;
-  let newer = ring[(S.swings - 1) % size];
-  if (!(newer > since)) return 0;
-  if (within != null && S.t - newer > within) return 0;
-  let run = 1;
-  for (; run < known; run++) {
-    const older = ring[(S.swings - 1 - run) % size];
-    if (!(older > since) || (within != null && newer - older > within)) break;
-    newer = older;
-  }
-  return run;
 }
 
 // ------------------------------------------------------------ fight state
@@ -852,9 +734,7 @@ function newState(C, seed, iter) {
     res: C.resOn ? C.res.start : 0, gcdReady: 0, cast: null, queued: -1,
     mhNext: C.melee ? 0 : Infinity, ohNext: C.dualWield ? 0 : Infinity, rgNext: C.rangedAuto ? 0 : Infinity,
     tickNext: C.resOn && C.res.tick ? C.res.tick.interval : Infinity, wake: Infinity,
-    cd: new Float64Array(nAb), used: new Int32Array(nAb), stamp: 0, lastUse: new Float64Array(nAb).fill(-Infinity), useRun: new Int32Array(nAb),
-    // Main-hand swings for "swingsSince": how many so far and the times of the last few.
-    swings: 0, swingAt: new Float64Array(RULES.SWINGS_MAX),
+    cd: new Float64Array(nAb), used: new Int32Array(nAb), stamp: 0,
     bStacks: new Int32Array(nB), bExp: new Float64Array(nB), bCharges: new Int32Array(nB),
     bSince: new Float64Array(nB), bUp: new Float64Array(nB),
     dLeft: new Int32Array(nAb), dNext: new Float64Array(nAb), dExp: new Float64Array(nAb), dVal: new Float64Array(nAb),
@@ -1098,10 +978,6 @@ function dotTick(S, a) {
 // Everything that follows a use once its hit roll is known: charges,
 // consumed buffs, applied buffs and dots, resource gain, use procs.
 function afterUse(S, a, landed) {
-  // "usedOnTarget" counts a run of uses, each less than 30 seconds after the
-  // one before, as One Button counts casts on a target (Engine/Dots.lua).
-  S.useRun[a.idx] = S.t - S.lastUse[a.idx] < RULES.USED_ON_TARGET_SEC ? S.useRun[a.idx] + 1 : 1;
-  S.lastUse[a.idx] = S.t;
   useCharges(S, a.chargeKind);
   for (const b of a.consumeIdx) removeBuff(S, b);
   for (const b of a.selfBuffs) applyBuff(S, b);
@@ -1135,11 +1011,6 @@ function swingInterval(S, hand) {
   return w.speed / Math.max(0.1, 1 + stats(S, S.C.autoCtx[hand]).haste / 100);
 }
 
-function countSwing(S) {
-  S.swingAt[S.swings % S.swingAt.length] = S.t;
-  S.swings++;
-}
-
 // One auto attack. A queued "nextSwing" ability replaces a main-hand swing
 // when it can be paid when the swing lands: a yellow attack that cannot glance.
 function swing(S, hand, fromExtra) {
@@ -1147,11 +1018,6 @@ function swing(S, hand, fromExtra) {
   const w = hand === 0 ? C.weapons.mainHand : hand === 1 ? C.weapons.offHand : C.weapons.ranged;
   const r = hand === 0 ? S.rngMH : hand === 1 ? S.rngOH : S.rngRG;
   const rTable = r(), rCrit = r(), rDmg = r();
-  // Every main-hand swing counts for "swingsSince", hit or not, as One Button
-  // counts the game's main-hand swing events; so does one a "nextSwing"
-  // ability replaces. Extra attacks from procs count too, though whether the
-  // game fires the swing event for them is not known.
-  if (hand === 0) countSwing(S);
   if (hand === 0 && !fromExtra && S.queued >= 0) {
     const a = C.ab[S.queued];
     S.queued = -1;

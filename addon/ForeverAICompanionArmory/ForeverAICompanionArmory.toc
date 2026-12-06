@@ -2,7 +2,7 @@
 ## Title: Forever AI Armory
 ## Notes: Talent builds, gear plans and simulated rotations for your character, worked out by your own AI. Requires Forever AI Companion and its app.
 ## Author: Forever AI Companion
-## Version: 0.8.0
+## Version: 0.9.0
 ## Dependencies: ForeverAICompanion
 ## SavedVariables: ForeverAICompanionArmory_DB
 ## IconTexture: Interface\Icons\INV_Chest_Plate04
@@ -14,13 +14,12 @@ Util.lua
 Store.lua
 Scan.lua
 Auras.lua
-Cooldowns.lua
 Fit.lua
 Calibrate.lua
 Dump.lua
 Items.lua
 Build.lua
-OneButton.lua
+Export.lua
 Panels.lua
 Advisor.lua
 Auction.lua

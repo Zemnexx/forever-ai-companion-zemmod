@@ -1,11 +1,13 @@
--- The buffs seen on the character, by name and spell id. One Button checks a
--- buff by the buff's own spell id, and a proc (a buff no spell in the
--- spellbook gives: a talent's, an item's) has an id only the game knows. So
--- the Armory remembers every buff it sees on the player, and rotation
--- requests carry them (the section armory_auras) for the app to let the AI
--- use them in a list for One Button. A name and an id do not say what a buff
--- is ("Echo of Command" is a talent's stored seal), so each also carries what
--- its spell's tooltip says and the most stacks seen on it.
+-- The buffs seen on the character, by name and spell id. A proc (a buff no
+-- spell in the spellbook gives: a talent's, an item's) has a name and an id
+-- only the game knows, and a talent often shows in the game as a buff under
+-- another name. So the Armory remembers every buff it sees on the player,
+-- and rotation requests carry them (the section armory_auras) for the AI to
+-- recognize a talent's buff under its own name and give the model's buff the
+-- name the game gives it; the rotation's export names a buff by its spell id
+-- from them. A name and an id do not say what a buff is ("Echo of Command"
+-- is a talent's stored seal), so each also carries what its spell's tooltip
+-- says and the most stacks seen on it.
 --
 -- Read when the player's buffs change (at most about once a second), when a
 -- fight ends and when a rotation request is put together, with whichever of

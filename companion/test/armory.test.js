@@ -12,7 +12,7 @@ import { shapeGear, slotName, cleanWeights, equippable, leftOut } from '../src/a
 import { runModel, shapeRotation, shapeBuffs, describeCondition, keepFromRun, otherFight, fitRotation, baselineOf, keptRotations } from '../src/armory/rotation.js';
 import { applyIdea, measureIdea, shapeIdeas } from '../src/armory/discover.js';
 import { buildArmorySystem, buildArmoryMessage, repairMessage } from '../src/armory/prompts.js';
-import { MODEL_SPEC, ONE_BUTTON_SPEC } from '../src/armory/model-spec.js';
+import { MODEL_SPEC } from '../src/armory/model-spec.js';
 import { armoryConfig, createArmory, KINDS } from '../src/armory/index.js';
 import { openArmoryStore } from '../src/armory/store.js';
 import { DEFAULTS, loadConfig, wowPaths } from '../src/config.js';
@@ -247,9 +247,6 @@ test('every candidate is simulated in both fights and ranked in each; weights on
   assert.equal(data.otherFight.rotations[0].best, true);
   assert.deepEqual(Object.keys(data.otherFight.rotations[1]), ['name', 'value', 'spread'], 'the others by their numbers');
   assert.equal(data.otherFight.sameBest, undefined);
-  assert.equal(data.oneButton.rotation, 'Steady');
-  // Burst early waits for the clock, which One Button cannot do: no list for that fight.
-  assert.equal(data.otherFight.oneButton, undefined);
   // Weights, the table and what is kept describe the model's own fight only.
   assert.ok(data.weights && data.table);
   assert.deepEqual(Object.keys(run.other), ['fight', 'sim']);
@@ -262,25 +259,48 @@ test('every candidate is simulated in both fights and ranked in each; weights on
   assert.deepEqual([same.rotations[0].name, same.otherFight.rotations[0].name, same.otherFight.sameBest], ['Steady', 'Steady', true]);
 });
 
-test('the result carries both fights and both lists in the contract the addon reads', () => {
+test('the result carries both fights in the contract the addon reads, and what the export needs', () => {
   const model = {
     ...MELEE_MODEL,
-    oneButton: { short: [{ use: 'bt' }], long: [{ use: 'bt' }, { use: 'hs', if: { resourceAtLeast: 60 } }] },
+    buffs: [{ id: 'enrage', name: 'Enrage', duration: 12, maxStacks: 3 }, { id: 'flurry', name: 'Flurry', duration: 15, charges: 3 }],
+    abilities: [...MELEE_MODEL.abilities.map((a) => (a.id === 'bt' ? { ...a, applies: ['enrage'] } : a)),
+      { id: 'ex', name: 'Execute', type: 'melee', cost: 15, gcd: 1.5, damage: { min: 600, max: 600 }, requires: { targetHealthBelow: 20 } }],
+    procs: [{ id: 'fl', name: 'Flurry proc', trigger: 'meleeCrit', chance: 1, effect: { buff: 'flurry' } }],
+    rotations: [{ name: 'Main', actions: [
+      { use: 'ex' }, { use: 'bt', note: 'on cooldown' },
+      { use: 'hs', if: { resourceAtLeast: 50, any: [{ buffUp: 'flurry' }, { not: { buffStacksAtLeast: { id: 'enrage', n: 2 } } }], swingTimerAbove: 0.4 } },
+    ] }],
   };
   const run = runModel(model, { iterations: 30, goal: 'dungeons' });
-  const data = shapeRotation({ model }, run, { spells: [{ name: 'Bloodthirst', id: 23881 }, { name: 'Heroic Strike', id: 11567 }] });
+  const spells = [{ name: 'Bloodthirst', id: 23894, rank: 'Rank 4' }, { name: 'Heroic Strike', id: 11567, rank: 'Rank 8' }];
+  const data = shapeRotation({ model }, run, { spells, auras: [{ name: 'Enrage', id: 13048 }], character: { name: 'Thora', class: 'Warrior', level: 60 } });
   assert.deepEqual(data.fight, { kind: 'long', duration: 60, targets: 1, targetLevel: 60, targetArmor: 3000 });
-  assert.deepEqual(Object.keys(data.oneButton), ['v', 'context', 'source', 'list', 'tracked', 'value']);
-  assert.deepEqual(data.oneButton.tracked, [], 'no buff to track');
-  assert.deepEqual(data.oneButton.list.map((e) => e.name), ['Bloodthirst', 'Heroic Strike']);
   const other = data.otherFight;
-  assert.deepEqual(Object.keys(other).filter((k) => k !== 'sameBest'), ['kind', 'duration', 'targets', 'targetLevel', 'targetArmor', 'rotations', 'oneButton']);
+  assert.deepEqual(Object.keys(other).filter((k) => k !== 'sameBest'), ['kind', 'duration', 'targets', 'targetLevel', 'targetArmor', 'rotations']);
   assert.deepEqual([other.kind, other.duration, other.targets, other.targetLevel, other.targetArmor], ['short', 25, 1, 60, 3000]);
-  assert.deepEqual(other.oneButton.list.map((e) => e.name), ['Bloodthirst']);
-  assert.equal(other.oneButton.source, 'ai');
-  assert.ok(other.oneButton.value > 0 && data.oneButton.value > 0);
-  // Not kept for later requests: a by-product.
-  assert.equal(keepFromRun(run).model.oneButton, undefined);
+  // The best rotation's steps: the character's spell id and rank, the
+  // conditions in full in words and in the model's form, the ability's own requirement too.
+  assert.deepEqual(data.rotations[0].steps, [
+    { spell: 'Execute', when: undefined, cond: 'the target is below 20% health', requires: '{"targetHealthBelow":20}' },
+    { spell: 'Bloodthirst', when: 'on cooldown', spellId: 23894, rank: 'Rank 4' },
+    { spell: 'Heroic Strike', when: 'resource 50+, more than 0.4s before the next swing', spellId: 11567, rank: 'Rank 8',
+      cond: 'rage is at least 50 and [either (Flurry is active) or (not (Enrage has at least 2 stacks))] and the next main-hand auto attack is more than 0.4 seconds away',
+      if: '{"resourceAtLeast":50,"any":[{"buffUp":"flurry"},{"not":{"buffStacksAtLeast":{"id":"enrage","n":2}}}],"swingTimerAbove":0.4}' },
+  ]);
+  assert.deepEqual(other.rotations[0].steps, data.rotations[0].steps, 'the other fight\'s best too');
+  // What the conditions refer to, and who the analysis was for.
+  assert.deepEqual(data.glossary, [
+    { ref: 'flurry', name: 'Flurry', kind: 'buff', duration: 15, charges: 3, from: ['Flurry proc (a proc)'] },
+    { ref: 'enrage', name: 'Enrage', kind: 'buff', spellId: 13048, duration: 12, maxStacks: 3, from: ['Bloodthirst'] },
+    { ref: 'resource', name: 'rage', kind: 'resource', max: 100, start: 0 },
+  ]);
+  assert.deepEqual(data.character, { class: 'Warrior', level: 60 });
+  assert.equal(data.export, 1, 'the mark of a result whose best rotations can be exported in full');
+  // The other candidates' steps stay as they were.
+  const plain = runModel({ ...model, rotations: [...model.rotations, { name: 'Bloodthirst only', actions: [{ use: 'bt', if: { cooldownUp: 'bt' } }] }] }, { iterations: 20, goal: 'dungeons' });
+  const two = shapeRotation({ model }, plain, { spells });
+  const notBest = two.rotations.find((r) => !r.best);
+  assert.ok(notBest.steps.every((st) => !('cond' in st) && !('if' in st)), JSON.stringify(notBest.steps));
 });
 
 test('a big result is fitted by trimming the other fight first', () => {
@@ -360,9 +380,6 @@ test('a model that cannot run says what to fix', () => {
   assert.equal(runModel(null).fatal, true);
   assert.equal(describeCondition({ targetHealthBelow: 20, buffDown: 'rend' }), 'target under 20% health, when rend is not up');
   assert.equal(describeCondition(null), '');
-  assert.equal(describeCondition({ swingsSince: { id: 'soc', n: 3, within: 15, unless: 'sor' } }), 'after 3+ swings since soc, 15s apart at most, none once sor was used');
-  assert.equal(describeCondition({ swingsSince: { n: 2 } }), 'after 2+ swings in the fight');
-  assert.equal(describeCondition({ swingsSince: { id: 'soc', n: 3, unless: 'sor', buff: 'echo' } }), 'after 3+ swings since soc, none once sor was used (stacks of echo)');
 });
 
 test('an idea is measured against the baseline', () => {
@@ -603,40 +620,24 @@ test('a model the simulator cannot run is sent back, and fails clearly if it sta
   await assert.rejects(createArmory({ store: tmpStore(), askImpl: never.askImpl }).handle(request('rotation'), { cfg }), /combat model/);
 });
 
-test('the rotation request carries the buffs seen on the character, and the AI is told about both fights and One Button', async () => {
+test('the rotation request carries the buffs seen on the character, and the AI is told about both fights', async () => {
   const auras = [{ name: 'Enrage', id: 12880 }];
-  const { askImpl, calls } = scripted({ summary: 's', model: { ...MELEE_MODEL, oneButton: { short: [{ use: 'bt' }] } } });
+  const { askImpl, calls } = scripted({ summary: 's', model: MELEE_MODEL });
   const out = await createArmory({ store: tmpStore(), askImpl }).handle(request('rotation', { armory_auras: auras }), { cfg });
   const sent = JSON.parse(calls[0].messages[0].content.split('\n')[1]);
   assert.deepEqual(sent.armory_auras, auras);
   const system = calls[0].system;
-  assert.ok(system.includes(ONE_BUTTON_SPEC));
   assert.match(system, /- armory_auras: buffs the addon has seen on the character/);
   assert.match(system, /The program simulates every candidate twice/);
   assert.match(system, /"rotations": 3 or 4 genuinely different candidates/);
   // The goal "raids": the model's fight is the long one, the other the short one.
   assert.equal(out.data.fight.kind, 'long');
   assert.equal(out.data.otherFight.kind, 'short');
-  assert.equal(out.data.otherFight.oneButton.source, 'ai', 'the short list in the short fight');
-  assert.equal(out.data.oneButton.source, 'best', 'no long list: the best candidate');
-  // Other requests are not told about One Button.
-  assert.ok(!buildArmorySystem('discover', { hasModel: true }).includes('oneButton'));
+  // Who the analysis was for, for the export.
+  assert.deepEqual(out.data.character, { class: 'Warrior', level: 14 });
 });
 
-test('what is wrong with the One Button lists goes back to the AI only when the model does', async () => {
-  const badLists = { short: [{ use: 'bt', if: { timeAtLeast: 5 } }, { use: 'nothing' }] };
-  // A good model with poor lists: one request, nothing sent back.
-  const fine = scripted({ summary: 's', talents: ACCOUNTED, model: { ...MELEE_MODEL, oneButton: badLists } });
-  await createArmory({ store: tmpStore(), askImpl: fine.askImpl }).handle(request('rotation'), { cfg });
-  assert.equal(fine.calls.length, 1);
-  // A model with three problems is sent back, and the lists' problems ride along.
-  const sloppy = { ...MELEE_MODEL, oneButton: badLists, procs: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
-  const again = scripted({ summary: 's', talents: ACCOUNTED, model: sloppy }, { summary: 's', talents: ACCOUNTED, model: MELEE_MODEL });
-  await createArmory({ store: tmpStore(), askImpl: again.askImpl }).handle(request('rotation'), { cfg });
-  assert.equal(again.calls.length, 2);
-  const repair = again.calls[1].messages[2].content;
-  assert.match(repair, /^The program could not use that reply:\n- proc "a" has unknown trigger/);
-  assert.match(repair, /\n\nAlso fix these in "oneButton":\n- oneButton\.short action 2 uses unknown ability "nothing"\n- oneButton\.short: Bloodthirst is suggested without checking for 5 seconds into the fight/);
+test('a second round says only what was wrong', () => {
   assert.equal(repairMessage(['x']), 'The program could not use that reply:\n- x\n\nReply again with the complete, corrected JSON object and nothing else.');
 });
 
@@ -650,13 +651,12 @@ function worstCase() {
   }));
   const buffs = abilities.map((a, i) => ({ id: `b${i}`, name: `Buff Number ${i} With A Long Name`, duration: 20, maxStacks: 3 }));
   const cond = (i) => ({ buffDown: `b${i}`, resourceAtLeast: 40 + i, targetHealthAbove: 20, buffStacksAtLeast: { id: `b${(i + 1) % 14}`, n: 2 },
-    not: { usedOnTarget: `a${(i + 2) % 14}` }, any: [{ targetsAtLeast: 2 }, { swingTimerAbove: 1 }, { cooldownUp: `a${(i + 3) % 14}` }], timeAtLeast: 3 });
+    not: { buffUp: `b${(i + 2) % 14}` }, any: [{ targetsAtLeast: 2 }, { swingTimerAbove: 1 }, { cooldownUp: `a${(i + 3) % 14}` }], timeAtLeast: 3 });
   const actions = abilities.map((a, i) => ({ use: a.id, if: cond(i), note: long(160) }));
   const model = {
     ...MELEE_MODEL, abilities, buffs,
     player: { ...MELEE_MODEL.player, resource: { type: 'rage', max: 100, start: 100, perSwing: { perDamage: 0.03 } } },
     rotations: Array.from({ length: 6 }, (_, r) => ({ name: `${long(70)} ${r}`, actions: r ? actions.slice(r) : actions })),
-    oneButton: { short: actions, long: [...actions].reverse() },
     enemy: { level: 16, meleeHit: 200, attackSpeed: 2 },
   };
   const spells = abilities.map((a) => ({ name: a.name, id: a.spellId }));
@@ -680,7 +680,9 @@ test('a worst case stays under what one answer may weigh, trimming the other fig
   assert.ok(size <= 60000, `${size} bytes`);
   assert.equal(out.data.rotations.length, 4);
   assert.ok(out.data.otherFight.rotations.length >= 1);
-  assert.ok(out.data.oneButton.list.length === 14 && out.data.otherFight.oneButton.list.length === 14);
+  // The export's parts of the best rotation stay, the words above all.
+  const best = out.data.rotations.find((r) => r.best);
+  assert.ok(best.steps.every((st) => st.cond), 'every step has its conditions in words');
 });
 
 // 51 talents taken, each with a name as long as the game may give one, half
@@ -726,14 +728,12 @@ test('test mode answers every kind without an AI, through the same checks', asyn
   assert.equal(rotation.data.rotations.length, 2);
   assert.deepEqual(rotation.data.talents.left.map((t) => t.name), ['Improved Heroic Strike'], 'every talent accounted for');
   assert.ok(rotation.data.rotations[0].value > 0);
-  // The placeholder ability borrows a spell's name, so both One Button lists can be tried.
-  assert.equal(rotation.data.rotations[0].steps[0].spell, 'Bloodthirst');
-  assert.deepEqual([rotation.data.oneButton.source, rotation.data.otherFight.oneButton.source], ['ai', 'ai']);
-  assert.deepEqual(rotation.data.oneButton.list[0].gates, [{ t: 'stack', id: 23881, op: '<', n: 1, tgt: true }], 'raids: the long list');
-  assert.deepEqual(rotation.data.otherFight.oneButton.list[0].gates, []);
+  // The placeholder ability borrows a spell's name and id, so its steps and its export can be tried.
+  const strike = rotation.data.rotations.find((r) => r.best).steps[0];
+  assert.deepEqual([strike.spell, strike.spellId], ['Bloodthirst', 23881]);
   const caster = await armory.handle(request('rotation', { armory_combat: { spellPower: 200 } }), { cfg: echo });
   assert.equal(caster.data.rotations[0].name, 'Bolt');
-  assert.equal(caster.data.oneButton.list[0].name, 'Bloodthirst');
+  assert.equal(caster.data.rotations[0].steps[0].spell, 'Bloodthirst');
   const ideas = await armory.handle(request('discover'), { cfg: echo });
   assert.equal(ideas.data.ideas.length, 1);
 });
@@ -1004,35 +1004,15 @@ test('the last analysis goes to the AI with a rotation request for the same spec
   }
 });
 
-test('the One Button limits are said to be for those lists only', () => {
-  assert.match(ONE_BUTTON_SPEC, /These limits are for the "oneButton" lists only\. The candidate rotations in "rotations" are not bound by them: they use everything the character has, procs, any buff and conditions on time included\./);
-  assert.ok(buildArmorySystem('rotation', {}).includes('These limits are for the "oneButton" lists only.'));
-});
-
-test('swingsSince is in the model format, and the One Button lists are told what the Cooldown Manager makes possible', () => {
-  assert.match(MODEL_SPEC, /"swingsSince": \{ "id": "abilityId", "n": 3, "within": 15, "unless": "otherAbilityId", "buff": "buffId" \}/);
-  assert.match(MODEL_SPEC, /"buff" \(optional\): the buff these swings build, simulated as its stacks/);
-  assert.match(ONE_BUTTON_SPEC, /"buffUp", "buffDown", "buffStacksAtLeast" of a buff on the player;/);
-  assert.match(ONE_BUTTON_SPEC, /"swingTimerAbove", "swingsSince", "usedWithin";/);
-  assert.match(ONE_BUTTON_SPEC, /One Button follows every buff the game's Cooldown Manager tracks \(up or down, stacks\), and the profile tells the player which buffs to add there\./);
-  assert.match(ONE_BUTTON_SPEC, /prefer buffs "armory_tracked" shows as tracked/);
-  assert.match(ONE_BUTTON_SPEC, /use "swingsSince" with "buff", "id" the ability that selects it and "unless" the one that spends or replaces it\./);
-  assert.match(ONE_BUTTON_SPEC, /- Not available: time conditions, "buffRemainsBelow", "cooldownRemainsAbove", other target effects\./);
-  assert.doesNotMatch(ONE_BUTTON_SPEC, /hidden in a fight\)/);
-});
-
-test('the rotation request carries what the Cooldown Manager follows, bounded, and the AI is told what it is', async () => {
-  const entries = Array.from({ length: 70 }, (_, i) => ({ name: `Entry ${i}`, buffs: Array.from({ length: 15 }, (__, j) => ({ name: `Buff ${j}`, id: 1000 + j })), tracked: i % 2 === 0 }));
-  const { askImpl, calls } = scripted({ summary: 's', model: { ...MELEE_MODEL, oneButton: { short: [{ use: 'bt' }] } } });
-  await createArmory({ store: tmpStore(), askImpl }).handle(request('rotation', { armory_tracked: [{ buffs: [] }, ...entries] }), { cfg });
-  const sent = JSON.parse(calls[0].messages[0].content.split('\n')[1]);
-  assert.equal(sent.armory_tracked.length, 60);
-  assert.equal(sent.armory_tracked[0].buffs.length, 12);
-  assert.deepEqual(sent.armory_tracked[1], { name: 'Entry 1', buffs: entries[1].buffs.slice(0, 12), tracked: false });
-  const system = calls[0].system;
-  assert.match(system, /- armory_tracked: the game's Cooldown Manager on this character: each entry \{ "name", "buffs": \[ \{ "name", "id" \} \], "tracked" \}/);
-  assert.match(system, /In a fight One Button follows such a buff only when the game's Cooldown Manager tracks it \(armory_tracked\)\./);
-  assert.doesNotMatch(system, /One Button cannot read these buffs in a fight/);
+test('the rotation instructions no longer carry the removed lists or the conditions only they had', () => {
+  const system = buildArmorySystem('rotation', { hasModel: true });
+  for (const gone of ['usedOnTarget', 'usedWithin', 'swingsSince', 'armory_tracked', 'These limits are for']) {
+    assert.ok(!system.includes(gone), gone);
+  }
+  // The answer format follows the model format directly, and the rotations bullet the armory_model one.
+  assert.match(system, /"any": \[ CONDITION \], "not": CONDITION\n\n## Answer format/);
+  assert.match(system, /- "rotations": 3 or 4 genuinely different candidates[^\n]*\n- "armory_model" is the model of this character's last rotation analysis/);
+  assert.match(system, /match them by what they do, and give the model's buff exactly the name the game gives it here\.\n/);
 });
 
 test('a worst case with two kept candidates still fits what one answer may weigh', async () => {
@@ -1120,4 +1100,30 @@ test('a complete answer without JSON still gets the correction round and today\'
     'Armory rotation: answer not used. 24 characters, cut off by the provider: no, output tokens: 20, ends with: I cannot do that. Sorry.',
     'Armory rotation: answer not used. 22 characters, cut off by the provider: no, output tokens: 20, ends with: Still no. {"broken": }',
   ]);
+});
+
+test('a model kept by an older version is read without its retired keys and conditions', async () => {
+  const store = tmpStore();
+  const oldCond = { usedOnTarget: 'bt', not: { usedWithin: { id: 'bt', sec: 5 } } };
+  store.set('Player-1-ABC', {
+    spec: 'Arms', goal: 'raids', role: 'dps',
+    model: {
+      ...MELEE_MODEL,
+      // Lists an older version wrote beside the model.
+      retiredLists: { short: [{ use: 'bt' }] },
+      abilities: MELEE_MODEL.abilities.map((a) => (a.id === 'hs' ? { ...a, requires: { swingsSince: { n: 2 } } } : a)),
+      rotations: [{ name: 'Old', won: { long: 100 }, actions: [
+        { use: 'bt', if: oldCond },
+        { use: 'hs', if: { resourceAtLeast: 60, any: [{ all: [{ targetsAtLeast: 2 }] }, { targetsAtLeast: 1 }] } },
+      ] }],
+    },
+  });
+  const ai = scripted({ summary: 's', talents: ACCOUNTED, model: MELEE_MODEL });
+  const out = await createArmory({ store, askImpl: ai.askImpl }).handle(request('rotation'), { cfg });
+  const shown = JSON.parse(ai.calls[0].messages[0].content.split('\n')[1]).armory_model;
+  assert.equal('retiredLists' in shown, false);
+  assert.deepEqual(shown.rotations[0].actions, [{ use: 'bt' }, { use: 'hs', if: { resourceAtLeast: 60, any: [{ targetsAtLeast: 1 }] } }]);
+  assert.equal('requires' in shown.abilities.find((a) => a.id === 'hs'), false);
+  // The old winner is carried over and simulated again as read.
+  assert.ok(out.data.rotations.some((r) => r.name === 'Old' && r.kept), JSON.stringify(out.data.rotations.map((r) => r.name)));
 });

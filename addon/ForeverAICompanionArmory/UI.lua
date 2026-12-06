@@ -898,7 +898,7 @@ local ACTIONS = {
   auction = function() if ns.Auction then ns.Auction:Search() end end,
   -- One slot's search at the auction house; arg: the slot.
   ahslot = function(slot) if ns.AuctionScan then ns.AuctionScan:Start(slot) UI:Refresh() end end,
-  onebutton = function() UI:ShowOneButton() end,
+  export = function() UI:ShowExport() end,
 }
 
 -- Draws `blocks` in the scrolling body, top to bottom.
@@ -1011,23 +1011,28 @@ function UI:Render(blocks)
   body:SetHeight(math.max(y, 10))
 end
 
--- The Forever One Button profile ----------------------------------------------------------
--- A small window of its own, above the Armory's: the profile as text to copy,
--- what it holds and how to add it to Forever One Button. Escape or Close
--- shuts it.
+-- The rotation as text --------------------------------------------------------------------
+-- A small window of its own, above the Armory's: the rotation as plain text
+-- (Export.lua) in a box to copy from, with a button per kind of fight when
+-- the result has both. Escape or Close shuts it.
 
-local DIALOG_WIDTH = 520
+local DIALOG_WIDTH = 560
+local BOX_HEIGHT = 300
 
--- The text box: focused and fully selected so Ctrl+C copies it all. It
--- cannot be changed into something else: a change puts the text back.
-local function copyBox(parent, width)
-  local e = CreateFrame("EditBox", nil, parent, BACKDROP)
-  e:SetSize(width, 26)
+-- The text box: several lines, scrolling, focused and fully selected so
+-- Ctrl+C copies it all. It cannot be changed into something else: a change
+-- puts the text back.
+local function copyBox(parent, width, height)
+  local scroll = CreateFrame("ScrollFrame", nil, parent, "UIPanelScrollFrameTemplate")
+  scroll:SetSize(width - 24, height)
+  local e = CreateFrame("EditBox", nil, scroll)
+  e:SetMultiLine(true)
+  e:SetWidth(width - 30)
   e:SetAutoFocus(false)
   if GameFontHighlightSmall then e:SetFontObject(GameFontHighlightSmall) end
   e:SetMaxLetters(0)
-  e:SetTextInsets(7, 7, 2, 2)
-  fill(e, { 0.05, 0.056, 0.068, 1 }, COLORS.edge)
+  e:SetTextInsets(4, 4, 4, 4)
+  scroll:SetScrollChild(e)
   e:SetScript("OnTextChanged", function(self)
     local want = self.fixed or ""
     if self:GetText() ~= want then
@@ -1038,19 +1043,19 @@ local function copyBox(parent, width)
   e:SetScript("OnEditFocusGained", function(self) self:HighlightText() end)
   -- A click into it would leave the cursor there and the text unselected.
   e:SetScript("OnMouseUp", function(self) self:HighlightText() end)
-  e:SetScript("OnEnterPressed", function(self) self:HighlightText() end)
   e:SetScript("OnEscapePressed", function(self)
     self:ClearFocus()
     parent:Hide()
   end)
-  return e
+  scroll.edit = e
+  return scroll, e
 end
 
-function UI:BuildOneButton()
-  if self.oneButton then return self.oneButton end
-  local d = CreateFrame("Frame", "ForeverAICompanionArmoryOneButton", UIParent, BACKDROP)
-  self.oneButton = d
-  d:SetSize(DIALOG_WIDTH, 300)
+function UI:BuildExport()
+  if self.export then return self.export end
+  local d = CreateFrame("Frame", "ForeverAICompanionArmoryExport", UIParent, BACKDROP)
+  self.export = d
+  d:SetSize(DIALOG_WIDTH, BOX_HEIGHT + 140)
   d:SetPoint("CENTER")
   -- Above the Armory's window, which is on HIGH.
   d:SetFrameStrata("DIALOG")
@@ -1061,115 +1066,81 @@ function UI:BuildOneButton()
   d:SetScript("OnDragStart", d.StartMoving)
   d:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
   fill(d, COLORS.window, COLORS.edge)
-  if UISpecialFrames then table.insert(UISpecialFrames, "ForeverAICompanionArmoryOneButton") end
+  if UISpecialFrames then table.insert(UISpecialFrames, "ForeverAICompanionArmoryExport") end
   d:Hide()
   local title = text(d, "GameFontNormalLarge")
   title:SetPoint("TOPLEFT", PAD, -PAD)
-  title:SetText(L.OB_TITLE)
+  title:SetText(L.EXPORT_TITLE)
   d.title = title
-  -- With a profile per kind of fight, these choose which one is shown.
+  -- With both kinds of fight, these choose which one is shown.
   d.choices = {}
-  for i, label in ipairs({ L.OB_TAB_SHORT, L.OB_TAB_LONG }) do
-    local c = chip(d, label, function() UI:ChooseOneButton(i) end)
+  for i, label in ipairs({ L.EXPORT_TAB_SHORT, L.EXPORT_TAB_LONG }) do
+    local c = chip(d, label, function() UI:ChooseExport(i) end)
     c:SetPoint("TOPLEFT", i == 1 and PAD or (PAD + d.choices[1]:GetWidth() + 6), -42)
     c:Hide()
     d.choices[i] = c
   end
-  d.box = copyBox(d, DIALOG_WIDTH - PAD * 2)
-  d.box:SetPoint("TOPLEFT", PAD, -42)
-  d.lines, d.used = {}, 0
+  d.scroll, d.box = copyBox(d, DIALOG_WIDTH - PAD * 2, BOX_HEIGHT)
+  fill(d.scroll, { 0.05, 0.056, 0.068, 1 }, COLORS.edge)
+  d.hint = text(d, "GameFontHighlightSmall")
+  d.hint:SetWidth(DIALOG_WIDTH - PAD * 2 - 110)
+  d.hint:SetPoint("BOTTOMLEFT", PAD, PAD + 4)
+  d.hint:SetText(L.EXPORT_COPY)
+  color(d.hint, "muted")
   d.close = button(d, L.CLOSE, 100, function() d:Hide() end)
   d.close:SetPoint("BOTTOMRIGHT", -PAD, PAD)
   d:SetScript("OnHide", function(self) self.box:ClearFocus() end)
   return d
 end
 
--- Lays out the dialog for the profile chosen: the buttons that choose it
--- when there are two, its text in the box, and its texts under the box.
--- kind: "h" a heading, "p" a paragraph, "note" a numbered or bulleted line.
-local function fillOneButton(d, model)
-  local profiles = model.profiles or { model }
-  local shown = profiles[d.chosen] or profiles[1]
-  local two = #profiles > 1
+-- Lays out the window for the text chosen: the buttons that choose it when
+-- there are two, and its text in the box, selected.
+local function fillExport(d)
+  local texts = d.model.texts
+  local shown = texts[d.chosen] or texts[1]
+  local two = #texts > 1
   for i, c in ipairs(d.choices) do
-    c:SetShown(two)
-    c:SetOn(two and i == d.chosen)
+    -- The buttons are short then long; a text without a kind has none.
+    local index
+    for j, t in ipairs(texts) do if t.kind == (i == 1 and "short" or "long") then index = j end end
+    c.index = index
+    c:SetShown(two and index ~= nil)
+    c:SetOn(two and index == d.chosen)
   end
   local top = two and 42 + 24 + 8 or 42
-  d.box:ClearAllPoints()
-  d.box:SetPoint("TOPLEFT", PAD, -top)
+  d.scroll:ClearAllPoints()
+  d.scroll:SetPoint("TOPLEFT", PAD, -top)
   d.box.fixed = shown.text
   d.box:SetText(shown.text)
-  for _, fs in ipairs(d.lines) do fs:Hide() end
-  d.used = 0
-  local y = top + 26 + 10
-  local width = DIALOG_WIDTH - PAD * 2
-  local function put(kind, body, tone)
-    d.used = d.used + 1
-    local fs = d.lines[d.used]
-    if not fs then
-      fs = text(d)
-      d.lines[d.used] = fs
-    end
-    fs:SetFontObject(_G[kind == "h" and "GameFontNormal" or "GameFontHighlightSmall"] or GameFontHighlight)
-    local indent = kind == "note" and 10 or 0
-    if kind == "h" then y = y + 6 end
-    fs:ClearAllPoints()
-    fs:SetPoint("TOPLEFT", d, "TOPLEFT", PAD + indent, -y)
-    fs:SetWidth(width - indent)
-    fs:SetText(body)
-    color(fs, kind == "h" and "gold" or tone or "text")
-    fs:Show()
-    y = y + (fs:GetStringHeight() or 14) + (kind == "h" and 4 or 5)
-  end
-  put("p", shown.summary)
-  if shown.needs then put("p", shown.needs, "warn") end
-  if shown.track then put("p", shown.track, "muted") end
-  if shown.trackWarn then put("p", shown.trackWarn, "warn") end
-  if shown.both then put("p", shown.both, "muted") end
-  for _, line in ipairs(shown.worth or {}) do put("p", line, "muted") end
-  if shown.copied then put("p", shown.copied, "warn") end
-  put("h", L.OB_HOW)
-  for i, step in ipairs(shown.steps) do put("note", i .. ". " .. step) end
-  if model.missing then put("p", model.missing, "muted") end
-  put("h", L.OB_LEFT)
-  for _, line in ipairs(shown.left) do put("note", "- " .. line) end
-  put("p", model.standing, "muted")
-  d:SetHeight(y + 24 + PAD * 2)
-end
-
--- Selected again so Ctrl+C copies the profile now shown.
-local function selectText(d)
+  d:SetHeight(top + BOX_HEIGHT + 60)
   d.box:SetFocus()
   d.box:HighlightText()
 end
 
--- Opens the dialog: true, or false and why there is nothing to show
--- ("class" or "none", OneButton.Build). It opens on the profile for the kind
--- of fight the newest analysis was about.
-function UI:ShowOneButton()
-  local ok, model, why = pcall(ns.OneButton.Dialog)
+-- Opens the window on the fight the analysis was about: true, or false when
+-- there is no rotation to export.
+function UI:ShowExport()
+  local ok, model = pcall(ns.Export.Build)
   if not ok then
-    UI.lastError = "one button: " .. tostring(model)
-    return false, "none"
+    UI.lastError = "export: " .. tostring(model)
+    return false
   end
-  if not model then return false, why end
-  local d = self:BuildOneButton()
+  if not model then return false end
+  local d = self:BuildExport()
   d.model, d.chosen = model, model.chosen or 1
-  fillOneButton(d, model)
+  fillExport(d)
   d:Show()
   if d.Raise then d:Raise() end
-  selectText(d)
   return true
 end
 
--- One of the two profiles chosen at the top of the dialog.
-function UI:ChooseOneButton(index)
-  local d = self.oneButton
-  if not d or not d.model or not (d.model.profiles or {})[index] then return end
-  d.chosen = index
-  fillOneButton(d, d.model)
-  selectText(d)
+-- One of the two fights chosen at the top of the window (1 short, 2 long).
+function UI:ChooseExport(button)
+  local d = self.export
+  local c = d and d.choices[button]
+  if not d or not d.model or not c or not c.index then return end
+  d.chosen = c.index
+  fillExport(d)
 end
 
 -- Showing, switching, refreshing --------------------------------------------------------
