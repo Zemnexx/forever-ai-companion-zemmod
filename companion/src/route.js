@@ -239,6 +239,41 @@ export function addMissingFlights(steps, plan, stops, flights) {
   return { steps: out, added };
 }
 
+// A group of shared work (stops with the same needs.group: quests that need
+// the same creatures, objects or items, or work the same area) is picked up
+// before its area is worked: a pick-up of a group that comes after one of
+// the group's objectives moves to just before the first of them (as
+// Route.RepairGroups in the addon). Kills made before a quest is picked up do
+// not count for it. Returns { steps, moved }.
+export function repairGroupOrder(steps, stops) {
+  const groupOf = (st) => (st.stop ? stops.get(st.stop)?.needs?.group : undefined);
+  const first = new Map();
+  steps.forEach((st, i) => {
+    const g = groupOf(st);
+    if (g && stops.get(st.stop).kind === 'objective' && !first.has(g)) first.set(g, i);
+  });
+  const late = new Map();
+  let moved = 0;
+  steps.forEach((st, i) => {
+    const g = groupOf(st);
+    if (g && stops.get(st.stop).kind === 'pickup' && first.has(g) && i > first.get(g)) {
+      if (!late.has(g)) late.set(g, []);
+      late.get(g).push(st);
+      moved++;
+    }
+  });
+  if (!moved) return { steps, moved: 0 };
+  const lateSet = new Set([...late.values()].flat());
+  const out = [];
+  steps.forEach((st, i) => {
+    if (lateSet.has(st)) return;
+    const g = groupOf(st);
+    if (g && first.get(g) === i) out.push(...late.get(g) || []);
+    out.push(st);
+  });
+  return { steps: out, moved };
+}
+
 // Code's zone order (the outlook's zones in this route): a quest step done
 // in a zone after a later zone's is moved back into code's order, with the
 // travel or flight steps that led to it. A zone whose stops the AI left out
@@ -336,6 +371,9 @@ export function checkPlan(answer, plan) {
   const zoned = repairZoneOrder(steps, plan, stops);
   steps = zoned.steps;
   if (zoned.moved) drop('zone order repaired', zoned.moved);
+  const grouped = repairGroupOrder(steps, stops);
+  steps = grouped.steps;
+  if (grouped.moved) drop('group order repaired', grouped.moved);
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
@@ -377,6 +415,8 @@ export function buildRouteSystem(lang = 'en') {
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
+- A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
+- "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
 The stops are already limited to about an hour of play near the character.
 
 ## Rules
@@ -386,6 +426,7 @@ The stops are already limited to about an hour of play near the character.
 - Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
+- Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
 - The distances in the data are straight lines, and zones only connect through certain passes: the way on the ground is longer. When a known flight point is in or near the destination's zone and the leg is long, the route MUST have a "fly" step to it rather than a ground leg.

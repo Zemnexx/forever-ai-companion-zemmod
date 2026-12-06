@@ -318,6 +318,7 @@ export const WORLD = `
     for k, v in pairs(extra or {}) do t[k] = v end
     return t
   end
+  QUEST_ROW = q
   QUESTS = {
     [6571] = q("Warsong Supplies", 331, 25, 900, { finishedBy = { { 900 } } }),
     [850] = q("Kolkar Leaders", 17, 25, 905, { finishedBy = { { 905 } } }),
@@ -341,7 +342,10 @@ export const WORLD = `
       GetAllIds = function() local ids = {} for id in pairs(rows) do ids[#ids + 1] = id end table.sort(ids) return ids end,
     }
   end
-  QuestDB, NpcDB, ObjectDB = entity(QUESTS), entity(NPCS), entity({})
+  -- Items: what they are called and which creatures (npcDrops) or objects
+  -- (objectDrops) they come from, as QuestieDB's item entity has them.
+  ITEMS, OBJECTS = {}, {}
+  QuestDB, NpcDB, ObjectDB, ItemDB = entity(QUESTS), entity(NPCS), entity(OBJECTS), entity(ITEMS)
   -- A quest in the log, its objective area on a map (x, y: 0-1), and its
   -- quest ender (in QuestieDB) a little east of it.
   function ADD_QUEST(id, title, map, x, y, complete, level)
@@ -360,7 +364,7 @@ export const WORLD = `
   LibQuestieDB = {
     RequireContract = function(v) return v >= 1 and v <= 4 end,
     Enum = { raceMaskById = { [5] = 16 }, classKeys = { PALADIN = 2 } },
-    Quest = QuestDB, Npc = NpcDB, Object = ObjectDB,
+    Quest = QuestDB, Npc = NpcDB, Object = ObjectDB, Item = ItemDB,
   }
   -- Questie, loaded: it knows which quests are dungeon quests.
   Questie = { API = { isReady = true } }

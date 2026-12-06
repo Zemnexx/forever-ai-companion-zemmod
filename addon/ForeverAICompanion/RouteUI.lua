@@ -6,7 +6,8 @@
 --     "Plan again" (asks the AI), "Local order", and the route's options;
 --   - the tracker, a small frame that stays on screen while a route exists:
 --     the current step and the next four, checkmarks that fade out as steps
---     complete, the distance to the current step, Skip, Lock and hide. A
+--     complete, the distance to the current step, a hint at a quest nearby
+--     that shares the current objective's work, Skip, Lock and hide. A
 --     click opens the Route view. Movable, and where it is is kept per
 --     character.
 -- Built from plain frames and the game's templates, in the window's two looks
@@ -78,6 +79,7 @@ function RouteUI:ViewData()
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
   if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
   if r.notAdded and #r.notAdded > 0 then left[#left + 1] = string.format(L.ROUTE_NOT_ADDED, table.concat(r.notAdded, ", ")) end
+  left[#left + 1] = Route:NotGroupedText(r)
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
   local zones = Route:ZonesAhead(r)
   if #zones > 0 then d.zones = L.ROUTE_ZONES_AHEAD .. "\n" .. table.concat(zones, "\n") end
@@ -105,6 +107,8 @@ function RouteUI:TrackerData()
   if not r then return nil end
   local done, total = Route:Progress()
   local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows(), way = Route:TrackerWay() }
+  -- A quest nearby that shares the current objective's work (Route:Hint): one line.
+  d.hint = Route:Hint()
   -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
@@ -204,7 +208,7 @@ function RouteUI:BuildView()
   local opts = CreateFrame("Frame", nil, v)
   opts:SetPoint("BOTTOMLEFT", 10, 8)
   opts:SetPoint("BOTTOMRIGHT", -10, 8)
-  opts:SetHeight(72)
+  opts:SetHeight(96)
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
@@ -225,6 +229,8 @@ function RouteUI:BuildView()
   levelCap:SetPoint("TOPLEFT", 250, -49)
   levelCap:SetScript("OnClick", function() RouteUI:CycleLevelCap() end)
   K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
+  local hints = option("hints", L.ROUTE_OPT_HINTS)
+  hints:SetPoint("TOPLEFT", 0, -72)
 
   local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
@@ -249,6 +255,7 @@ function RouteUI:BuildView()
     title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
+    hints = hints,
   }
   self.rows = {}
   return v
@@ -345,16 +352,26 @@ RouteUI.KindIconOn = kindIcon
 
 
 
+-- A row that continues a pass of shared work starts with "+ ".
+function RouteUI.PassMark(row)
+  return row.together == "more" and "+ " or ""
+end
+
 -- The quest's level in the quest log's difficulty colour, compact: "[47] ".
 function RouteUI.LevelTag(row, dim)
   if not row.level then return "" end
   return "|cff" .. (dim and "808080" or row.levelColor or "ffffff") .. "[" .. row.level .. "]|r "
 end
 
--- One row's texts (shared by the view and the tracker).
+-- One row's texts (shared by the view and the tracker): a pass of shared
+-- work first (its heading on its first row, "same pass" on the others), then
+-- the place, the reason, and why a pick-up is there for shared work.
 local function rowSub(row)
   local parts = {}
+  if row.together == "first" then parts[#parts + 1] = string.format(L.ROUTE_PASS_FIRST, row.pass or "?", row.passN or 2)
+  elseif row.together == "more" then parts[#parts + 1] = L.ROUTE_PASS_MORE end
   if row.place then parts[#parts + 1] = row.place end
+  if row.shared then parts[#parts + 1] = row.shared end
   if row.why then parts[#parts + 1] = row.why end
   if row.added then parts[#parts + 1] = L.ROUTE_ADDED end
   if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
@@ -382,6 +399,7 @@ function RouteUI:RefreshView()
   p.waypoint:SetChecked(Route:Option("waypoint"))
   p.tracker:SetChecked(Route:Option("tracker"))
   p.resort:SetChecked(Route:Option("resort"))
+  p.hints:SetChecked(Route:Option("hints"))
   p.levelCap:SetText(RouteUI.LevelCapText())
   p.lock:SetChecked(trackerStore().locked and true or false)
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
@@ -412,7 +430,7 @@ function RouteUI:RefreshView()
     local dim = data.state == "done" or data.state == "skipped" or data.state == "gone"
     -- The current step's title is the brightest; the rest a little softer.
     local color = dim and "|cff808080" or (data.state == "current" and "|cffffffff" or "|cffc8c8c8")
-    row.title:SetText(RouteUI.LevelTag(data, dim) .. color .. data.title .. "|r")
+    row.title:SetText(RouteUI.PassMark(data) .. RouteUI.LevelTag(data, dim) .. color .. data.title .. "|r")
     kindIcon(row.kindIcon, data.icon, dim)
     row.distance:SetText(not dim and data.distText or "")
     row.sub:SetText(rowSub(data))
@@ -621,6 +639,19 @@ function RouteUI:BuildTracker()
     nextLines[i] = line
   end
 
+  -- The hint (Route:Hint): one line above the status line, with its own "x".
+  local hint = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  hint:SetPoint("BOTTOMLEFT", 10, 6)
+  hint:SetPoint("RIGHT", -28, 0)
+  hint:SetJustifyH("LEFT")
+  if hint.SetWordWrap then hint:SetWordWrap(false) end
+  hint:Hide()
+  local hintClose = K.linkButton(t, "x", 18, 16)
+  hintClose:SetPoint("LEFT", hint, "RIGHT", 4, 0)
+  hintClose:SetScript("OnClick", function(self) if self.q then Route:DismissHint(self.q) end end)
+  K.tooltip(hintClose, L.ROUTE_HINT_DISMISS, L.ROUTE_HINT_DISMISS_TIP)
+  hintClose:Hide()
+
   -- A step just done: its checkmark and title fade out over the current step.
   local fade = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   fade:SetPoint("TOPLEFT", 10, -27)
@@ -649,7 +680,8 @@ function RouteUI:BuildTracker()
 
   self.tracker = t
   self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
-    next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status }
+    next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status,
+    hint = hint, hintClose = hintClose }
   return t
 end
 
@@ -697,14 +729,23 @@ function RouteUI:RefreshTracker()
     local row = d.rows[i + 1]
     if row then
       local shown = kindIcon(line.icon, row.icon, false)
-      line:SetText(shown and row.title or (hex(KIND_COLOR[row.kind] or KIND_COLOR.travel) .. row.marker .. "|r " .. row.title))
+      local title = RouteUI.PassMark(row) .. row.title
+      line:SetText(shown and title or (hex(KIND_COLOR[row.kind] or KIND_COLOR.travel) .. row.marker .. "|r " .. title))
       line:Show()
     else
       line:Hide()
       line.icon:Hide()
     end
   end
-  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0))
+  -- The hint sits above the status line when both show.
+  p.hint:ClearAllPoints()
+  p.hint:SetPoint("BOTTOMLEFT", 10, 6 + (status and 14 or 0))
+  p.hint:SetPoint("RIGHT", -28, 0)
+  p.hint:SetText(d.hint and ("|cff80ff80" .. d.hint.text .. "|r") or "")
+  p.hint:SetShown(d.hint ~= nil)
+  p.hintClose.q = d.hint and d.hint.q or nil
+  p.hintClose:SetShown(d.hint ~= nil)
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0) + (d.hint and 14 or 0))
   t:Show()
 end
 

@@ -111,7 +111,8 @@ local function database()
   end
   local quest = L.Quest or QuestDB
   if type(quest) ~= "table" or type(quest.Get) ~= "function" or type(quest.GetAllIds) ~= "function" then return nil end
-  return { quest = quest, npc = L.Npc or NpcDB, object = L.Object or ObjectDB, enum = type(L.Enum) == "table" and L.Enum or {} }
+  return { quest = quest, npc = L.Npc or NpcDB, object = L.Object or ObjectDB, item = L.Item or ItemDB,
+    enum = type(L.Enum) == "table" and L.Enum or {} }
 end
 QuestHelp.Database = database
 
@@ -964,6 +965,270 @@ function QuestHelp.Finisher(id)
   return db and finisher(db, id) or nil
 end
 
+-- What a quest needs, before it is picked up ----------------------------------------
+-- For the route's shared work (Route.lua: quests that need the same creatures,
+-- objects or items, or work the same place, are picked up together and done
+-- in one pass). Read from QuestieDB:
+--   quest "objectives" (the shape needsHostileRep reads group 4 of):
+--     [1] creatures to kill  { { npcId, text }, ... }
+--     [2] objects to use     { { objectId, text }, ... }
+--     [3] items to collect   { { itemId, text }, ... }
+--     [5] kill credit        { { { npcId, ... }, baseNpcId, text }, ... }
+--   An entry that is a bare id is taken as well; anything else is skipped.
+--   item "name", "npcDrops" and "objectDrops" (lists of ids): the creatures
+--     and objects an item comes from (QuestieDB's item entity, LibQuestieDB.Item
+--     or ItemDB; without it an item has no source and no place).
+--   npc and object "name" and "spawns" = { [areaId] = { { x, y }, ... } } on
+--     the zone map (0-100), as questGiver reads them; negative points (an
+--     instance) are skipped.
+-- Counts are not in QuestieDB: the route takes them from the quest log.
+QuestHelp.NEED_TARGETS = 6    -- targets kept per quest
+QuestHelp.NEED_SOURCES = 4    -- creatures or objects read per item (or per kill credit)
+QuestHelp.NEED_POINTS = 150   -- spawn points read per creature or object
+QuestHelp.NEED_AREAS = 3      -- areas kept per quest
+QuestHelp.AREA_UNITS = 6      -- spawn points within this on the zone map (0-100) are one area (about 200 yd)
+QuestHelp.SHARE_UNITS = 5     -- areas within this on one zone map count as the same place (a loose first look: the route measures again)
+QuestHelp.NEED_CACHE = 400    -- quests remembered (QuestieDB does not change during a session)
+QuestHelp.EXTRA_SCAN = 40     -- quests looked at per zone beyond the outlook's rows, for shared work
+QuestHelp.EXTRA_ROWS = 6      -- ...and kept per zone when they share it
+
+local needCache, needCached = {}, 0
+
+local function entryId(e)
+  if num(e) then return e end
+  if type(e) == "table" then return num(e[1]) end
+end
+
+-- The text an objective entry carries ({ id, text }), for a target whose
+-- entity has no name (an item entity the API doesn't expose, for one).
+local function entryText(e)
+  return type(e) == "table" and type(e[2]) == "string" and e[2] ~= "" and e[2] or nil
+end
+
+-- Adds an NPC's or object's spawn points to `clusters` (one list per
+-- target): points within AREA_UNITS of a cluster's middle join it.
+local function addSpawns(clusters, spawns, step)
+  if type(spawns) ~= "table" then return end
+  local n, unit = 0, QuestHelp.AREA_UNITS
+  for area, points in pairs(spawns) do
+    if num(area) and type(points) == "table" then
+      for _, pt in ipairs(points) do
+        local x = type(pt) == "table" and num(pt[1])
+        local y = type(pt) == "table" and num(pt[2])
+        if x and y and x >= 0 and y >= 0 then
+          local home
+          for _, c in ipairs(clusters) do
+            if c.area == area and (c.x - x) ^ 2 + (c.y - y) ^ 2 <= unit * unit then home = c break end
+          end
+          if home then
+            home.n = home.n + 1
+            home.x, home.y = home.x + (x - home.x) / home.n, home.y + (y - home.y) / home.n
+          else
+            clusters[#clusters + 1] = { area = area, x = x, y = y, n = 1 }
+          end
+          n = n + 1
+          if n % 25 == 0 then step() end
+          if n >= QuestHelp.NEED_POINTS then return end
+        end
+      end
+    end
+  end
+end
+
+local function nameOf(entity, id)
+  local n = get(entity, id, "name")
+  return type(n) == "string" and n or nil
+end
+
+-- One target: { key = "n123" / "o45" / "i678", name, kind = "kill" / "use"
+-- / "collect", via = { keys of the creatures or objects it comes from },
+-- viaNames, clusters }.
+local function creatureTarget(db, id, step)
+  local t = { key = "n" .. id, name = nameOf(db.npc, id), kind = "kill", clusters = {} }
+  addSpawns(t.clusters, get(db.npc, id, "spawns"), step)
+  return t
+end
+
+local function objectTarget(db, id, step)
+  local t = { key = "o" .. id, name = nameOf(db.object, id), kind = "use", clusters = {} }
+  addSpawns(t.clusters, get(db.object, id, "spawns"), step)
+  return t
+end
+
+local function itemTarget(db, id, step)
+  local t = { key = "i" .. id, name = nameOf(db.item, id), kind = "collect", clusters = {}, via = {}, viaNames = {} }
+  local function source(entity, prefix, sid)
+    if #t.via >= QuestHelp.NEED_SOURCES then return end
+    t.via[#t.via + 1] = prefix .. sid
+    local n = nameOf(entity, sid)
+    if n then t.viaNames[#t.viaNames + 1] = n end
+    addSpawns(t.clusters, get(entity, sid, "spawns"), step)
+  end
+  for _, sid in ipairs(list(get(db.item, id, "npcDrops"))) do if num(sid) then source(db.npc, "n", sid) end end
+  for _, sid in ipairs(list(get(db.item, id, "objectDrops"))) do if num(sid) then source(db.object, "o", sid) end end
+  return t
+end
+
+-- Kill credit: one objective that any of several creatures counts for.
+local function creditTarget(db, entry, step)
+  if type(entry) ~= "table" then return nil end
+  local ids = list(entry[1])
+  local base = num(entry[2]) or num(ids[1])
+  if not base then return nil end
+  local t = { key = "n" .. base, name = nameOf(db.npc, base) or (type(entry[3]) == "string" and entry[3] or nil), kind = "kill",
+    clusters = {}, via = {} }
+  for i, sid in ipairs(ids) do
+    if i > QuestHelp.NEED_SOURCES then break end
+    if num(sid) then
+      if sid ~= base then t.via[#t.via + 1] = "n" .. sid end
+      addSpawns(t.clusters, get(db.npc, sid, "spawns"), step)
+    end
+  end
+  return t
+end
+
+-- The zone a quest's work is in: its own zone (zoneOrSort) when a target
+-- spawns there, else the zone with the most spawn points.
+local function workZone(targets, home)
+  local count = {}
+  for _, t in ipairs(targets) do
+    for _, c in ipairs(t.clusters) do count[c.area] = (count[c.area] or 0) + c.n end
+  end
+  if home and count[home] then return home end
+  local best, bestN
+  for area, n in pairs(count) do
+    if not bestN or n > bestN or (n == bestN and area < best) then best, bestN = area, n end
+  end
+  return best
+end
+
+local function zoneName(area)
+  return (index and index.names[area]) or areaName(area)
+end
+
+-- Every target's clusters in the work zone, merged where they overlap: the
+-- largest NEED_AREAS. Each target keeps the middle of its largest cluster.
+local function questAreas(targets, zone)
+  local merged, unit = {}, QuestHelp.AREA_UNITS
+  for _, t in ipairs(targets) do
+    local biggest
+    for _, c in ipairs(t.clusters) do
+      if c.area == zone then
+        if not biggest or c.n > biggest.n then biggest = c end
+        local home
+        for _, m in ipairs(merged) do
+          if (m.x - c.x) ^ 2 + (m.y - c.y) ^ 2 <= unit * unit then home = m break end
+        end
+        if home then
+          local n = home.n + c.n
+          home.x, home.y, home.n = (home.x * home.n + c.x * c.n) / n, (home.y * home.n + c.y * c.n) / n, n
+        else
+          merged[#merged + 1] = { x = c.x, y = c.y, n = c.n }
+        end
+      end
+    end
+    if biggest then t.at = { zone = zoneName(zone), x = round1(biggest.x), y = round1(biggest.y) } end
+    t.clusters = nil
+  end
+  table.sort(merged, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.x < b.x end)
+  local out, name = {}, zoneName(zone)
+  for i = 1, math.min(QuestHelp.NEED_AREAS, #merged) do
+    out[i] = { zone = name, x = round1(merged[i].x), y = round1(merged[i].y), n = merged[i].n }
+  end
+  return out
+end
+
+-- What one quest needs: { targets = { { key, name, kind, via, viaNames, at
+-- = { zone, x, y } } }, areas = { { zone, x, y, n } } (largest first), zone,
+-- next = the next quest of its chain and nextName, pre = its prerequisites,
+-- finisher = { name, at } }. nil when QuestieDB doesn't know the quest.
+local function questNeeds(db, id, step)
+  local Q = db.quest
+  if type(get(Q, id, "name")) ~= "string" then return nil end
+  local obj = get(Q, id, "objectives")
+  obj = type(obj) == "table" and obj or {}
+  local targets, seen = {}, {}
+  local function add(t)
+    if t and t.name and not seen[t.key] and #targets < QuestHelp.NEED_TARGETS then
+      seen[t.key] = true
+      targets[#targets + 1] = t
+    end
+  end
+  local function each(group, make)
+    for _, e in ipairs(list(group)) do
+      local tid = entryId(e)
+      local t = tid and make(db, tid, step)
+      if t then t.name = t.name or entryText(e) end
+      add(t)
+    end
+  end
+  each(obj[1], creatureTarget)
+  each(obj[2], objectTarget)
+  each(obj[3], itemTarget)
+  for _, e in ipairs(list(obj[5])) do add(creditTarget(db, e, step)) end
+  local home = num(get(Q, id, "zoneOrSort"))
+  local zone = workZone(targets, home and home > 0 and home or nil)
+  local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil }
+  for _, t in ipairs(targets) do t.clusters = nil end
+  local nextQuest = num(get(Q, id, "nextQuestInChain")) or 0
+  if nextQuest ~= 0 then need.next, need.nextName = nextQuest, nameOf(Q, nextQuest) end
+  local pre = {}
+  for _, key in ipairs({ "preQuestSingle", "preQuestGroup" }) do
+    for _, p in ipairs(list(get(Q, id, key))) do if num(p) and #pre < 5 then pre[#pre + 1] = p end end
+  end
+  need.pre = pre
+  need.finisher = finisher(db, id)
+  return need
+end
+
+-- The keys a need's work touches: its targets' and the creatures or objects
+-- its items come from (a creature that drops an item counts as that creature).
+function QuestHelp.NeedKeys(need)
+  local keys = {}
+  for _, t in ipairs(type(need) == "table" and list(need.targets) or {}) do
+    if type(t.key) == "string" then keys[t.key] = true end
+    for _, v in ipairs(list(t.via)) do keys[v] = true end
+  end
+  return keys
+end
+
+-- What each quest of `ids` needs: { [id] = need } (see questNeeds), from a
+-- cache, the rest read a little per frame (yield).
+function QuestHelp:Needs(ids, yield)
+  local db = database()
+  if not db then return nil end
+  yield = yield or function() end
+  local out = {}
+  for _, id in ipairs(type(ids) == "table" and ids or {}) do
+    if num(id) and out[id] == nil then
+      local need = needCache[id]
+      if need == nil then
+        need = questNeeds(db, id, yield) or false
+        if needCached >= self.NEED_CACHE then needCache, needCached = {}, 0 end
+        needCache[id] = need
+        needCached = needCached + 1
+        yield()
+      end
+      out[id] = need or nil
+    end
+  end
+  return out
+end
+
+-- Does a need touch any of `share.keys`, or have an area within SHARE_UNITS
+-- of one of `share.areas` ({ zone, x, y }) on the same zone map?
+local function sharesWith(need, share)
+  if not need then return false end
+  for k in pairs(QuestHelp.NeedKeys(need)) do if share.keys and share.keys[k] then return true end end
+  local u = QuestHelp.SHARE_UNITS
+  for _, a in ipairs(need.areas or {}) do
+    for _, b in ipairs(share.areas or {}) do
+      if a.zone == b.zone and num(b.x) and num(b.y) and (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 <= u * u then return true end
+    end
+  end
+  return false
+end
+
 QuestHelp.ROUTE_HERE = 15     -- quests to pick up in the current zone, for the route
 QuestHelp.ROUTE_ZONES = 4     -- other zones the quest log points to...
 QuestHelp.ROUTE_PER_ZONE = 6  -- ...and quests to pick up in each
@@ -1010,9 +1275,11 @@ QuestHelp.OUTLOOK_ROWS = 6 -- quests to pick up returned for each zone of the ou
 -- `names` (the character's continent), the quests this character can pick
 -- up there now, within the route's options. opts: { cap = levels above the
 -- character at most (0 = any), grey = keep grey quests, group = keep group,
--- elite, dungeon and raid quests }. Returns { [zone name] = { n, levels =
+-- elite, dungeon and raid quests, share = { keys, areas, zones }: what the
+-- route's quests need, see below }. Returns { [zone name] = { n, levels =
 -- sorted list, rows = the OUTLOOK_ROWS nearest the character's level (as
--- ForRoute gives them) } }, or nil without QuestieDB or its index. Runs a
+-- ForRoute gives them), extra = up to EXTRA_ROWS more that share work with
+-- the route (in share.zones only) } }, or nil without QuestieDB or its index. Runs a
 -- little per frame (yield), like the rest of QuestHelp.
 function QuestHelp:ZoneOutlook(yield, names, opts)
   local db = index and database()
@@ -1052,6 +1319,21 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
         local keep = {}
         for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
         out[name] = { n = #rows, levels = levels, rows = keep, area = area }
+        -- Beyond those rows: quests that share work with the route (opts.share,
+        -- in the zones it names), so they can join it though not among the nearest in level.
+        local share = opts.share
+        if type(share) == "table" and type(share.zones) == "table" and share.zones[name] and #rows > self.OUTLOOK_ROWS then
+          local extra, last = {}, math.min(#rows, self.OUTLOOK_ROWS + self.EXTRA_SCAN)
+          for i = self.OUTLOOK_ROWS + 1, last do
+            local need = self:Needs({ rows[i].id }, yield)
+            if need and sharesWith(need[rows[i].id], share) then
+              rows[i].dist = nil
+              extra[#extra + 1] = rows[i]
+              if #extra >= self.EXTRA_ROWS then break end
+            end
+          end
+          if #extra > 0 then out[name].extra = extra end
+        end
       end
     end
     n = n + 1

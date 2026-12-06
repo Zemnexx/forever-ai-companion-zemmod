@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.12.0 (addon 1.19.0)
+
+### Added
+
+- **The AI Quest Route groups quests that share their work.** Until now a quest you had not picked up was only a stop at its quest giver: the route did not know what it would ask for, so it could send you to kill the same creatures twice. It now reads from QuestieDB what each quest needs before it is picked up (the creatures to kill, the objects to use, the items to collect and what they come from) and where those are.
+  - **Groups.** Quests are a group when they need the same creature, object or item, or when their targets are within 150 yards of each other. Two quests of one chain are never grouped, since the second cannot be picked up before the first is done.
+  - **Picked up first, worked once.** Every quest of a group is picked up before the group's first objective, and its objectives are done one after another. A quest that shares work with one in your log counts double when the route decides what fits, and it can come in even when it is not among the quests nearest your level. Its giver may be up to 1000 yards out of the way; farther, the quest is left out of the group and the view says so.
+  - **The AI is told.** The request names the groups and what each stop needs, and the answer check moves a group's pick-up back before its objectives if the AI put it later. The re-sort keeps the same rule.
+  - **In the list.** A pick-up that is there for shared work says why ("needs the same ... as ..."). Objectives done together read as one pass. A step's details show what the quest needs, which quests share it, and when its follow-up sends you back to the same place.
+  - **A hint while you play.** While the current step is an objective, the tracker shows one line when a quest giver within 400 yards has a quest that shares its work and is not in the route or your log. Its "x" hides it for that quest, and the option "Hint at nearby quests with the same targets" turns the hints off.
+  - `/ia datos` lists the groups found, the pick-ups that came in through one, and what was left out of a group.
+
+Tested against a stand-in only. How QuestieDB lays out a quest's objectives and an item's sources on this client was not seen in the game, and the distances are first values.
+
 ## 2.11.0 (addon 1.18.8)
 
 The Armory's addon 0.9.0.
