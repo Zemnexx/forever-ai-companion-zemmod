@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 (addon 1.19.1)
+## 2.12.0 (addon 1.19.2)
 
 ### Added
 
@@ -20,7 +20,13 @@
 - **A pick-up the route makes anyway keeps its group.** The distance test only decides whether a group may bring in a pick-up the route would not otherwise make. A quest on the other continent, or one with no place that can be measured, no longer links a group.
 - `/ia datos` now says what was read for each quest (`needsRead`, `needsSample`), which pairs share work (`shares`), the distances behind a "not grouped", and why quests wait (`waitRule`).
 
-Tested against a stand-in only. How QuestieDB lays out a quest's objectives and an item's sources on this client was not seen in the game, and the distances are first values.
+### Fixed (addon 1.19.2)
+
+- **The AI no longer comments on everyday error messages.** The addon sends the game's last red error messages with a question, and in normal play those were fight noise ("You cannot attack that target", "Target needs to be in front of you"), which the AI then gave advice about unasked. The addon no longer records routine messages (facing, range, no or wrong target, cooldowns, not enough mana or other power, another action in progress, moving, line of sight), recognized by the game's own error ids and texts, so the client's language does not matter. Errors a "why can't I..." question is about are kept. The AI is also told to use them only when the question is about something failing, and never to mention them otherwise.
+- **A zone's distance counts a flight point just outside it.** Azshara showed as 11345 yards away because only a flight point inside a zone was counted; the known one in Orgrimmar next to it now is, by the same test a step of the route uses to decide whether to fly.
+- A target's "from" is left out when the item and what it comes from have the same name.
+
+Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client; a group of quests has not been seen in the game yet, the distances are first values, and the error filter has not been run in the game.
 
 ## 2.11.0 (addon 1.18.8)
 

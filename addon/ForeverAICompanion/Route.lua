@@ -567,8 +567,11 @@ function Route.NeedOf(raw, counts)
   for _, t in ipairs(raw.targets or {}) do
     if #n.t >= Route.NEED_TARGETS then break end
     if type(t) == "table" and type(t.key) == "string" and type(t.name) == "string" then
+      -- (An item from an object or creature of the same name: no "from".)
+      local from = type(t.viaNames) == "table" and type(t.viaNames[1]) == "string" and t.viaNames[1] or nil
+      if from and from:lower() == t.name:lower() then from = nil end
       n.t[#n.t + 1] = { k = t.key, n = t.name, c = countFor(t.name, counts), via = t.via,
-        from = type(t.viaNames) == "table" and t.viaNames[1] or nil, at = type(t.at) == "table" and t.at or nil }
+        from = from, at = type(t.at) == "table" and t.at or nil }
     end
   end
   for _, a in ipairs(raw.areas or {}) do
@@ -800,7 +803,9 @@ end
 -- nearest stop or quest giver there, or, with a known flight point in the
 -- zone, the walk to the known flight point nearest the character plus
 -- ZONE_FLIGHT_YARDS (the flight) plus the walk from the one in the zone,
--- when that is less.
+-- when that is less; or the same by the flight the route would take to the
+-- zone's nearest place (Route.FlightOption), which may land at a known
+-- flight point just outside the zone, when that is less still.
 --
 -- The order: the zone the character is in first; then the zones worth a trip,
 -- by their middle level, lowest first (content at or below the character's
@@ -909,6 +914,18 @@ function Route.Outlook(stops, here, flights, raw, level)
           local viaFlight = takeoff + Route.ZONE_FLIGHT_YARDS + dist(f, nearest)
           if viaFlight < z.travel then z.travel = viaFlight end
         end
+      end
+    end
+    -- A known flight point close to the zone's nearest place counts too,
+    -- whichever zone it is in: the flight the route itself would take to
+    -- that place (Route.FlightOption: the known point nearest it, and the
+    -- walks to and from the points at most two thirds of the straight line,
+    -- FLY_CUT). Its name is the zone's flight then.
+    if nearest and not z.here and Route.FlightOption then
+      local fo = Route.FlightOption(here, nearest, flightList)
+      if fo then
+        local viaFlight = fo.walkA + Route.ZONE_FLIGHT_YARDS + fo.walkB
+        if viaFlight < z.travel then z.travel, z.flight = viaFlight, fo.b.name end
       end
     end
     if z.travel >= UNPLACED then z.travel = Route.ZONE_TRAVEL_YARDS * 3 end

@@ -270,3 +270,59 @@ test('a partner with no place that can be measured never links a group, and is n
   assert.equal(out.left, 0);
   assert.deepEqual(out.found, [{ a: 1, b: 2, what: 'Ghost', unlinked: '1 no place' }]);
 });
+
+// Azshara (added to the stand-in's maps) has no flight point of its own; the
+// character in Tanaris knows Gadgetzan and Orgrimmar. Its quest givers stand
+// at (gx, gy) on its map.
+const AZSHARA = (ox, oy, gx, gy) => `
+  for k in pairs(QUESTS) do QUESTS[k] = nil end
+  LOG, COMPLETE, NEXT_WAYPOINT = {}, {}, {}
+  MAPS[1447] = { name = "Azshara", mapType = 3, parentMapID = 1414, ox = ${ox}, oy = ${oy} }
+  AREAS[16], AREA_OF[1447] = "Azshara", 16
+  MAP, POS, ZONE, SUBZONE = 1446, { 0.2, 0.2 }, "Tanaris", ""
+  NPCS[8500] = { name = "Azshara Giver", friendlyToFaction = "H", spawns = { [16] = { { ${gx}, ${gy} } } } }
+  for i = 1, 3 do QUESTS[8500 + i] = QUEST_ROW("Azshara " .. i, 16, 25, 8500) end
+`;
+const AZSHARA_RUN = `
+  ns.Core:CharData().flights[1414].known = { { id = 5 }, { id = 3 } }
+  local r = PLAN(true)
+  local z
+  for _, x in ipairs(r.outlook) do if x.name == "Azshara" then z = x end end
+  local ai
+  for _, x in ipairs(ns.Route:Payload(r).zoneOutlook) do if x.zone == "Azshara" then ai = x end end
+  local diag
+  for _, l in ipairs(ns.Route:Diagnostics().outlook) do if l:find("Azshara") then diag = l end end
+  RESULT = ns.Json.Encode({ travel = z.travel, flight = z.flight or false, worthFlight = z.flightWorth or false, ai = ai, diag = diag,
+    zones = ns.RouteUI:ViewData().zones or "" })
+`;
+
+test('a zone\'s travel counts a known flight point just outside it, close to its nearest place (the route\'s own flight rule)', () => {
+  // The givers 2,400 yd from Orgrimmar's flight point (Azshara just east of Orgrimmar's map):
+  // 1,265 yd to Gadgetzan + 500 for the flight + 2,400, instead of 16,190 yd in a straight line.
+  const out = json(AZSHARA_RUN, {}, AZSHARA(12000, 4000, 5, 60));
+  assert.equal(out.travel, 4165);
+  assert.equal(out.flight, 'Orgrimmar, Durotar');
+  assert.equal(out.worthFlight, true);
+  assert.equal(out.ai.yards, 4165);
+  assert.equal(out.ai.knownFlightPoint, 'Orgrimmar, Durotar');
+  assert.match(out.diag, /Azshara 25, 3 quests, \d+ xp, 4165 yd, flight Orgrimmar, Durotar/);
+  assert.match(out.zones, /Azshara \(25\) .*worth the flight/);
+});
+
+test('a known flight point in a neighbouring zone too far from the zone\'s nearest place does not count', () => {
+  // The givers between Tanaris and Orgrimmar: flying to Orgrimmar and walking 5,882 yd back
+  // (1,265 + 5,882) is more than two thirds of the 9,364 yd straight line: no flight.
+  const out = json(AZSHARA_RUN, {}, AZSHARA(6000, 10000, 50, 50));
+  assert.equal(out.travel, 9364);
+  assert.equal(out.flight, false);
+  assert.doesNotMatch(out.diag, /flight/);
+});
+
+test('an item from an object or creature of the same name has no "from"', () => {
+  const out = json(`
+    local n = ns.Route.NeedOf({ targets = {
+      { key = "i1", name = "Scrimshank's Surveying Gear", kind = "collect", via = { "o5" }, viaNames = { "scrimshank's surveying gear" } },
+      { key = "i2", name = "Firemane Flame", kind = "collect", via = { "n7" }, viaNames = { "Firemane Flamecaller" } } }, areas = {} })
+    RESULT = ns.Json.Encode({ ns.Route.TargetText(n.t[1]), ns.Route.TargetText(n.t[2]), n.t[1].from or false })`);
+  assert.deepEqual(out, ["Scrimshank's Surveying Gear", 'Firemane Flame (from Firemane Flamecaller)', false]);
+});

@@ -667,6 +667,91 @@ test('recent red error messages and deaths go along for a while', () => {
   assert.deepEqual(snap.recentDeaths, [{ minutesAgo: 5, zone: 'Stranglethorn Vale', level: 33 }]);
 });
 
+test('routine fight errors (range, facing, cooldowns, power...) are not kept', () => {
+  const frames = `
+    FRAMES = {}
+    CreateFrame = function()
+      local f = { events = {} }
+      function f:RegisterEvent(e) self.events[e] = true end
+      function f:SetScript(_, fn) self.onEvent = fn end
+      FRAMES[#FRAMES + 1] = f
+      return f
+    end
+    function FIRE(event, ...)
+      for _, f in ipairs(FRAMES) do if f.events[event] and f.onEvent then f.onEvent(f, event, ...) end end
+    end
+    NOW = 1000
+    GetTime = function() return NOW end
+  `;
+  // Error types as the game numbers them here; only the string ids matter.
+  const ids = `
+    local IDS = { [1] = "ERR_OUT_OF_RANGE", [2] = "ERR_BADATTACKFACING", [3] = "ERR_INVALID_ATTACK_TARGET",
+      [4] = "ERR_NO_ATTACK_TARGET", [5] = "ERR_TOO_FAR_TO_INTERACT", [6] = "ERR_ABILITY_COOLDOWN",
+      [7] = "ERR_OUT_OF_RAGE", [8] = "ERR_SPELL_FAILED_S", [9] = "ERR_PET_SPELL_DEAD", [10] = "ERR_INV_FULL",
+      [11] = "ERR_SPELL_FAILED_REAGENTS" }
+    GetGameMessageInfo = function(t) return IDS[t], 1234 end
+    SPELL_FAILED_UNIT_NOT_INFRONT = "Target needs to be in front of you."
+    SPELL_FAILED_LINE_OF_SIGHT = "Target not in line of sight"
+    SPELL_FAILED_NOT_MOUNTED = "You are not mounted."
+  `;
+  const run = (prelude, fires) => JSON.parse(runLua(`
+    ${fires}
+    RESULT = ns.Json.Encode(ns.Collect:Snapshot().recentErrors or {})
+  `, {}, ['Json.lua', 'Collect.lua'], FAKE_WOW + frames + prelude));
+  const texts = (list) => list.map((e) => e.text);
+
+  // By string id (the text is in Spanish to show the language doesn't matter),
+  // and spell failures by the game's own reason strings.
+  assert.deepEqual(texts(run(ids, `
+    FIRE("UI_ERROR_MESSAGE", 1, "Fuera de alcance.")
+    FIRE("UI_ERROR_MESSAGE", 2, "Estás mirando en la dirección equivocada.")
+    FIRE("UI_ERROR_MESSAGE", 3, "No puedes atacar a ese objetivo.")
+    FIRE("UI_ERROR_MESSAGE", 4, "No hay nada que atacar.")
+    FIRE("UI_ERROR_MESSAGE", 5, "Tienes que acercarte más para interactuar con ese objetivo.")
+    FIRE("UI_ERROR_MESSAGE", 6, "La habilidad aún no está lista.")
+    FIRE("UI_ERROR_MESSAGE", 7, "No tienes suficiente ira.")
+    FIRE("UI_ERROR_MESSAGE", 8, "Target needs to be in front of you.")
+    FIRE("UI_ERROR_MESSAGE", 8, "Target not in line of sight")
+    FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")
+    FIRE("UI_ERROR_MESSAGE", 8, "You are not mounted.")
+    FIRE("UI_ERROR_MESSAGE", 11, "Missing reagent: Ankh")
+  `)), ['Missing reagent: Ankh', 'You are not mounted.', 'Your pet is dead.'], 'only what a question can be about');
+
+  // Without GetGameMessageInfo (really nil, not a fake no-op), the global
+  // strings still catch the routine ones by their text.
+  const noInfo = 'GetGameMessageInfo = nil\nERR_OUT_OF_RANGE = "Out of range."\n'
+    + 'SPELL_FAILED_UNIT_NOT_INFRONT = "Target needs to be in front of you."';
+  assert.deepEqual(texts(run(noInfo, `
+    FIRE("UI_ERROR_MESSAGE", 50, "Out of range.")
+    FIRE("UI_ERROR_MESSAGE", 51, "Target needs to be in front of you.")
+    FIRE("UI_ERROR_MESSAGE", 52, "Your pet is dead.")
+  `)), ['Your pet is dead.']);
+
+  // Neither the function nor the strings: everything is kept, as before.
+  assert.deepEqual(texts(run('GetGameMessageInfo = nil', `
+    FIRE("UI_ERROR_MESSAGE", 50, "Out of range.")
+    FIRE("UI_ERROR_MESSAGE", 51, "Your pet is dead.")
+  `)), ['Your pet is dead.', 'Out of range.']);
+
+  // A GetGameMessageInfo that fails, or a routine message with a color code:
+  // the text check still applies, and a failure never loses a real error.
+  const broken = 'GetGameMessageInfo = function() error("boom") end\nERR_OUT_OF_RANGE = "Out of range."';
+  assert.deepEqual(texts(run(broken, `
+    FIRE("UI_ERROR_MESSAGE", 1, "|cffff0000Out of range.|r")
+    FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")
+  `)), ['Your pet is dead.']);
+
+  // Kept errors still dedupe and stop at 5, routine ones in between taking no slot.
+  const kept = run(ids, `
+    for i = 1, 7 do
+      FIRE("UI_ERROR_MESSAGE", 10, "Kept error " .. i)
+      FIRE("UI_ERROR_MESSAGE", 1, "Out of range.")
+    end
+    FIRE("UI_ERROR_MESSAGE", 10, "Kept error 5")
+  `);
+  assert.deepEqual(texts(kept), ['Kept error 5', 'Kept error 7', 'Kept error 6', 'Kept error 4', 'Kept error 3']);
+});
+
 test('the open flight map lists where the player can fly and the cost', () => {
   const extra = (withEnum) => `
     ${withEnum ? 'Enum = { FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 } }' : ''}

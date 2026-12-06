@@ -153,6 +153,11 @@ test('the AI sticks to the question, and adds a reminder only past clear thresho
   // Abilities missing from the bars: never a reminder, only when the player asks.
   assert.doesNotMatch(rule, /spellsNotOnBars/);
   assert.match(s, /spellsNotOnBars: [^\n]*and so do auras, stances and forms on the stance bar[^\n]*use this when the player asks about their bars, keybinds, rotation or an ability they can't find[^\n]*Don't bring it up otherwise\./);
+  // Recent red errors: background, only for a question about something failing.
+  assert.match(s, /- recentErrors: [^\n]*Background only: use them when the question is about something failing or not working or about an error message, and then only the ones that fit the question\. Otherwise never mention, list or give advice about them\./);
+  assert.doesNotMatch(s, /the question may be about them/);
+  assert.doesNotMatch(s.match(/- recentErrors: [^\n]*/)[0], /Out of range/, 'the example is not a routine fight error');
+  assert.doesNotMatch(rule, /recentErrors/);
 });
 test('flights: the AI flies the player only between flight points they know', () => {
   const s = buildSystem('', 'fizzi');

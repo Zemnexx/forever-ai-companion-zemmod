@@ -2070,15 +2070,79 @@ Collect.recent = recent
 local ERRORS_KEPT, ERROR_MINUTES = 5, 10
 local DEATHS_KEPT, DEATH_MINUTES = 3, 120
 
+-- Routine errors are not kept: in a fight the five slots fill up with "Out of
+-- range" and "You are facing the wrong way!", and the AI then comments on them
+-- unasked. Routine = the everyday result of pressing a button or clicking in a
+-- fight or while moving (facing, range, no or wrong target, cooldowns, power,
+-- another action going on, moving, line of sight...). What a "why can't I..."
+-- question is about (dead pet, full bags, missing reagent, level or skill
+-- requirement, locked item) is still kept.
+-- The names are the game's string ids, which GetGameMessageInfo gives for an
+-- error type, so the check doesn't depend on the client's language. Their
+-- global strings (_G[id]) are the text fallback.
+local ROUTINE_ERRORS = {
+  "ERR_OUT_OF_RANGE", "ERR_SPELL_OUT_OF_RANGE", "ERR_TOO_FAR_TO_INTERACT", "ERR_USE_TOO_FAR",
+  "ERR_BADATTACKPOS", "ERR_LOOT_TOO_FAR",
+  "ERR_BADATTACKFACING", "ERR_USE_BAD_ANGLE",
+  "ERR_INVALID_ATTACK_TARGET", "ERR_NO_ATTACK_TARGET", "ERR_GENERIC_NO_TARGET", "ERR_GENERIC_NO_VALID_TARGETS",
+  "ERR_ABILITY_COOLDOWN", "ERR_SPELL_COOLDOWN", "ERR_ITEM_COOLDOWN",
+  "ERR_SPELL_FAILED_ANOTHER_IN_PROGRESS",
+  "ERR_OUT_OF_MANA", "ERR_OUT_OF_RAGE", "ERR_OUT_OF_ENERGY", "ERR_OUT_OF_FOCUS", "ERR_OUT_OF_HEALTH",
+  "ERR_OUT_OF_COMBO_POINTS", "ERR_OUT_OF_RUNES", "ERR_OUT_OF_RUNIC_POWER", "ERR_OUT_OF_HOLY_POWER",
+  "ERR_OUT_OF_SOUL_SHARDS", "ERR_OUT_OF_POWER_DISPLAY", "ERR_OUT_OF_CHI", "ERR_OUT_OF_PAIN",
+  "ERR_OUT_OF_ARCANE_CHARGES", "ERR_OUT_OF_LUNAR_POWER", "ERR_OUT_OF_INSANITY", "ERR_OUT_OF_FURY",
+  "ERR_OUT_OF_MAELSTROM", "ERR_OUT_OF_ESSENCE",
+}
+-- Spell failures come under a generic type (ERR_SPELL_FAILED_S) with the reason
+-- as the text, so they are only recognized by comparing it with these. Not
+-- here on purpose: SPELL_FAILED_NOT_MOUNTED, reagents, forms, equipped items and
+-- the like, which a question can be about.
+local ROUTINE_SPELL_FAILURES = {
+  "SPELL_FAILED_UNIT_NOT_INFRONT", "SPELL_FAILED_NOT_INFRONT", "SPELL_FAILED_NOT_BEHIND",
+  "SPELL_FAILED_UNIT_NOT_BEHIND", "SPELL_FAILED_OUT_OF_RANGE", "SPELL_FAILED_TOO_CLOSE",
+  "SPELL_FAILED_NOT_READY", "SPELL_FAILED_ITEM_NOT_READY", "SPELL_FAILED_NO_POWER",
+  "SPELL_FAILED_NO_COMBO_POINTS", "SPELL_FAILED_BAD_TARGETS", "SPELL_FAILED_BAD_IMPLICIT_TARGETS",
+  "SPELL_FAILED_NO_VALID_TARGETS", "SPELL_FAILED_TARGET_FRIENDLY", "SPELL_FAILED_TARGET_ENEMY",
+  "SPELL_FAILED_TARGETS_DEAD", "SPELL_FAILED_LINE_OF_SIGHT", "SPELL_FAILED_MOVING",
+  "SPELL_FAILED_INTERRUPTED", "SPELL_FAILED_INTERRUPTED_COMBAT", "SPELL_FAILED_SPELL_IN_PROGRESS",
+}
+local routineId = {}
+for _, id in ipairs(ROUTINE_ERRORS) do routineId[id] = true end
+
+-- Read when an error arrives, not at load, so a client that fills its strings
+-- late still matches and nothing has to be faked for the tests.
+local function globalText(name)
+  local ok, v = pcall(function() return _G[name] end)
+  if ok and type(v) == "string" and v ~= "" and not secret(v) then return clean(v) end
+end
+
+-- message is already cleaned. Unknown (no GetGameMessageInfo, no global
+-- strings) means not routine: the message is kept as before.
+local function routineError(errorType, message)
+  if type(GetGameMessageInfo) == "function" and errorType ~= nil and not secret(errorType) then
+    local ok, id = pcall(GetGameMessageInfo, errorType)
+    if ok and type(id) == "string" and not secret(id) and routineId[id] then return true end
+  end
+  for _, list in ipairs({ ROUTINE_ERRORS, ROUTINE_SPELL_FAILURES }) do
+    for _, name in ipairs(list) do
+      if globalText(name) == message then return true end
+    end
+  end
+  return false
+end
+
 local recentWatcher = CreateFrame and CreateFrame("Frame")
 if recentWatcher then
   pcall(recentWatcher.RegisterEvent, recentWatcher, "UI_ERROR_MESSAGE")
   pcall(recentWatcher.RegisterEvent, recentWatcher, "PLAYER_DEAD")
-  recentWatcher:SetScript("OnEvent", function(_, event, _, message)
+  recentWatcher:SetScript("OnEvent", function(_, event, errorType, message)
     pcall(function()
       if event == "UI_ERROR_MESSAGE" then
         if type(message) ~= "string" or secret(message) or message == "" then return end
         message = clean(message)
+        -- A failed check keeps the message, as before this filter existed.
+        local checked, routine = pcall(routineError, errorType, message)
+        if checked and routine then return end
         for i = #recent.errors, 1, -1 do
           if recent.errors[i].text == message then table.remove(recent.errors, i) end
         end
