@@ -161,12 +161,9 @@ Turn on **Voice questions** in the app's dashboard. It needs invisible sending, 
 
 ### Forever AI Armory (optional second addon)
 
-[Forever AI Companion: Armory](https://github.com/Zemnexx/forever-ai-companion-armory) is a separate addon for your character's build: the talent build for the specialization you choose, a gear plan with where to find each upgrade, rotations ranked by a simulator inside this app, and interactions between your talents, spells and items that the simulator can measure. It has no connection of its own: it asks through this addon, and the app answers with the AI you already chose.
+[Forever AI Armory](https://github.com/Zemnexx/forever-ai-companion-armory) is a separate, optional addon that helps you plan your character's build: talents, gear and rotation. It has no connection of its own. It asks through this addon, and the app answers with the AI you already chose, so there is nothing extra to set up or pay for.
 
-- **With Forever One Button:** the Armory can hand its best rotation to [Forever One Button](https://github.com/Zemnexx/forever-one-button-zemmod) as a rotation profile: a line of text to copy from the Armory's Rotation tab and paste into One Button's Import. The AI writes the list within what One Button can check, the app checks it and the simulator measures it; short and long fights get a profile each.
-- **Install it from the app:** in the dashboard, under **The Armory**, click **Set up** and then **Install the Armory**. Restart WoW, and open it with `/armory`. The app keeps it up to date from then on, like the main addon.
-- **How its analyses are asked** is on the same screen: how thorough (Quick, Balanced or Thorough), and which model of your AI to use for them, which can be a stronger one than the chat's.
-- It needs invisible sending: talent trees and spell tooltips don't fit on the on-screen line.
+To get it, open **The Armory** in the app's dashboard and install it from there, then restart WoW and type `/armory`. The app keeps it up to date like the main addon. It needs invisible sending. What it does and how to use it is described in its own repository.
 
 ### Chat commands (optional)
 
