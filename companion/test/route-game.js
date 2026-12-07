@@ -137,7 +137,7 @@ export const DRIVE = `
   function KINDS(r)
     local out = {}
     for _, st in ipairs(r.steps) do
-      out[#out + 1] = st.kind .. ":" .. (st.stop or (st.from and (st.from .. ">" .. st.to)) or st.zone or "") .. (st.state and ("=" .. st.state) or "")
+      out[#out + 1] = st.kind .. ":" .. (st.stop or st.crossing or (st.from and (st.from .. ">" .. st.to)) or st.zone or "") .. (st.state and ("=" .. st.state) or "")
     end
     return table.concat(out, ",")
   end

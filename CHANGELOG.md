@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.14.0 (addon 1.21.0)
+
+### Added
+
+- **The AI Quest Route plans across the sea.** Until now the route kept to the continent you stood on and only said "Most of what you have left is in ..." about the other one. It now weighs both, and crosses when the work there is worth the trip.
+  - **The other continent in the pool.** After your own continent's quests (up to 150), it reads the other continent's (up to 100, nearest your level first), with the same checks and options. Quests in your log there, their hand-ins and their follow-ups can be planned too, and a chain whose next quest giver is across the sea is followed through a crossing.
+  - **What a crossing costs.** The way to the zeppelin tower or dock, about 5 minutes waiting, about 2 minutes for the ride, and the way on from where it lands. When your hearthstone is bound on the other continent and ready, the route uses it instead if that is quicker, once per route. The plan's estimate includes all of it.
+  - **When it crosses.** At most twice per plan (there and back), and only when the work it reaches pays for the trip: one small quest does not pull the route across, while five hand-ins and a few quests do.
+  - **A crossing step.** "Take the zeppelin to Grom'gol" or "Take the boat to Booty Bay", with its waypoint at the tower or dock. It checks itself off when you arrive on the other continent, and the re-sort leaves it in place while you wait.
+  - **The crossings.** Horde: the zeppelins from Orgrimmar to Undercity and to Grom'gol. Both factions: the boat from Ratchet to Booty Bay. Alliance: the boats from Menethil Harbor to Theramore and to Auberdine. Each goes both ways.
+  - **The AI is told.** The request carries the crossings and their minutes, and the stops on both continents. A crossing the AI leaves out between stops on different continents is put in (in the app and in the addon), a crossing it names from the wrong side is dropped, and the experience-per-hour check counts crossings.
+  - "Not in this route", "To hand in elsewhere" and "Most of what you have left is in ..." now only count what the plan does not reach.
+
+### Changed
+
+- **More room and time for the AI's answer.** The request with both continents is larger (about 8,000 tokens in the tests, likely 10,000 to 12,000 in the game). The route's answer limit is now 32,000 tokens (was 16,000) and each request may take 6 minutes (was 4); the addon waits 15 minutes for both tries (was 10). A smaller value saved in `config.json` by hand now gives way to these; a larger one stays.
+- The view's source line says how long the AI took ("the AI took 95 s"). `/ia datos`: `planSeconds` (the addon's own planning), `aiSeconds`, `poolOther`, `crossings` (every crossing with the zone and coordinates the game gave it) and `crossed` (those the plan takes).
+
+Tested against a stand-in only. The crossings' places are from memory of the original game and have not been checked on Forever: please check the `crossings` list in `/ia datos` and where the crossing step's waypoint points. Not known yet: whether the wait and ride times match, whether the game reports the new continent right after the loading screen (the step's check-off relies on it), whether the spyglass icon exists in the client, how long planning takes with both continents (about 8 seconds of frames in the tests), and how long each AI takes with the larger request. With Ollama, the model's default context (often 4,096 tokens) is smaller than the request; the app cannot change it through Ollama's OpenAI-compatible endpoint.
+
 ## 2.13.0 (addon 1.20.0)
 
 ### Changed

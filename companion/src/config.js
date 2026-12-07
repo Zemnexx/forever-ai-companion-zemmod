@@ -76,10 +76,16 @@ export const DEFAULTS = {
 
   // The quest route (src/route.js): the same AI as the chat, with room for a
   // longer answer (its reasoning shares this limit) and more patience. The
-  // chat's own limits above stay as they are.
+  // chat's own limits above stay as they are. An answer of 60 steps (25 with
+  // a reason and directions) is about 4,000 to 6,000 tokens; the rest is room
+  // for the reasoning over a request of both continents (about 8,000 tokens
+  // in the tests' case, more with the game's longer names and needs). Above
+  // providers.LONG_ANSWER_TOKENS the Claude API streams it. A saved value smaller than these gives way to them
+  // (route.routeLimits). timeoutMs is per request: the app may ask twice,
+  // and the addon waits Route.AI_TIMEOUT (900 s) for both.
   route: {
-    maxTokens: 16000,
-    timeoutMs: 240000,
+    maxTokens: 32000,
+    timeoutMs: 360000,
   },
 
   slots: 50,

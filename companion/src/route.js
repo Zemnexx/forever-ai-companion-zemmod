@@ -31,6 +31,7 @@ export const HOW_MAX = 220;            // characters of a step's "how to get the
 export const MAX_LEFT_OUT = 20;
 export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
 export const FLY_CUT = 1 / 3;          // a leg into another zone needs a flight when one cuts the ground distance by a third
+export const CROSS_MAX = 2;            // crossings to the other continent in one route: there and back (as Route.CROSS_MAX)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
@@ -162,11 +163,27 @@ export function repairOrder(steps, stops) {
   return { steps: out, moved };
 }
 
+// The crossings the addon sent (zeppelins and boats to the other continent,
+// each way its own id): id -> { id, kind, from, to } with from and to as places.
+export function crossingsOf(plan) {
+  const out = new Map();
+  for (const x of list(plan?.crossings)) {
+    if (!x || typeof x.id !== 'string' || x.wx == null || x.toWx == null) continue;
+    out.set(x.id, {
+      id: x.id, kind: x.kind, name: x.to,
+      from: { zone: x.fromZone, c: x.c, wx: x.wx, wy: x.wy },
+      to: { zone: x.toZone, c: x.toC, wx: x.toWx, wy: x.toWy },
+    });
+  }
+  return out;
+}
+
 // The place a step leads to.
-function placeOf(st, plan, stops, flights) {
+function placeOf(st, plan, stops, flights, crossings) {
   if (st.stop) return stops.get(st.stop);
   if (st.kind === 'fly') return flights.get(st.to);
   if (st.kind === 'hearth') return plan.hearth;
+  if (st.kind === 'cross') return crossings?.get(st.crossing)?.to || null;
   if (st.kind === 'travel') return { zone: st.zone };
   return null;
 }
@@ -178,17 +195,28 @@ function placeOf(st, plan, stops, flights) {
 // world positions to measure; without them it is not kept); what follows it
 // at the bind point must not be only turn-ins (handing quests in is left to
 // the player) nor nothing; and once per route (its cooldown is an hour).
-export function hearthProblem(steps, i, plan, stops, flights, usedBefore) {
+export function hearthProblem(steps, i, plan, stops, flights, usedBefore, crossings) {
   const h = plan.hearth;
   if (usedBefore) return 'hearthstone used already';
   if (!h || h.missing || typeof h.cooldownMin !== 'number' || h.cooldownMin > HEARTH_READY_MIN) return 'hearthstone not ready';
   if (!h.zone) return 'bind place unknown';
   let from = null;
   for (let j = i - 1; j >= 0 && !from; j--) {
-    const p = placeOf(steps[j], plan, stops, flights);
+    const p = placeOf(steps[j], plan, stops, flights, crossings);
     if (p && p.wx != null) from = p;
   }
   from = from || plan.at;
+  // To the other continent it is a crossing of its own, when the next stop
+  // (with a place) is on the hearthstone's continent.
+  if (yards(from, h) === Infinity) {
+    for (let j = i + 1; j < steps.length; j++) {
+      const p = steps[j].stop && stops.get(steps[j].stop);
+      if (p && p.wx != null) {
+        if (Number.isFinite(yards(p, h))) return null;
+        break;
+      }
+    }
+  }
   if (from?.zone && from.zone === h.zone) return 'not a long skip';
   const d = yards(from, h);
   if (d == null || d < HEARTH_MIN_YARDS) return 'not a long skip';
@@ -220,7 +248,7 @@ function nearestKnown(flights, p) {
 // points cuts the distance by FLY_CUT (the addon's own rule for its local
 // order, Route.FlightOption): the fly step is put in before it, marked as
 // added. Returns { steps, added }.
-export function addMissingFlights(steps, plan, stops, flights) {
+export function addMissingFlights(steps, plan, stops, flights, crossings = new Map()) {
   const out = [];
   let added = 0;
   let at = plan?.at || null;
@@ -243,8 +271,47 @@ export function addMissingFlights(steps, plan, stops, flights) {
     if (p && p.wx != null) at = p;
     else if (st.kind === 'fly') at = flights.get(st.to) || at;
     else if (st.kind === 'hearth' && plan?.hearth?.wx != null) at = plan.hearth;
+    else if (st.kind === 'cross' && crossings?.get(st.crossing)) at = crossings.get(st.crossing).to;
   }
   return { steps: out, added };
+}
+
+// Where a step starts: a stop's place, a flight's or a crossing's departure
+// (null for the hearthstone, used anywhere, and a travel step).
+function startOf(st, stops, flights, crossings) {
+  if (st.stop) return stops.get(st.stop) || null;
+  if (st.kind === 'fly') return flights.get(st.from) || null;
+  if (st.kind === 'cross') return crossings.get(st.crossing)?.from || null;
+  return null;
+}
+
+// A step on another continent than where the route stands before it, with
+// no crossing or hearthstone between (the addon's own rule,
+// Route.AddMissingCrossings): the cheapest crossing by the time model goes in
+// before it, marked as added; a crossing that leaves from the other side is
+// dropped. Returns { steps, added, wrongSide }.
+export function addMissingCrossings(steps, plan, stops, flights, crossings) {
+  const tr = travelModel(plan);
+  const out = [];
+  let added = 0;
+  let wrongSide = 0;
+  let at = plan?.at || null;
+  for (const st of steps) {
+    const start = startOf(st, stops, flights, crossings);
+    let keep = true;
+    if (start && yards(at, start) === Infinity) {
+      if (st.kind === 'cross') { keep = false; wrongSide++; } else {
+        const best = crossMinutes(at, start, flights, tr, { crossings, hearth: null });
+        if (best?.via) { out.push({ kind: 'cross', crossing: best.via.id, added: true }); added++; }
+      }
+    }
+    if (!keep) continue;
+    out.push(st);
+    const p = placeOf(st, plan, stops, flights, crossings);
+    if (p && p.wx != null) at = p;
+    else if (st.kind === 'hearth') at = null;
+  }
+  return { steps: out, added, wrongSide };
 }
 
 // A group of shared work (stops with the same needs.group: quests that need
@@ -337,10 +404,30 @@ function nearestFlight(flights, p) {
   const n = nearestKnown(flights, p);
   return n && Number.isFinite(n.d) ? n : null;
 }
-function legMinutes(a, b, flights, tr) {
+// To another continent: the cheapest crossing (the way to its departure,
+// crossWaitMinutes, crossRideMinutes, the way on from where it arrives), or
+// the hearthstone when it is bound there and ready (Route.CrossMinutes).
+// Returns { minutes, via (a crossing, or 'hearth') } or null.
+function crossMinutes(a, b, flights, tr, cross) {
+  let best = null;
+  for (const x of cross?.crossings?.values() || []) {
+    if (Number.isFinite(yards(a, x.from)) && Number.isFinite(yards(x.to, b))) {
+      const m = legMinutes(a, x.from, flights, tr, cross) + tr.crossWaitMinutes + tr.crossRideMinutes + legMinutes(x.to, b, flights, tr, cross);
+      if (!best || m < best.minutes - 1e-9) best = { minutes: m, via: x };
+    }
+  }
+  const h = cross?.hearth;
+  if (h && Number.isFinite(yards(h, b))) {
+    const m = tr.hearthMinutes + legMinutes(h, b, flights, tr, cross);
+    if (!best || m < best.minutes - 1e-9) best = { minutes: m, via: 'hearth' };
+  }
+  return best;
+}
+
+function legMinutes(a, b, flights, tr, cross) {
   if (!a || !b || a.wx == null || b.wx == null || a.c == null || b.c == null) return tr.unplacedMinutes;
   const d = yards(a, b);
-  if (!Number.isFinite(d)) return 60;
+  if (!Number.isFinite(d)) return crossMinutes(a, b, flights, tr, cross)?.minutes ?? 60;
   if (d >= tr.flyMinYards) {
     const fa = nearestFlight(flights, a);
     const fb = nearestFlight(flights, b);
@@ -354,16 +441,29 @@ function legMinutes(a, b, flights, tr) {
 
 const TRAVEL_DEFAULTS = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: FLY_MIN,
-  flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5,
+  flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, crossWaitMinutes: 5, crossRideMinutes: 2,
 };
+
+// The addon's numbers ("travel"), the defaults where one is missing.
+function travelModel(plan) {
+  const tr = { ...TRAVEL_DEFAULTS };
+  for (const [k, v] of Object.entries(plan?.travel || {})) if (Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
+  return tr;
+}
+
+// The hearthstone as a crossing: ready, and its place known.
+function readyHearth(plan) {
+  const h = plan?.hearth;
+  return h && !h.missing && typeof h.cooldownMin === 'number' && h.cooldownMin <= HEARTH_READY_MIN && h.wx != null && h.c != null ? h : null;
+}
 
 // Experience per hour of an order of steps within the horizon: from where the
 // character stands, each stop's travel and work ("minutes") in turn, a
 // hearthstone step jumping to where it is bound; a quest's experience counts
 // at its last stop in the order, and only within the horizon.
-export function xpPerHour(steps, plan, stops, flights) {
-  const tr = { ...TRAVEL_DEFAULTS };
-  for (const [k, v] of Object.entries(plan?.travel || {})) if (Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
+export function xpPerHour(steps, plan, stops, flights, crossings = crossingsOf(plan)) {
+  const tr = travelModel(plan);
+  const cross = { crossings, hearth: readyHearth(plan) };
   const horizon = Number(plan?.horizonMinutes) > 0 ? Number(plan.horizonMinutes) : null;
   const last = new Map();
   steps.forEach((st, i) => { const s = st.stop && stops.get(st.stop); if (s && !s.pickOnly) last.set(s.quest, i); });
@@ -373,12 +473,17 @@ export function xpPerHour(steps, plan, stops, flights) {
   steps.forEach((st, i) => {
     const s = st.stop && stops.get(st.stop);
     if (s) {
-      minutes += legMinutes(pos, s, flights, tr) + (Number(s.minutes) || 0);
+      minutes += legMinutes(pos, s, flights, tr, cross) + (Number(s.minutes) || 0);
       pos = s;
       if (last.get(s.quest) === i && (!horizon || minutes <= horizon)) inside += Number(s.xp) || 0;
     } else if (st.kind === 'hearth' && plan?.hearth) {
       minutes += tr.hearthMinutes;
       if (plan.hearth.wx != null) pos = plan.hearth;
+    } else if (st.kind === 'cross' && crossings.get(st.crossing)) {
+      // The way to the departure, the wait and the ride.
+      const x = crossings.get(st.crossing);
+      minutes += legMinutes(pos, x.from, flights, tr, cross) + tr.crossWaitMinutes + tr.crossRideMinutes;
+      pos = x.to;
     }
   });
   const m = horizon ? Math.min(minutes, horizon) : minutes;
@@ -392,6 +497,7 @@ export function xpPerHour(steps, plan, stops, flights) {
 export function checkPlan(answer, plan) {
   const stops = new Map(list(plan?.stops).filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
   const flights = new Map(list(plan?.flights).filter((f) => f && Number.isFinite(Number(f.id))).map((f) => [Number(f.id), f]));
+  const crossings = crossingsOf(plan);
   const zones = new Map();
   const addZone = (z) => { if (typeof z === 'string' && z) zones.set(z.toLowerCase(), z); };
   for (const s of stops.values()) addZone(s.zone);
@@ -424,6 +530,10 @@ export function checkPlan(answer, plan) {
       else steps.push({ kind: 'fly', from: Number(a.id), to: Number(b.id), why: reason(s), how: how(s) });
     } else if (kind === 'hearth') {
       steps.push({ kind: 'hearth', why: reason(s), how: how(s) });
+    } else if (kind === 'cross') {
+      const id = typeof s.crossing === 'string' ? s.crossing : null;
+      if (!id || !crossings.has(id)) drop('unknown crossing');
+      else steps.push({ kind: 'cross', crossing: id, why: reason(s), how: how(s) });
     } else if (kind === 'travel') {
       const zone = typeof s.zone === 'string' && zones.get(s.zone.toLowerCase());
       if (!zone) drop('unknown zone');
@@ -467,18 +577,29 @@ export function checkPlan(answer, plan) {
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
-  const flown = addMissingFlights(steps, plan, stops, flights);
+  const flown = addMissingFlights(steps, plan, stops, flights, crossings);
   steps = flown.steps;
   if (flown.added) drop('flight added', flown.added);
 
-  const out = [];
+  let out = [];
   let hearthUsed = false;
   steps.forEach((st, i) => {
-    const why = st.kind === 'hearth' ? hearthProblem(steps, i, plan, stops, flights, hearthUsed) : null;
+    const why = st.kind === 'hearth' ? hearthProblem(steps, i, plan, stops, flights, hearthUsed, crossings) : null;
     if (why) { drop(why); return; }
     if (st.kind === 'hearth') hearthUsed = true;
     out.push(st);
   });
+  // Between stops on different continents: a crossing (as for flights).
+  const crossed = addMissingCrossings(out, plan, stops, flights, crossings);
+  out = crossed.steps;
+  if (crossed.added) drop('crossing added', crossed.added);
+  if (crossed.wrongSide) drop('crossing from the other side', crossed.wrongSide);
+  if (crossed.added) {
+    // A flight on from where the crossing arrives, by the same rule.
+    const flownOn = addMissingFlights(out, plan, stops, flights, crossings);
+    out = flownOn.steps;
+    if (flownOn.added) drop('flight added', flownOn.added);
+  }
   if (out.length > MAX_STEPS) drop('too many steps', out.length - MAX_STEPS);
   let final = out.slice(0, MAX_STEPS);
   // "why" and "how" for the first TEXT_STEPS steps only: past them the
@@ -492,9 +613,11 @@ export function checkPlan(answer, plan) {
       if (st?.stop && stops.has(st.stop)) own.push({ kind: stops.get(st.stop).kind, stop: st.stop });
       else if (st?.kind === 'fly' && flights.has(Number(st.from)) && flights.has(Number(st.to))) own.push({ kind: 'fly', from: Number(st.from), to: Number(st.to) });
       else if (st?.kind === 'travel' && typeof st.zone === 'string' && zones.has(st.zone.toLowerCase())) own.push({ kind: 'travel', zone: zones.get(st.zone.toLowerCase()) });
+      else if (st?.kind === 'cross' && crossings.has(st.crossing)) own.push({ kind: 'cross', crossing: st.crossing });
+      else if (st?.kind === 'hearth' && plan?.hearth) own.push({ kind: 'hearth' });
     }
-    const ai = xpPerHour(final, plan, stops, flights);
-    const ownRate = xpPerHour(own, plan, stops, flights);
+    const ai = xpPerHour(final, plan, stops, flights, crossings);
+    const ownRate = xpPerHour(own, plan, stops, flights, crossings);
     xpRates = { ai, own: ownRate };
     if (own.length && ai < ownRate * (1 - AI_WORSE)) {
       xpRates.keptLocal = true;
@@ -519,10 +642,11 @@ const LANGUAGE = {
 // The instructions for the AI.
 export function buildRouteSystem(lang = 'en') {
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
-- "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known), and "level";
-- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience per minute the addon worked out for its quest (higher is better); "minutes": the work there in minutes (killing, collecting, talking), travel not included; "pickOnly": true for a quest only picked up in this route (close by, or in passing), its work left for later; "predicted": true for a follow-up quest that is not available yet: it opens when the turn-in "opensAfter" (a stop id) is done; "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "forLater": true for a quest to pick up that is above the level limit, picked up only because the route passes its giver; "workElsewhere": where a quest to pick up has all its work, on another continent;
+- "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known; "continent": its name), and "level";
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience per minute the addon worked out for its quest (higher is better); "minutes": the work there in minutes (killing, collecting, talking), travel not included; "pickOnly": true for a quest only picked up in this route (close by, or in passing), its work left for later; "predicted": true for a follow-up quest that is not available yet: it opens when the turn-in "opensAfter" (a stop id) is done; "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "forLater": true for a quest to pick up that is above the level limit, picked up only because the route passes its giver; "workElsewhere": where a quest to pick up has all its work, on another continent; "continent": only for a stop on the other continent than the character's;
 - "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
+- "crossings" (only when stops are on the other continent): the zeppelins and boats between the continents, each way its own "id", with its "kind", where it leaves ("from", "fromZone", world position c, wx, wy) and arrives ("to", "toZone", toC, toWx, toWy), and its "minutes" (the wait and the ride);
 - "localOrder": the order the addon worked out for the most experience per minute (its time model, "travel"). Improve it.
 - "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options, and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
@@ -546,12 +670,13 @@ The stops are already limited to about two hours of play: the quests worth the m
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
 - The distances in the data are straight lines, and zones only connect through certain passes: the way on the ground is longer. When a known flight point is in or near the destination's zone and the leg is long, the route MUST have a "fly" step to it rather than a ground leg.
+- Cross to the other continent only by the "crossings" given: a "cross" step with its id, put between the last stop on one continent and the first on the other, leaving from where the route stands. Its "minutes" count, and so does the way to where it leaves: cross only when the work on the other side is worth it, at most ${CROSS_MAX} times (there and back). The hearthstone, when it is bound on the other continent and ready, may take the place of one crossing.
 - Use the hearthstone only for a real long-distance skip (another zone, far beyond a short ride or flight) when "cooldownMin" is 0, and only when there is quest work to do at the bind point. Never use it just to go back and hand quests in: that is the player's choice.
 - Plan about two hours of play ("horizonMinutes"), at most ${MAX_STEPS} steps, for the most experience in that time: the current zone, then the hubs and chains the stops lead to. If it is time to move on to another zone after this, say which in the advice.
 - Your order is measured with "travel" and each stop's "minutes": an order that gives more than ${Math.round(AI_WORSE * 100)}% less experience per hour within "horizonMinutes" than "localOrder" is not used. Improve on it: fewer trips back and forth, a hub's quests done together.
 - Use the chains: a "predicted" pick-up comes right after the turn-in in its "opensAfter", at the same quest giver or close by. Never invent a follow-up that is not in the stops.
 - In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
-- For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights". A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from. No invented NPCs or places: when unsure, give the direction and what to look for.
+- For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights", boats and zeppelins only from "crossings". A portal only when you are sure it exists in the original game. No invented NPCs or places: when unsure, give the direction and what to look for.
 - Leave out stops that do not fit those two hours or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
 - ${LANGUAGE[lang] || LANGUAGE.en}
 
@@ -562,8 +687,9 @@ Steps, in order:
 - {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"...","how":"..."}
 - {"kind":"fly","from":<flight point id>,"to":<flight point id>,"why":"...","how":"..."}
 - {"kind":"hearth","why":"...","how":"..."}
+- {"kind":"cross","crossing":"<crossing id>","why":"...","how":"..."}
 - {"kind":"travel","zone":"<a zone name from the data>","why":"...","how":"..."}
-"why": 10 words at most, saying why this step comes here. "how": 35 words at most. Give "why" and "how" only for the first ${TEXT_STEPS} steps; after them, only "kind" and "stop" (or "from" and "to", or "zone"): the addon shows its own text there. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
+"why": 10 words at most, saying why this step comes here. "how": 35 words at most. Give "why" and "how" only for the first ${TEXT_STEPS} steps; after them, only "kind" and "stop" (or "from" and "to", "crossing", or "zone"): the addon shows its own text there. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
 }
 
 // The message with the data.
@@ -574,6 +700,18 @@ export function buildRouteMessage(plan, character = {}) {
   return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(plan)}`;
 }
 
+// The route's limits from config.json's "route": a saved value smaller than
+// the default (an older default, or a hand edit made before the route grew)
+// gives way to the default; a larger one is the player's choice and stays.
+export function routeLimits(saved) {
+  const out = { ...DEFAULTS.route };
+  for (const k of Object.keys(DEFAULTS.route)) {
+    const v = Number(saved?.[k]);
+    if (Number.isFinite(v) && v > out[k]) out[k] = v;
+  }
+  return out;
+}
+
 // The chat's AI with the route's own room for an answer and patience
 // (config "route"): the output limit reaches the Claude API (max_tokens), the
 // OpenAI-compatible API (max_completion_tokens or max_tokens, providers.js)
@@ -581,7 +719,7 @@ export function buildRouteMessage(plan, character = {}) {
 // to set: only the timeout applies there. No web search: everything the AI
 // needs is in the data.
 export function routeConfig(cfg = {}) {
-  const r = { ...DEFAULTS.route, ...(cfg.route || {}) };
+  const r = routeLimits(cfg.route);
   return {
     ...cfg,
     webSearch: false,

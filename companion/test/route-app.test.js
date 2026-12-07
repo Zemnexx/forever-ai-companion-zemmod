@@ -338,31 +338,41 @@ test('game to app and back: an AI that fails leaves the local order, and says wh
 
 // The route's own room for an answer --------------------------------------------------
 
-import { ask as askProvider, claudeCodeEnv, openaiLimit } from '../src/providers.js';
+import { ask as askProvider, claudeCodeEnv, LONG_ANSWER_TOKENS, openaiLimit } from '../src/providers.js';
 import { DEFAULTS } from '../src/config.js';
 import { HOW_MAX, RETRY_NOTE, routeConfig, unusedLine } from '../src/route.js';
 
 test('the route has its own output limit and patience, for each provider; the chat keeps its own', () => {
   const chat = loadConfig(path.join(os.tmpdir(), 'no-config.json'));
   const cfg = routeConfig(chat);
-  assert.equal(DEFAULTS.route.maxTokens, 16000);
-  assert.equal(cfg.anthropic.maxTokens, 16000, 'Claude API: max_tokens');
-  assert.equal(cfg.openai.maxTokens, 16000);
-  assert.equal(cfg.claudeCode.maxTokens, 16000);
+  assert.equal(DEFAULTS.route.maxTokens, 32000);
+  assert.equal(DEFAULTS.route.timeoutMs, 360000);
+  assert.ok(DEFAULTS.route.maxTokens > LONG_ANSWER_TOKENS, 'the Claude API streams the route\'s answer');
+  assert.equal(cfg.anthropic.maxTokens, 32000, 'Claude API: max_tokens');
+  assert.equal(cfg.openai.maxTokens, 32000);
+  assert.equal(cfg.claudeCode.maxTokens, 32000);
   assert.equal(cfg.codex.maxTokens, undefined, 'Codex has no output limit to set');
   assert.equal(cfg.timeoutMs, DEFAULTS.route.timeoutMs);
   assert.equal(cfg.webSearch, false);
   assert.equal(chat.anthropic.maxTokens, 2000, 'the chat\'s limit is unchanged');
   assert.equal(chat.timeoutMs, 180000);
-  // A route limit saved in config.json wins.
-  assert.equal(routeConfig({ ...chat, route: { maxTokens: 9000 } }).anthropic.maxTokens, 9000);
+  // A route limit saved in config.json wins only when larger: an older,
+  // smaller one (the 16,000 and 240 s of app 2.13.0) gives way to the default.
+  assert.equal(routeConfig({ ...chat, route: { maxTokens: 9000 } }).anthropic.maxTokens, 32000);
+  const old = routeConfig({ ...chat, route: { maxTokens: 16000, timeoutMs: 240000 } });
+  assert.equal(old.anthropic.maxTokens, 32000);
+  assert.equal(old.timeoutMs, 360000);
+  const larger = routeConfig({ ...chat, route: { maxTokens: 64000, timeoutMs: 900000 } });
+  assert.equal(larger.anthropic.maxTokens, 64000);
+  assert.equal(larger.timeoutMs, 900000);
+  assert.equal(routeConfig({ ...chat, route: { maxTokens: 'lots' } }).anthropic.maxTokens, 32000);
   // OpenAI's own API takes max_completion_tokens, the other compatible ones max_tokens; the chat sends none.
-  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://api.openai.com/v1' }), { max_completion_tokens: 16000 });
-  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }), { max_tokens: 16000 });
-  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'http://localhost:11434/v1' }), { max_tokens: 16000 });
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://api.openai.com/v1' }), { max_completion_tokens: 32000 });
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai' }), { max_tokens: 32000 });
+  assert.deepEqual(openaiLimit({ ...cfg.openai, baseUrl: 'http://localhost:11434/v1' }), { max_tokens: 32000 });
   assert.deepEqual(openaiLimit(chat.openai), {});
   // Claude Code: through its environment variable.
-  assert.deepEqual(claudeCodeEnv(cfg.claudeCode), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '16000' });
+  assert.deepEqual(claudeCodeEnv(cfg.claudeCode), { CLAUDE_CODE_MAX_OUTPUT_TOKENS: '32000' });
   assert.equal(claudeCodeEnv(chat.claudeCode), null);
 });
 
@@ -376,7 +386,7 @@ test('the OpenAI-compatible request carries the route\'s limit, and a cut-off an
   };
   const chat = { ...loadConfig(path.join(os.tmpdir(), 'no-config.json')), provider: 'openai' };
   const reply = await askProvider(routeConfig(chat), 'system', [{ role: 'user', content: 'x' }], {});
-  assert.equal(bodies[0].max_completion_tokens, 16000);
+  assert.equal(bodies[0].max_completion_tokens, 32000);
   assert.equal(reply.truncated, true);
   await askProvider(chat, 'system', [{ role: 'user', content: 'x' }], {});
   assert.equal(bodies[1].max_completion_tokens, undefined, 'the chat sends no limit');
@@ -429,7 +439,8 @@ test('the prompt asks for two hours, at most 60 steps, "why" and "how" for the f
   assert.doesNotMatch(en, /one hour|an hour of play/);
   assert.match(en, /"why": 10 words at most/);
   assert.match(en, /"how": one or two short sentences on the way there from the step before/);
-  assert.match(en, /A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from/);
+  assert.match(en, /a boat or zeppelin and where it leaves from/);
+  assert.match(en, /boats and zeppelins only from "crossings"\. A portal only when you are sure it exists in the original game/);
   assert.match(en, /when unsure, give the direction and what to look for/);
   assert.match(en, /"notInRoute": what the addon kept for a later route/);
   const r = checkPlan({ steps: [{ stop: 't6571', how: `|cff00ff00Take|r the road ${'south '.repeat(80)}` }] }, PLAN());
