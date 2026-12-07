@@ -197,9 +197,12 @@ test('the caps and the level limit still hold with shared work', () => {
   assert.equal(out.hint, false);
   assert.ok(out.stops <= 5, String(out.stops));
   assert.ok(out.steps <= 25);
-  // Within 5 stops: the two quests in the log (objective and turn-in each); a pick-up with its
-  // objective and turn-in (3 more) no longer fits. The two in the log still share their area.
-  assert.deepEqual(out.groups.map((g) => g.quests), [[7101, 7102]]);
+  // Within 5 stops the whole group (10 stops) does not fit: its quests come in one by one, by
+  // experience per minute (a quest to pick up is worth more than the stand-in's 900 xp of a quest
+  // in the log), and the two kept still share their work.
+  assert.equal(out.groups.length, 1);
+  assert.equal(out.groups[0].quests.length, 2);
+  assert.ok(out.groups[0].quests.every((q) => [7101, 7102, 7201, 7202].includes(q)), JSON.stringify(out.groups));
 });
 
 // The scouts' quest leads to another that needs the same scouts.
@@ -208,30 +211,39 @@ const CHAIN = `
   QUESTS[7204] = QUEST_ROW("Scout Captain", 15, 25, 7301, { objectives = { { { 7001 } } }, preQuestSingle = { 7101 } })
 `;
 
-test('a follow-up in a chain is never grouped, but the details say it sends the player back', () => {
+test('a follow-up in a chain is predicted after its first part\'s hand-in, never grouped, and the details say it sends the player back', () => {
   const out = json(`
     local r = PLAN(true)
     local i
     for k, st in ipairs(r.steps) do if st.stop == "o7101" then i = k end end
     local raw = ns.QuestHelp:Needs({ 7101, 7204 })
     local a, b = ns.Route.NeedOf(raw[7101]), ns.Route.NeedOf(raw[7204])
-    RESULT = ns.Json.Encode({ details = ns.Route:DetailsText(i), p7204 = r.stops.p7204 ~= nil, quests = r.groups[1].quests,
+    local p = r.stops.p7204
+    local ip, it
+    for k, st in ipairs(r.steps) do if st.stop == "p7204" then ip = k elseif st.stop == "t7101" then it = k end end
+    RESULT = ns.Json.Encode({ details = ns.Route:DetailsText(i), p7204 = p ~= nil, predicted = p and p.predicted or false,
+      group7204 = p and p.group or false, after = (ip and it and ip > it) or false, quests = r.groups[1].quests,
       shares = ns.Route.Shares(a, b, 7101, 7204) or false, work = ns.Route.SharedWork(a, b) ~= nil })`, {}, FIREMANE + CHAIN);
-  assert.equal(out.p7204, false, 'not available before its first part is done');
+  assert.equal(out.p7204, true, 'predicted: it opens when its first part is handed in');
+  assert.equal(out.predicted, true);
+  assert.equal(out.group7204, false);
+  assert.equal(out.after, true, 'after the hand-in that opens it');
   assert.deepEqual(out.quests, [7101, 7102, 7201, 7202]);
   assert.equal(out.shares, false);
   assert.equal(out.work, true);
   assert.match(out.details, /Its follow-up, Scout Captain, sends you back here\./);
 });
 
-test('beyond the zone\'s list: a quest that shares the work comes in, though not among the nearest in level', () => {
+test('beyond the pool\'s bound: a quest that shares the work comes in, though not among the nearest in level', () => {
   const out = json(`
+    -- A pool of 7: the seven at the character's level fill it.
+    ns.Route.POOL_MAX = 7
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ p7201 = r.stops.p7201 and r.stops.p7201.extra or false, group = r.groups and r.groups[1].quests,
       via = d.groupPickups, order = KINDS(r) })`, {}, FIREMANE + `
     -- In the Barrens, with the Dragonmurk's quests in the log; seven quests at the character's level in
-    -- Dustwallow fill its list, the one that shares the scouts is two levels below.
+    -- Dustwallow fill the pool, the one that shares the scouts is two levels below.
     MAP, POS, ZONE, SUBZONE = 1413, { 0.9, 0.9 }, "The Barrens", ""
     QUESTS[7202] = nil
     QUESTS[7201].questLevel, QUESTS[7201].requiredLevel = 23, 20
@@ -240,7 +252,7 @@ test('beyond the zone\'s list: a quest that shares the work comes in, though not
   `);
   assert.equal(out.p7201, true);
   assert.deepEqual(out.group, [7101, 7102, 7201]);
-  assert.deepEqual(out.via, ["p7201 via G1 (with Dragonmurk Scouts, beyond the zone's list)"]);
+  assert.deepEqual(out.via, ["p7201 via G1 (with Dragonmurk Scouts, beyond the pool's bound)"]);
 });
 
 test('the request carries what each quest needs and the groups; the prompt says how to use them', () => {
@@ -340,7 +352,10 @@ test('the re-sort keeps the group\'s rule: never an objective of the group befor
 });
 
 // The AI left Krog's quest out; Tharg's is picked up and the Dragonmurk is next.
+// (Leaving a quest out costs this short plan more than AI_WORSE of its
+// experience per hour: the check is turned off, these tests are about the hint.)
 const LEFT_OUT = `
+  ns.Route.AI_WORSE = 1
   local r = PLAN(true)
   r.ai = { state = "asking", id = "ai1" }
   ns.Route:OnResult({ id = "ai1", ok = true, data = { steps = {
@@ -457,12 +472,10 @@ test('the tracker reads a pass as one piece of work, and the view has the hints 
 
 test('diagnostics: the groups, the pick-ups that came in through one, and what was left out of a group', () => {
   const out = json(`
-    -- (A light plan is topped up, which would bring Feralas in: off here.)
-    ns.Route.LIGHT_STOPS = 0
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, FIREMANE + `
-    -- Needs the same scouts, but its giver is in Feralas, a thin zone this route does not go to
-    -- (the Barrens are richer): only the group would pull it in, and it is too far.
+    -- Needs the same scouts, but its giver is in Feralas, far out of the way: only the group would
+    -- pull it in, and it is too far.
     QUESTS[7205] = QUEST_ROW("Far Scouts", 357, 25, 7305, { objectives = { { { 7001 } } } })
     GIVER(7305, "Far Giver", 50, 50, 357)
     for i = 1, 3 do QUESTS[7380 + i] = QUEST_ROW("Barrens Errand " .. i, 17, 25, 905) end

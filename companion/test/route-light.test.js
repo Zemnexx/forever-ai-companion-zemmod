@@ -1,9 +1,8 @@
-// A light plan (Route.Outlook, Route.Select, QuestHelp:ZoneOutlook): the
-// owner's first test of 1.19.3 gave 4 steps at level 48 in Tanaris while a
-// dozen quests inside the level limit were on Kalimdor. Every other zone was
-// thin, so the outlook's fallback took them lowest level first; the Tanaris
-// pick-ups waited for a one-quest zone; and Dustwallow Marsh was chosen for
-// Deadmire, whose giver stands in Thunder Bluff (no stop in the zone chosen).
+// A light plan (Route.Select, QuestHelp:ZoneOutlook, the pool): the owner's
+// first test of 1.19.3 gave 4 steps at level 48 in Tanaris while a dozen
+// quests inside the level limit were on Kalimdor. Since the two-hour planner
+// the zones are no longer chosen first: the pool of quests to pick up is
+// weighed by experience per minute, and the zones are a view of it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -42,6 +41,8 @@ const TANARIS48 = `
   addNode(10, "Thunder Bluff, Mulgore", 1456, 0.47, 0.5)
   function GIVER(id, name, area, x, y) NPCS[id] = { name = name, friendlyToFaction = "H", spawns = { [area] = { { x, y } } } } end
   -- In the log: Cuergo's Gold (header "Treasure Map", no map point; its targets in Tanaris).
+  -- The stand-in gives every quest in the log 900 xp; Cuergo's Gold gives 4,500 here, as at level 48.
+  GetQuestLogRewardXP = function(id) return id == 2882 and 4500 or 900 end
   LOG[#LOG + 1] = { header = "Treasure Map" }
   LOG[#LOG + 1] = { id = 2882, title = "Cuergo's Gold", level = 45 }
   NPCS[8882] = { name = "Pirate", spawns = { [440] = { { 72, 47 }, { 73, 47 } } } }
@@ -78,24 +79,31 @@ const KNOWN = `
   function IDS(r) local out = {} for _, st in ipairs(r.steps) do if st.stop then out[#out + 1] = st.stop end end return out end
 `;
 
-test('the owner\'s case: the Tanaris pick-ups, Cuergo\'s Gold, Thunder Bluff and Feralas are all in the plan, nothing waits', () => {
+test('the owner\'s case: a full two-hour plan with Cuergo\'s Gold, the Tanaris pick-ups, Feralas and Thunder Bluff, crossing flights', () => {
   const out = json(KNOWN + `
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ ids = IDS(r), steps = #r.steps, waiting = r.waiting or false, outlook = d.outlook, toppedUp = d.toppedUp or false })`, {}, TANARIS48);
-  for (const id of ['o2882', 't2882', 'p3362', 'p97540', 'p1205', 'p8601', 'p8602', 'p3062', 'p3063']) {
+    local flights = 0
+    for _, st in ipairs(r.steps) do if st.kind == "fly" then flights = flights + 1 end end
+    RESULT = ns.Json.Encode({ ids = IDS(r), steps = #r.steps, outlook = d.outlook, minutes = r.minutes, xp = r.xp, flights = flights,
+      frames = r.frames, used = d.horizonUsed })`, {}, TANARIS48);
+  for (const id of ['o2882', 't2882', 'p3362', 'p1205', 'p8601', 'p8602', 'p3062', 'p3063']) {
     assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
   }
   assert.ok(out.steps > 10, String(out.steps));
-  assert.equal(out.waiting, false);
-  // Deadmire counts where its giver stands: Thunder Bluff has 3 quests and is worth a trip; Dustwallow Marsh has none.
-  assert.ok(out.outlook.some((l) => /^2\. Thunder Bluff 45-50, 3 quests, .*higher, in route$/.test(l)), out.outlook.join('\n'));
+  assert.ok(out.flights >= 2, 'the plan crosses flights to more than one hub');
+  // Full: most of the two hours, not past them.
+  assert.ok(out.minutes >= 100 && out.minutes <= 120.5, String(out.minutes));
+  assert.ok(out.xp > 30000, String(out.xp));
+  assert.ok(out.frames > 0 && out.frames < 100, String(out.frames));
+  assert.match(out.used, /^\d+ of 120 min, \d+ xp/);
+  // Deadmire counts where its giver stands: Thunder Bluff has 3 quests in the plan; Dustwallow Marsh has none.
+  assert.ok(out.outlook.some((l) => /^\d\. Thunder Bluff 45-50, 3 quests, .*higher, in route, \d+ xp\/h$/.test(l)), out.outlook.join('\n'));
   assert.ok(!out.outlook.some((l) => /Dustwallow/.test(l)), out.outlook.join('\n'));
-  // The rest comes in as the top-up, best worth first.
-  assert.equal(out.toppedUp, '5 stops: Orgrimmar, Feralas, The Barrens');
+  assert.match(out.outlook[0], /^1\. Tanaris .*here, in route/);
 });
 
-test('a quest to pick up is filed under the zone its giver stands in; a zone with no stop is never chosen', () => {
+test('a quest to pick up is filed under the zone its giver stands in; a zone with no stop is not in the outlook', () => {
   const out = json(KNOWN + `
     local o = ns.QuestHelp:ZoneOutlook(nil, { ["Thunder Bluff"] = true, ["Dustwallow Marsh"] = true }, { cap = 2 })
     local tb = {}
@@ -107,16 +115,16 @@ test('a quest to pick up is filed under the zone its giver stands in; a zone wit
     local s = P(1446, 60, 60)
     s.id, s.kind, s.q, s.lvl, s.xp, s.zone = "p1", "pickup", 1, 48, 1000, "Tanaris"
     local outlook = ns.Route.Outlook({ s }, here, {}, { Desolace = { n = 3, levels = { 47, 48, 48 }, rows = {} } }, 48)
-    local desolace
-    for _, z in ipairs(outlook) do if z.name == "Desolace" then desolace = { chosen = z.chosen or false, why = z.why } end end
+    local desolace = false
+    for _, z in ipairs(outlook) do if z.name == "Desolace" then desolace = true end end
     RESULT = ns.Json.Encode({ tb = tb, n = o["Thunder Bluff"].n, dustwallow = o["Dustwallow Marsh"] ~= nil, desolace = desolace })`, {}, TANARIS48);
   assert.deepEqual(out.tb, [1205, 8601, 8602]);
   assert.equal(out.n, 3);
   assert.equal(out.dustwallow, false);
-  assert.deepEqual(out.desolace, { chosen: false, why: 'no stops' });
+  assert.equal(out.desolace, false);
 });
 
-test('when no zone is worth a trip, the others are taken best worth first and stay in that order', () => {
+test('the outlook is a view: the current zone first, then the zones by experience per hour', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1446, 50, 50)
@@ -126,55 +134,19 @@ test('when no zone is worth a trip, the others are taken best worth first and st
       s("p6", 1441, 51, 43, "Thousand Needles"),
       s("p3", 1444, 50, 50, "Feralas"), s("p4", 1444, 51, 50, "Feralas"),
       s("p5", 1445, 50, 45, "Dustwallow Marsh") }
-    -- The lowest zone is worth the least (little experience): last, not first.
+    -- The lowest zone gives little experience: last.
     stops[2].xp, stops[3].xp = 100, 100
     local o = {}
-    for _, z in ipairs(ns.Route.Outlook(stops, here, {}, nil, 48)) do
-      o[#o + 1] = { z.name, z.order or false, z.fallback or false, z.qualified or false, math.floor(z.worth or 0) }
-    end
+    for _, z in ipairs(ns.Route.Outlook(stops, here, {}, nil, 48)) do o[#o + 1] = { z.name, z.perHour or 0, z.here or false } end
     RESULT = ns.Json.Encode(o)`);
   assert.equal(out[0][0], 'Tanaris');
+  assert.equal(out[0][2], true);
   const others = out.slice(1);
-  for (let i = 1; i < others.length; i++) assert.ok(others[i - 1][4] >= others[i][4], JSON.stringify(out));
-  assert.ok(others.every((z) => z[2] === true && z[3] === false), JSON.stringify(out));
-  assert.deepEqual(others.map((z) => z[1]), others.map((_, i) => i + 2));
+  for (let i = 1; i < others.length; i++) assert.ok(others[i - 1][1] >= others[i][1], JSON.stringify(out));
   assert.equal(others[others.length - 1][0], 'Thousand Needles');
 });
 
-test('the top-up: the waiting quests first, then a chosen zone\'s quests left out, then the zones not chosen', () => {
-  const out = json(`
-    local P = ns.Route.Place
-    local function s(id, kind, map, x, y, lvl, xp, zone, rel)
-      local p = P(map, x, y); p.id, p.kind, p.q, p.lvl, p.xp, p.rel, p.zone = id, kind, tonumber(id:sub(2)), lvl, xp, rel or 0, zone; return p
-    end
-    -- Waiting: a +2 quest here, a lower zone worth a trip with 3 quests kept.
-    local here = P(1446, 20, 20)
-    local stops = { s("o1", "objective", 1446, 30, 30, 47, 1000, "Tanaris", 2) }
-    for i = 1, 3 do stops[#stops + 1] = s("p" .. (1 + i), "pickup", 1441, 50 + i, 50, 43, 1000, "Thousand Needles", -2) end
-    local outlook = {
-      { name = "Tanaris", here = true, chosen = true, order = 1, mid = 46 },
-      { name = "Thousand Needles", chosen = true, qualified = true, order = 2, mid = 43, travel = 2000 },
-    }
-    local kept, _, info = ns.Route.Select(stops, here, { outlook = outlook, level = 45 })
-    local a = { waitTop = info.toppedUp and info.toppedUp.parts or false, waitKept = false }
-    for _, k in ipairs(kept) do if k.id == "o1" then a.waitKept = true end end
-    -- A far stop worth little in the current zone ("later") comes back.
-    local h2 = P(1440, 50, 50)
-    local function q(id, x, y, xp) local p = P(1440, x, y); p.id, p.kind, p.q, p.xp, p.rel = id, "pickup", tonumber(id:sub(2)), xp, 0; return p end
-    local kept2, beyond2, info2 = ns.Route.Select({ q("p1", 52, 50, 100), q("p3", 70, 50, 2000), q("p4", 71, 50, 2000), q("p5", 10, 95, 50) }, h2)
-    a.laterTop = info2.toppedUp and info2.toppedUp.parts or false
-    a.p5 = false
-    for _, k in ipairs(kept2) do if k.id == "p5" then a.p5 = true end end
-    a.later = next(beyond2.later) ~= nil
-    RESULT = ns.Json.Encode(a)`);
-  assert.deepEqual(out.waitTop, ['1 waiting']);
-  assert.equal(out.waitKept, true);
-  assert.deepEqual(out.laterTop, ['Ashenvale']);
-  assert.equal(out.p5, true);
-  assert.equal(out.later, false);
-});
-
-test('the top-up never brings back what the level limit, an option or a profession left out', () => {
+test('the plan never brings in what the level limit, an option or a profession left out', () => {
   const out = json(KNOWN + `
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ ids = IDS(r), excluded = r.excluded })`, {}, TANARIS48 + `

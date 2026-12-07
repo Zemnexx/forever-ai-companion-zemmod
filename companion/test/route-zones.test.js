@@ -1,8 +1,8 @@
 // The quest route after the owner's first /ia datos on 1.19.0 (Route.lua): the
-// current zone's quests are done there unless a lower zone close by is worth
-// doing first, a complete quest handed in close by is always in the route, a
-// quest to pick up the route makes anyway keeps its group, and the
-// diagnostics say what QuestieDB gave.
+// current zone's quests in the log are in the plan (no quest waits for a
+// lower zone: the waiting rule is retired), a complete quest handed in close
+// by is always in the route, a quest to pick up the route makes anyway keeps
+// its group, and the diagnostics say what QuestieDB gave.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -25,6 +25,8 @@ const OWNER = `
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
   LEVEL = 47
   MAP, POS, ZONE, SUBZONE = 1446, { 0.2, 0.2 }, "Tanaris", ""
+  -- What the quests in the log give at level 47 (the stand-in's own answer is 900 for every quest).
+  GetQuestLogRewardXP = function(id) return ({ [10] = 5000, [5863] = 5500, [2605] = 5500, [7003] = 5000 })[id] or 900 end
   local fm = MAPS[1444]
   NODES[#NODES + 1] = { nodeID = 9, name = "Camp Mojache, Feralas",
     position = CreateVector2D((fm.ox + 0.75 * 4000 + 10000) / 40000, (fm.oy + 0.44 * 4000 + 10000) / 40000) }
@@ -81,18 +83,19 @@ test('the owner\'s case: the quests in the log here, the hand-in close by and th
     table.sort(started)
     RESULT = ns.Json.Encode({ ids = IDS(r), waiting = r.waiting or false, zones = zones, blocks = blocks, started = started,
       near = r.stops.t1187 and r.stops.t1187.near or false, left = ns.RouteUI:ViewData().leftOut or "" })`, {}, OWNER);
-  // Desolace is lower (middle level 46) but 16,000 yd away without a flight: nothing waits for it.
-  assert.deepEqual(out.zones.slice(0, 3), [['Tanaris', true, 'here'], ['Desolace', true, 'lower'], ['Feralas', true, 'higher']]);
+  // The zones in the plan's order, as a view: Tanaris first, then the hand-in close by in Thousand Needles, Feralas by flight.
+  assert.deepEqual(out.zones.slice(0, 3), [['Tanaris', true, 'here'], ['Thousand Needles', true, 'lower'], ['Feralas', true, 'higher']]);
   assert.equal(out.waiting, false);
   for (const id of ['o10', 'o5863', 'o2605', 't1187', 'o7003']) assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
-  // All of it in the current zone's block, the hand-in in Thousand Needles too.
-  assert.deepEqual(out.blocks, { o10: 1, o5863: 1, o2605: 1, t1187: 1 });
+  // The hand-in close by comes first.
+  assert.equal(out.blocks.t1187, 1);
   assert.equal(out.near, true);
   // Not just pick-ups: the first steps are the work at hand.
   assert.ok(out.ids.slice(0, 4).every((id) => !id.startsWith('p')), out.ids.join());
-  // The hand-ins too far, in zones not chosen, are named in one line.
-  assert.match(out.left, /To hand in elsewhere: Zukk'ash Report in Orgrimmar, Far Tweaking in Thousand Needles\./);
-  assert.ok(!out.ids.includes('t7732') && !out.ids.includes('t1188'));
+  // Far Tweaking is handed in close to Razzeric's Tweaking: worth it. The hand-in out of the two hours is named in one line.
+  assert.ok(out.ids.includes('t1188'));
+  assert.match(out.left, /To hand in elsewhere: Zukk'ash Report in Orgrimmar\./);
+  assert.ok(!out.ids.includes('t7732'));
   // The AI is told which quests are started, and not to put those late.
   assert.deepEqual(out.started, ['o5863', 't5863']);
   assert.match(buildRouteSystem('en'), /unless they are "started": finish those where the route already is\./);
@@ -130,12 +133,12 @@ test('the owner\'s case: the diagnostics say what QuestieDB gave, the pairs foun
   assert.ok(out.shares.length <= 8);
   assert.ok(out.shares.includes('3123+9001: Rogue Vale Screecher (not linked: 9001 other continent)'), out.shares.join('\n'));
   assert.ok(out.shares.includes('7003+7734: Miniaturization Residue'), out.shares.join('\n'));
-  assert.equal(out.handInElsewhere, "2: Zukk'ash Report in Orgrimmar, Far Tweaking in Thousand Needles");
+  assert.equal(out.handInElsewhere, "1: Zukk'ash Report in Orgrimmar");
   assert.equal(out.nearHandIns, 't1187');
   assert.equal(out.waitRule, undefined, 'nothing waits');
 });
 
-test('the old rule\'s mistake, reproduced: with Desolace close by, the not-started +2 quest here waits, the others do not', () => {
+test('no quest waits: with Desolace close by, the not-started +2 quest here is in the plan (the waiting rule is retired)', () => {
   // Desolace's quest giver moved next to Tanaris (a stand-in for a lower zone 2,500 yd away).
   const out = json(FLIGHTS + IDS + `
     local r = PLAN(true)
@@ -143,60 +146,10 @@ test('the old rule\'s mistake, reproduced: with Desolace close by, the not-start
     RESULT = ns.Json.Encode({ ids = IDS(r), waiting = r.waiting or false, rule = d.waitRule or false, left = ns.RouteUI:ViewData().leftOut or "" })`, {}, OWNER + `
     MAPS[1443].ox, MAPS[1443].oy = 1000, 20000
   `);
-  for (const id of ['o10', 'o5863']) assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
-  assert.ok(!out.ids.includes('o2605'), out.ids.join());
-  assert.equal(out.waiting.n, 1);
-  assert.equal(out.waiting.after, 'Desolace');
-  assert.deepEqual(out.waiting.quests, ['o2605 (49, +2)']);
-  assert.match(out.rule, /^Tanaris waits: o2605 \(49, \+2\), each 2\+ levels above and not started; Desolace mid 46 \(2\+ below each\), \d+ yd away \(limit 3000\)$/);
-  assert.match(out.left, /Harder quests here wait: 1 in Tanaris, until after Desolace\./);
-});
-
-// The waiting rule, one condition at a time: level 45 in Tanaris, a quest there
-// at `lvl`, and a lower zone with its middle level and travel.
-const WAIT = `
-  function WAITS(opt)
-    local P = ns.Route.Place
-    local here = P(1446, 20, 20)
-    local s = P(1446, 30, 30)
-    s.id, s.kind, s.q, s.title, s.lvl, s.rel, s.xp = "o1", "objective", 1, "Here", opt.lvl, opt.lvl - 45, 1000
-    s.started, s.complete = opt.started, opt.complete
-    -- The lower zone: worth a trip by the outlook's rules, and 3 quests the route keeps there.
-    local all = { s }
-    for i = 1, opt.lows or 3 do
-      local low = P(1441, 50 + i, 50)
-      low.id, low.kind, low.q, low.title, low.lvl, low.rel, low.xp = "p" .. (1 + i), "pickup", 1 + i, "Low", 43, -2, 1000
-      all[#all + 1] = low
-    end
-    local outlook = {
-      { name = "Tanaris", here = true, chosen = true, order = 1, mid = 46 },
-      { name = "Thousand Needles", chosen = true, qualified = not opt.fallback, order = 2, mid = opt.mid, travel = opt.travel },
-    }
-    ns.Route.LIGHT_STOPS = 0
-    local kept, _, info = ns.Route.Select(all, here, { outlook = outlook, level = 45 })
-    for _, k in ipairs(kept) do if k.id == "o1" then return false end end
-    return info.waiting and info.waiting.after or "lost"
-  end
-`;
-
-test('the waiting rule: a quest here waits only when it is 2+ above, not started, and a lower zone 2+ below it is within 3,000 yd, worth a trip, with 3 quests kept', () => {
-  const out = json(WAIT + `
-    RESULT = ns.Json.Encode({
-      all = WAITS({ lvl = 47, mid = 45, travel = 2000 }),
-      oneAbove = WAITS({ lvl = 46, mid = 44, travel = 2000 }),
-      started = WAITS({ lvl = 47, mid = 45, travel = 2000, started = true }),
-      complete = WAITS({ lvl = 47, mid = 45, travel = 2000, complete = true }),
-      closeLevel = WAITS({ lvl = 47, mid = 45.5, travel = 2000 }),
-      far = WAITS({ lvl = 47, mid = 45, travel = 3001 }),
-      atLimit = WAITS({ lvl = 47, mid = 45, travel = 3000 }),
-      -- Only for a zone worth a trip by the outlook's own rules, where the route keeps 3 quests at least.
-      fallback = WAITS({ lvl = 47, mid = 45, travel = 2000, fallback = true }),
-      twoKept = WAITS({ lvl = 47, mid = 45, travel = 2000, lows = 2 }),
-    })`);
-  assert.deepEqual(out, {
-    all: 'Thousand Needles', oneAbove: false, started: false, complete: false, closeLevel: false, far: false, atLimit: 'Thousand Needles',
-    fallback: false, twoKept: false,
-  });
+  for (const id of ['o10', 'o5863', 'o2605']) assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
+  assert.equal(out.waiting, false);
+  assert.equal(out.rule, false);
+  assert.doesNotMatch(out.left, /wait/);
 });
 
 test('a complete quest handed in close to a stop kept is always in the route, in that stop\'s block; farther, it is not', () => {
@@ -223,13 +176,20 @@ test('a complete quest handed in close to a stop kept is always in the route, in
       { name = "Tanaris", here = true, chosen = true, order = 1, mid = 45 },
       { name = "Feralas", chosen = true, order = 2, mid = 45, travel = 2000 },
     }
-    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45 })
+    -- A horizon that fits the pick-up alone: the hand-in comes in by the rule, not for its worth.
+    local ctx = ns.Route.TimeContext({})
+    stops[1].xp = 100000
+    local horizon = ns.Route.LegMinutes(ctx, here, stops[1]) + ns.Route.PICKUP_MIN + ns.Route.GUESS_MIN + 1
+    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45, horizon = horizon })
     local got = {}
     for _, k in ipairs(kept) do got[k.id] = k.block end
     RESULT = ns.Json.Encode({ got = got, d2 = math.floor(ns.Route.Distance(stops[1], stops[2])), d4 = math.floor(ns.Route.Distance(stops[1], stops[4])),
       d3 = math.floor(ns.Route.Distance(here, stops[3])) })`);
   assert.ok(out.d2 <= 1500 && out.d4 > 1500 && out.d3 > 1500, JSON.stringify(out));
-  assert.deepEqual(out.got, { p1: 2, t2: 2 });
+  // (t3 lies on the way to Feralas, so the plan may take it for its worth; the rule does not.)
+  assert.ok(out.got.p1 && out.got.t2, JSON.stringify(out.got));
+  assert.equal(out.got.t4, undefined, '1,697 yd from the pick-up: not by the rule');
+  assert.equal(out.got.t2, out.got.p1, 'in the pick-up\'s block');
 });
 
 test('a quest in the log in a zone the route goes to is not held back as "far and worth little" by quest givers side by side', () => {

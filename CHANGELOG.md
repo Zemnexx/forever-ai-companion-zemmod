@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.13.0 (addon 1.20.0)
+
+### Changed
+
+- **The AI Quest Route plans two hours ahead, for the most experience for your time.** Planning again gave a different plan wherever you stood, and quests you picked up yourself appeared in the next plan although the first had never weighed them. Four causes, all replaced:
+  - **One pool for the continent.** The route read up to 15 quests in your zone and about 6 in each other zone, nearest your level, so where you stood decided what it even looked at. It now reads every quest you can pick up on your continent inside your level limit and options (up to 150, nearest your level first), filed under the zone its giver stands in, and the same pool comes out from any spot.
+  - **Experience per minute.** Each quest gets an estimated time: the travel to it (walking at 7 yards a second, mounted at 11 or 14 by your riding skill, flights at 30 plus a minute for take-off and landing) and its work (about 0.4 minutes a kill, 0.7 an item to collect, 0.3 an object to use, counts from your quest log or the quest's text, more for higher quests), plus half a minute each to pick up and hand in. A quest in your log and the same quest not yet taken differ only by the pick-up. All these are first values.
+  - **A two-hour horizon.** Areas of work are added one at a time, the one with the most experience per minute from where the route stands at that point, until two hours are filled. A zone a flight away with several good quests can beat a few poor ones next to you. Lower content goes first when the value is within 15%. The zone rules this replaces are gone: quests no longer wait for a lower zone, and zones are no longer picked by their count of quests or topped up. The plan holds up to 55 stops and 60 steps.
+  - **Chains.** When the route hands in a quest that opens a follow-up, the follow-up is planned right after it ("opens when ... is handed in"), up to two links deep. After the hand-in the game confirms it, or the step is dropped with a note.
+- **A plan that holds.** Planning again keeps the quests already in the plan, in their order, unless a new quest is a quarter better per minute than the one it would push out. The plan notes say what changed since the last plan and why (picked up by you, handed in, better value, opened by a hand-in, out of the horizon).
+- **The AI's order is measured too.** The AI is given each stop's estimated minutes, the travel speeds, the horizon and the chains. When its order gives more than a fifth less experience per hour than the route's own, the route keeps its own and says so; the app and the addon both check. The AI writes reasons and directions for the first 25 steps only, so the answer stays about the size it was.
+- The view shows the plan's estimate ("about 110 min, about 41,000 XP"), and the zone outlook shows each zone's experience per hour. `/ia datos`: `pool`, `chains`, `minutes`, `xpPerHour`, `horizonUsed`, `changed`, and each quest's experience per minute under `worth`.
+
+Tested against a stand-in only. Not known yet: how long reading the whole continent takes in the game (it is read a little each frame, so planning may take longer than before), whether the speeds and work times match real play, and whether the AI answers a two-hour plan within its time limit.
+
 ## 2.12.0 (addon 1.19.5)
 
 ### Added

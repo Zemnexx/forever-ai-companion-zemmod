@@ -310,8 +310,23 @@ local ARTICLES = { "the ", "el ", "la ", "los ", "las " }
 local function buildIndex(db, step)
   local ok, ids = pcall(db.quest.GetAllIds)
   if not ok or type(ids) ~= "table" then return nil end
-  local byArea, names, byName, byQuest = {}, {}, {}, {}
+  local byArea, names, byName, byQuest, opens = {}, {}, {}, {}, {}
+  -- Chains, the other way round: a quest -> the quests it opens (those that
+  -- name it in preQuestSingle or preQuestGroup, and its nextQuestInChain).
+  local function opened(by, id)
+    if not num(by) or by == id then return end
+    local l = opens[by]
+    if not l then l = {}; opens[by] = l end
+    for _, x in ipairs(l) do if x == id then return end end
+    l[#l + 1] = id
+  end
   for i, id in ipairs(ids) do
+    for _, key in ipairs({ "preQuestSingle", "preQuestGroup" }) do
+      local pre = get(db.quest, id, key)
+      if type(pre) == "table" then for _, p in ipairs(pre) do opened(p, id) end end
+    end
+    local nq = num(get(db.quest, id, "nextQuestInChain"))
+    if nq and nq ~= 0 then opened(id, nq) end
     local zone = num(get(db.quest, id, "zoneOrSort"))
     if zone and zone > 0 then
       local list = byArea[zone]
@@ -346,7 +361,7 @@ local function buildIndex(db, step)
     n = n + 1
     if n % 25 == 0 then step() end
   end
-  return { byArea = byArea, names = names, byName = byName, byQuest = byQuest }
+  return { byArea = byArea, names = names, byName = byName, byQuest = byQuest, opens = opens }
 end
 
 local function areaFor(name)
@@ -1390,6 +1405,14 @@ local function questNeeds(db, id, step)
   each(obj[2], objectTarget)
   each(obj[3], itemTarget)
   for _, e in ipairs(list(obj[5])) do add(creditTarget(db, e, step)) end
+  -- How many of each target, when QuestieDB's objectives text says ("Kill
+  -- 10 Thistleshrub Dew Collectors"): the route's estimate of the work.
+  local text = get(Q, id, "objectivesText")
+  if type(text) == "table" then text = table.concat(text, " ") end
+  if type(text) == "string" and text ~= "" then
+    local lower = text:lower()
+    for _, t in ipairs(targets) do t.count = QuestHelp.CountIn(lower, t.name, #targets == 1) end
+  end
   local home = num(get(Q, id, "zoneOrSort"))
   local zone = workZone(targets, home and home > 0 and home or nil)
   local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil }
@@ -1412,6 +1435,23 @@ local function questNeeds(db, id, step)
   need.pre = pre
   need.finisher = finisher(db, id)
   return need
+end
+
+-- The count a quest's objectives text gives for a target: a number of 1 to
+-- 99 right before its name (or the name's first word, "10 Gnolls" for
+-- "Gnoll Poacher"); with `only` (the quest's one target), the text's first
+-- such number. nil when it says none.
+function QuestHelp.CountIn(text, name, only)
+  if type(text) ~= "string" or type(name) ~= "string" then return nil end
+  local function plain(s) return (s:lower():gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%0")) end
+  local n = tonumber(text:match("(%d+)%s+" .. plain(name)))
+  if not n then
+    local first = name:match("^(%S+)")
+    if first and #first >= 4 then n = tonumber(text:match("(%d+)%s+" .. plain(first:sub(1, #first - 1)))) end
+  end
+  if not n and only then n = tonumber(text:match("(%d+)")) end
+  if n and n >= 1 and n <= 99 then return n end
+  return nil
 end
 
 -- Whether QuestieDB's item entity is there (LibQuestieDB.Item or ItemDB):
@@ -1479,7 +1519,7 @@ QuestHelp.ROUTE_PER_ZONE = 6  -- ...and quests to pick up in each
 -- each with its kind (QuestHelp.Kind); and where each quest in the log is
 -- handed in. nil without QuestieDB, or before its index is built (the first
 -- seconds after login). yield: called between pieces of work.
-function QuestHelp:ForRoute(yield)
+function QuestHelp:ForRoute(yield, hereOnly)
   local db = index and database()
   if not db then return nil end
   yield = yield or function() end
@@ -1497,7 +1537,7 @@ function QuestHelp:ForRoute(yield)
     return true
   end
   if area then add(area, self.ROUTE_HERE) end
-  local others = 0
+  local others = hereOnly and self.ROUTE_ZONES or 0
   for _, header in ipairs(nearestZones(p)) do
     local a = areaFor(header)
     if a and a ~= area and others < self.ROUTE_ZONES and add(a, self.ROUTE_PER_ZONE) then others = others + 1 end
@@ -1530,18 +1570,37 @@ function QuestHelp:ZoneHere(yield)
   return z
 end
 
-QuestHelp.OUTLOOK_ROWS = 6 -- quests to pick up returned for each zone of the outlook
+QuestHelp.OUTLOOK_ROWS = 6 -- quests shown for each zone (Route:ZonesAhead), not a bound on the pool
+QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see ZoneOutlook)
 
--- The zone outlook for the route (Route.Outlook): for each zone named in
--- `names` (the character's continent), the quests this character can pick
--- up there now, within the route's options. opts: { cap = levels above the
--- character at most (0 = any), grey = keep grey quests, group = keep group,
--- elite, dungeon and raid quests, share = { keys, areas, zones }: what the
--- route's quests need, see below }. Returns { [zone name] = { n, levels =
--- sorted list, rows = the OUTLOOK_ROWS nearest the character's level (as
--- ForRoute gives them), extra = up to EXTRA_ROWS more that share work with
--- the route (in share.zones only) } }, or nil without QuestieDB or its index. Runs a
--- little per frame (yield), like the rest of QuestHelp.
+-- The route's pool and zone outlook (Route:Build, Route.Outlook): for each
+-- zone named in `names` (the character's continent), the quests this
+-- character can pick up there now, within the route's options, wherever the
+-- character stands on the continent. opts: { cap = levels above the
+-- character at most (0 = any), later = levels above kept as "for later"
+-- (picked up only in passing, Route.ForLaterLevel) when cap is set, grey =
+-- keep grey quests, group = keep group, elite, dungeon and raid quests, max =
+-- quests kept in all (POOL_MAX), share = { keys, areas, zones }: what the
+-- route's quests need, see below }.
+--
+-- A quest's level and required level are read first: one the character
+-- can't take or the options leave out is skipped before the full checks
+-- (available(): QuestieDB's prerequisites, the giver...). Each quest counts
+-- in the zone its giver stands in (where the route goes to pick it up),
+-- which is not always the zone QuestieDB files it under (Deadmire: Dustwallow
+-- Marsh, its giver in Thunder Bluff); a giver in a zone not named here (or
+-- with no place) leaves it under its own zone. At most `max` are kept: the
+-- ones nearest the character's level first, then those of the zones with
+-- the most quests, by zone name and id; "for later" ones after all others.
+-- Nothing here depends on where the character stands: the same pool from
+-- any place on the continent.
+--
+-- Returns { [zone name] = { n = quests there (kept or not), levels = sorted
+-- list of their levels, rows = the quests kept in the pool (as ForRoute gives
+-- them, forLater marked), extra = up to EXTRA_ROWS of those past the bound
+-- that share work with the route (in share.zones only) } }, or nil without
+-- QuestieDB or its index. What was read is left in QuestHelp.lastPool = {
+-- read, prefiltered, kept, beyond, zones }. Runs a little per frame (yield).
 function QuestHelp:ZoneOutlook(yield, names, opts)
   local db = index and database()
   if not db then return nil end
@@ -1551,27 +1610,38 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   if not p.completed then return nil end
   p.keepGrey = opts.grey and true or false
   p.area = currentArea(p)
-  -- Each quest counts in the zone its giver stands in (where the route goes
-  -- to pick it up), which is not always the zone QuestieDB files it under
-  -- (Deadmire: Dustwallow Marsh, its giver in Thunder Bluff). A giver in a
-  -- zone not named here (or with no place) leaves the quest under its own zone.
+  local cap, later = num(opts.cap) or 0, num(opts.later) or 0
+  local high = cap > 0 and math.max(cap, later) or nil
+  local Q = db.quest
   local buckets, order = {}, {}
+  local stats = { read = 0, prefiltered = 0, kept = 0, beyond = 0, zones = 0 }
   local n = 0
   for area, ids in pairs(index.byArea) do
     local name = index.names[area]
     if name and names and names[name] then
       for i, id in ipairs(ids) do
-        local row = available(db, id, p, area)
-        if row then
-          local tooHard = (opts.cap or 0) > 0 and row.level and row.level - p.level > opts.cap
-          if not tooHard then
+        -- The cheap reads first: the levels.
+        local level = num(get(Q, id, "questLevel")) or 0
+        local minLevel = num(get(Q, id, "requiredLevel")) or 0
+        local rel = level > 0 and level - p.level or 0
+        local skip = minLevel > p.level or rel >= QuestHelp.RED or (high and rel > high)
+          or (not opts.grey and level > 0 and QuestHelp.IsGrey(level, p.level)) or p.completed[id] or p.log[id]
+        if skip then
+          stats.prefiltered = stats.prefiltered + 1
+        else
+          stats.read = stats.read + 1
+          local row = available(db, id, p, area)
+          if row then
             row.kind = QuestHelp.Kind(id)
             if opts.group or not row.kind then
+              if cap > 0 and row.level and row.level - p.level > cap then row.forLater = true end
               local target = row.at and row.at.zone
               if not (target and names[target]) then target = name end
               local bucket = buckets[target]
               if not bucket then bucket = { rows = {}, area = area }; buckets[target] = bucket; order[#order + 1] = target end
               if target == name then bucket.area = area end
+              row.dist = nil
+              row.zoneName = target
               bucket.rows[#bucket.rows + 1] = row
             end
           end
@@ -1582,31 +1652,53 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     n = n + 1
     if n % 5 == 0 then yield() end
   end
+  -- The bound, the same from anywhere: nearest the character's level, then
+  -- the zones with the most quests.
+  local all = {}
+  for _, name in ipairs(order) do
+    for _, row in ipairs(buckets[name].rows) do all[#all + 1] = row end
+  end
+  local function gap(r) return abs((r.level or p.level) - p.level) end
+  table.sort(all, function(a, b)
+    if (a.forLater and 1 or 0) ~= (b.forLater and 1 or 0) then return not a.forLater end
+    if gap(a) ~= gap(b) then return gap(a) < gap(b) end
+    local na, nb = #buckets[a.zoneName].rows, #buckets[b.zoneName].rows
+    if na ~= nb then return na > nb end
+    if a.zoneName ~= b.zoneName then return a.zoneName < b.zoneName end
+    return a.id < b.id
+  end)
+  local max = num(opts.max) or self.POOL_MAX
+  local kept = {}
+  for i, row in ipairs(all) do
+    if i <= max then kept[row] = true; stats.kept = stats.kept + 1 else stats.beyond = stats.beyond + 1 end
+  end
   local out = {}
   for _, name in ipairs(order) do
     local rows = buckets[name].rows
     local levels = {}
     for _, row in ipairs(rows) do levels[#levels + 1] = row.level or p.level end
     table.sort(levels)
-    local function gap(r) return abs((r.level or p.level) - p.level) end
     table.sort(rows, function(a, b)
       if gap(a) ~= gap(b) then return gap(a) < gap(b) end
       if a.name ~= b.name then return a.name < b.name end
       return a.id < b.id
     end)
-    local keep = {}
-    for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
+    local keep, past = {}, {}
+    for _, row in ipairs(rows) do
+      row.zoneName = nil
+      if kept[row] then keep[#keep + 1] = row else past[#past + 1] = row end
+    end
     out[name] = { n = #rows, levels = levels, rows = keep, area = buckets[name].area }
-    -- Beyond those rows: quests that share work with the route (opts.share,
-    -- in the zones it names), so they can join it though not among the nearest in level.
+    stats.zones = stats.zones + 1
+    -- Past the bound: quests that share work with the route (opts.share, in
+    -- the zones it names), so they can join it though not in the pool.
     local share = opts.share
-    if type(share) == "table" and type(share.zones) == "table" and share.zones[name] and #rows > self.OUTLOOK_ROWS then
-      local extra, last = {}, math.min(#rows, self.OUTLOOK_ROWS + self.EXTRA_SCAN)
-      for i = self.OUTLOOK_ROWS + 1, last do
-        local need = self:Needs({ rows[i].id }, yield)
-        if need and sharesWith(need[rows[i].id], share) then
-          rows[i].dist = nil
-          extra[#extra + 1] = rows[i]
+    if type(share) == "table" and type(share.zones) == "table" and share.zones[name] and #past > 0 then
+      local extra = {}
+      for i = 1, math.min(#past, self.EXTRA_SCAN) do
+        local need = self:Needs({ past[i].id }, yield)
+        if need and sharesWith(need[past[i].id], share) then
+          extra[#extra + 1] = past[i]
           if #extra >= self.EXTRA_ROWS then break end
         end
       end
@@ -1614,5 +1706,59 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     end
     yield()
   end
+  self.lastPool = stats
   return out
+end
+QuestHelp.Pool = QuestHelp.ZoneOutlook
+
+-- Follow-ups (Route:Build): the quests that would open once the quests of
+-- `ids` are handed in (index.opens: by preQuestSingle, preQuestGroup and
+-- nextQuestInChain), and pass every check of available() with those quests
+-- (and `assumed`, a set of more quests handed in by then) counted as done:
+-- their other prerequisites, the character's level, race and class, a
+-- giver this faction can take them from. Not one in the log, done, or in
+-- `ids`. Returns { { row (as ForRoute gives it, with kind), from = the
+-- quest that opens it } }, or nil without QuestieDB or its index.
+function QuestHelp:Opens(ids, assumed, yield)
+  local db = index and database()
+  if not db or type(index.opens) ~= "table" then return nil end
+  yield = yield or function() end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  p.area = currentArea(p)
+  local real, extra = p.completed, {}
+  for _, id in ipairs(type(ids) == "table" and ids or {}) do if num(id) then extra[id] = true end end
+  for id in pairs(type(assumed) == "table" and assumed or {}) do extra[id] = true end
+  p.completed = setmetatable({}, { __index = function(_, k) return real[k] or extra[k] end })
+  local out, seen = {}, {}
+  for _, id in ipairs(type(ids) == "table" and ids or {}) do
+    for _, f in ipairs(index.opens[id] or {}) do
+      if not seen[f] and not real[f] and not extra[f] and not p.log[f] then
+        seen[f] = true
+        local area = num(get(db.quest, f, "zoneOrSort"))
+        local row = available(db, f, p, area and area > 0 and area or nil)
+        if row then
+          row.dist = nil
+          row.kind = QuestHelp.Kind(f)
+          out[#out + 1] = { row = row, from = id }
+        end
+      end
+    end
+    yield()
+  end
+  return out
+end
+
+-- Can the character pick quest `id` up now? (After a hand-in the route
+-- checks a follow-up it predicted.) true / false, or nil when unknown.
+function QuestHelp.IsAvailable(id)
+  local db = index and database()
+  if not db or not num(id) then return nil end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  p.area = currentArea(p)
+  local area = num(get(db.quest, id, "zoneOrSort"))
+  return available(db, id, p, area and area > 0 and area or nil) ~= nil
 end

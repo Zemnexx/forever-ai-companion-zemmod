@@ -131,7 +131,11 @@ test('for later: no limit changes nothing, a +5 is never taken, at most 4, and p
 
 // The owner's case: "Home on the Range" handed in at the camp makes "Gettin'
 // Buzzed" available there, at the character's level.
+// The look after a hand-in is what finds a follow-up the database does not
+// predict (CHAIN_DEPTH 0 here: these tests are about the look; the predicted
+// chains are in route-plan.test.js).
 const BUZZED = `
+  ns.Route.CHAIN_DEPTH = 0
   LEVEL = 48
   LOG = {}
   ADD_QUEST(700, "Home on the Range", 1440, 0.50, 0.52, true, 48)
@@ -300,9 +304,8 @@ test('a quest giver right by the character is always offered, whatever the caps;
 test('on the way: a plan made in another zone gets the giver the character arrives at, once, in both languages', () => {
   const run = (locale, script) => json(`
     MAP, POS, ZONE, SUBZONE = 1413, { 0.5, 0.5 }, "The Barrens", ""
-    ns.Route.MAX_ZONES = 1
-    -- (Not topped up: the plan in the Barrens must leave Ashenvale out.)
-    ns.Route.LIGHT_STOPS = 0
+    -- An empty pool: the plan in the Barrens must leave Ashenvale out.
+    ns.Route.POOL_MAX = 0
     local r = PLAN(true)
     local a = { before = r.stops.p900 ~= nil, later = false }
     ${script}

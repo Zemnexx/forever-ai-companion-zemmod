@@ -336,7 +336,7 @@ test('the Route view and the tracker: what they show, opened from the window and
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.viewShown, true);
   assert.equal(out.mainHidden, true);
-  assert.match(out.source, /^Planned at \d\d:\d\d · local order \(by distance\)$/);
+  assert.match(out.source, /^Planned at \d\d:\d\d · local order \(by experience per minute\) · about \d+ min, about [\d,]+ XP$/);
   assert.equal(out.leftOut, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.progress, '0 of 6 steps done');
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
@@ -470,37 +470,41 @@ const TWO_CONTINENTS = `
   for i = 1, 3 do ADD_QUEST(2500 + i, "Badlands Task " .. i, 1418, 0.5, 0.5) end
 `;
 
-test('about an hour: this continent, the zones worth going to, 30 stops and 25 steps at most; the rest named in one line', () => {
+test('two hours: this continent only, the plan within the horizon, MAX_STOPS and MAX_STEPS hold; the rest named in one line', () => {
   const out = json(TWO_CONTINENTS + `
     local r = PLAN(true)
-    local zones, ids, n = {}, {}, 0
-    for id, s in pairs(r.stops) do zones[s.zone] = true; ids[id] = true; n = n + 1 end
+    local zones, n = {}, 0
+    for id, s in pairs(r.stops) do zones[s.zone] = true; n = n + 1 end
     local list = {}
     for z in pairs(zones) do list[#list + 1] = z end
     table.sort(list)
-    -- Before the local order: what Select kept.
-    local built = ns.Route:Build()
-    local kept = ns.Route.Select(built.stops, ns.Route.Here())
-    local keptIds = {}
-    for _, s in ipairs(kept) do keptIds[s.id] = true end
     local v = ns.RouteUI:ViewData()
-    RESULT = ns.Json.Encode({ steps = #r.steps, stops = n, zones = list, kept = #kept, t2301 = keptIds.t2301 or false,
-      t2101 = keptIds.t2101 or false, beyond = ns.Route.BeyondText(r.beyond), leftOut = v.leftOut,
-      notInRoute = ns.Route:Payload(r).notInRoute, first = KINDS(r):match("^[^,]+,[^,]+,[^,]+,[^,]+") })`);
-  assert.equal(out.steps, 25);
-  assert.ok(out.stops <= 25);
-  // 30 stops at most (an objective and its turn-in go in together, so one place may stay empty).
-  assert.ok(out.kept >= 29 && out.kept <= 30, String(out.kept));
-  // Only Kalimdor: Thousand Needles (here), then Tanaris (rich and near). Feralas is too far for
-  // what it has next to Tanaris, the others too thin.
-  assert.deepEqual(out.zones, ['Tanaris', 'Thousand Needles']);
+    local a = { steps = #r.steps, stops = n, zones = list, minutes = r.minutes, t2301 = r.stops.t2301 ~= nil, t2101 = r.stops.t2101 ~= nil,
+      beyond = ns.Route.BeyondText(r.beyond), leftOut = v.leftOut, notInRoute = ns.Route:Payload(r).notInRoute,
+      first = KINDS(r):match("^[^,]+,[^,]+,[^,]+,[^,]+"), max = { ns.Route.MAX_STOPS, ns.Route.MAX_STEPS, ns.Route.HORIZON_MINUTES } }
+    -- Tighter caps hold too.
+    ns.Route.MAX_STOPS, ns.Route.MAX_STEPS = 20, 15
+    local r2 = PLAN(true)
+    local n2 = 0
+    for _ in pairs(r2.stops) do n2 = n2 + 1 end
+    a.capped = { steps = #r2.steps, stops = n2 }
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.max, [55, 60, 120]);
+  assert.ok(out.steps <= 60, String(out.steps));
+  assert.ok(out.stops <= 55, String(out.stops));
+  assert.ok(out.minutes <= 121, String(out.minutes));
+  // Only Kalimdor: Thousand Needles (here) and Tanaris first.
+  assert.ok(out.zones.includes('Tanaris') && out.zones.includes('Thousand Needles'), out.zones.join());
+  assert.ok(!out.zones.some((z) => /Arathi|Badlands/.test(z)), out.zones.join());
   // A turn-in for a quest not complete yet only with its objective.
   assert.equal(out.t2301, false);
   assert.equal(out.t2101, true);
-  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, 10 farther away in Feralas, Ashenvale, Desolace and 2 more, 2 nearby for the next route\.$/);
+  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, \d+ farther away in Feralas, Desolace\.$/);
   assert.match(out.leftOut, /Not in this route: 7 quests in Eastern Kingdoms/);
   assert.equal(out.notInRoute, out.beyond, 'the AI gets the same line');
   assert.equal(out.first, 'turnin:t2001,objective:o2002,turnin:t2002,travel:Tanaris');
+  assert.equal(out.capped.steps, 15);
+  assert.ok(out.capped.stops <= 20, String(out.capped.stops));
 });
 
 test('a travel row shows the distance to the first stop the route visits in that zone, never a made-up number', () => {
@@ -1086,26 +1090,35 @@ test('the level limit: +1, +2 (default), +3 or any; a complete quest is always h
   assert.equal(out.left, 'Left out: 3 too hard for now, 2 grey.');
 });
 
-test('worth for the effort: the formula on fixed numbers, and the experience estimate', () => {
+test('the time model on fixed numbers: the work at each stop, a leg on foot, and the experience estimate', () => {
   const out = json(`
-    local R = ns.Route
+    local R, P = ns.Route, ns.Route.Place
+    local W = R.WorkMinutes
+    local ctx = R.TimeContext({}, R.RUN_YPS)
     RESULT = ns.Json.Encode({
-      R.Value(3900, 0, 0), R.Value(3900, -3, 0), R.Value(3900, 1, 0), R.Value(3900, 2, 800), R.Value(3900, 3, 400), R.Value(3900, 6, 0),
-      R.EstimateXp(45, 45), R.EstimateXp(30, 30), R.EstimateXp(30, 37), R.EstimateXp(30, 45), R.EstimateXp(10, nil),
+      w = { W({ kind = "pickup" }), W({ kind = "turnin" }),
+        W({ kind = "objective", rel = 0 }, { t = { { k = "n1", c = 10 } } }),
+        W({ kind = "objective", rel = 0 }, { t = { { k = "i1", left = 3, c = 10 } } }),
+        W({ kind = "objective", rel = 2 }, { t = { { k = "o1" } } }),
+        W({ kind = "objective", rel = 0 }, { t = {} }) },
+      leg = R.LegMinutes(ctx, P(1440, 50, 50), P(1440, 60, 50)),
+      xp = { R.EstimateXp(45, 45), R.EstimateXp(30, 30), R.EstimateXp(30, 37), R.EstimateXp(30, 45), R.EstimateXp(10, nil) },
     })`);
   const near = (a, b) => Math.abs(a - b) < 0.01;
-  assert.equal(out[0], 3900);
-  assert.equal(out[1], 3900, 'below the character: no harder');
-  assert.ok(near(out[2], 3000));                 // 3900 / 1.3
-  assert.ok(near(out[3], 3900 / (1.7 * 2)));     // +2, a detour of 800 yd doubles the effort
-  assert.ok(near(out[4], 3900 / (2.2 * 1.5)));
-  assert.ok(near(out[5], 1300));                 // +4 or more: 3.0
+  // Pick up and hand in: PICKUP_MIN, TURNIN_MIN.
+  assert.deepEqual(out.w.slice(0, 2), [0.5, 0.5]);
+  assert.ok(near(out.w[2], 10 * 0.4), 'ten kills, KILL_MIN each');
+  assert.ok(near(out.w[3], 3 * 0.7), 'what is left of the count in the log, COLLECT_MIN each');
+  assert.ok(near(out.w[4], 4 * 0.3 * 1.7), 'an object with no count: DEFAULT_COUNTS, x the difficulty of +2');
+  assert.ok(near(out.w[5], 1), 'no target known: TALK_MIN');
+  // 400 yd on foot: ROAD_FACTOR x 400 / RUN_YPS.
+  assert.ok(near(out.leg, 400 * 1.2 / 7 / 60), String(out.leg));
   // Reduced only once grey (the game's trivial range; 8 here, the default): 7 below is not yet,
   // 15 below is (10%). Without a level given, the character's (25 here).
-  assert.deepEqual(out.slice(6), [4950, 2400, 2400, 240, 40]);
+  assert.deepEqual(out.xp, [4950, 2400, 2400, 240, 40]);
 });
 
-test('worth decides what fits under the caps, an area stays together, a far stop worth little waits', () => {
+test('experience per minute decides what fits under the caps and the horizon; an area stays together', () => {
   const out = json(`
     local P = ns.Route.Place
     local function s(id, x, y, xp, rel) local p = P(1440, x, y); p.id, p.kind, p.q, p.xp, p.rel = id, "pickup", tonumber(id:sub(2)), xp, rel or 0; return p end
@@ -1113,30 +1126,29 @@ test('worth decides what fits under the caps, an area stays together, a far stop
     ns.Route.MAX_STOPS = 4
     -- (The rule for quest givers right by the character, NEAR_PICKUP, is tested on its own.)
     ns.Route.NEAR_PICKUP = 0
-    -- (Nor is the top-up of a light plan, LIGHT_STOPS: it would bring the far stop back.)
-    ns.Route.LIGHT_STOPS = 0
     -- Near and worth little: p1, p2 and p6 (one area). Farther, worth a lot: p3, p4. Far out alone, worth little: p5.
     local stops = { s("p1", 52, 50, 100), s("p2", 53, 50, 100), s("p6", 54, 51, 150), s("p3", 70, 50, 2000), s("p4", 71, 50, 2000), s("p5", 10, 95, 50) }
-    local kept, beyond = ns.Route.Select(stops, here)
-    local ids = {}
-    for _, k in ipairs(kept) do ids[#ids + 1] = k.id end
-    table.sort(ids)
+    local function ids(list) local out = {} for _, k in ipairs(list) do out[#out + 1] = k.id end table.sort(out) return out end
+    local kept = ns.Route.Select(stops, here)
+    local blocks = {}
+    for _, k in ipairs(kept) do blocks[k.id] = k.block end
     ns.Route.MAX_STOPS = 60
-    local all = ns.Route.Select(stops, here)
-    local allIds = {}
-    for _, k in ipairs(all) do allIds[#allIds + 1] = k.id end
-    table.sort(allIds)
+    local all, _, info = ns.Route.Select(stops, here)
+    local short = ns.Route.Select(stops, here, { horizon = 40 })
     -- In the order: the +2 quest goes late, though it is nearest.
     local order = {}
     for _, st in ipairs(ns.Route.LocalOrder({ s("p7", 51, 50, 1000, 2), s("p8", 58, 50, 1000, 0), s("p9", 60, 52, 1000, 0) }, here, {})) do order[#order + 1] = st.stop end
-    local later = {}
-    for q in pairs(beyond.later) do later[#later + 1] = q end
-    RESULT = ns.Json.Encode({ capped = ids, all = allIds, later = later, order = order })`);
-  // Four places: the valuable area first (both of its stops), then the near area as far as it fits.
-  assert.deepEqual(out.capped, ['p1', 'p2', 'p3', 'p4']);
-  // Without the cap: everything but the far stop worth little, which waits for the next route.
-  assert.deepEqual(out.all, ['p1', 'p2', 'p3', 'p4', 'p6']);
-  assert.deepEqual(out.later, [5]);
+    RESULT = ns.Json.Encode({ capped = ids(kept), blocks = blocks, all = ids(all), short = ids(short), minutes = info.minutes, order = order })`);
+  // Four places: the valuable area (both of its stops), then the near area's best as far as it fits.
+  assert.deepEqual(out.capped, ['p1', 'p3', 'p4', 'p6']);
+  assert.equal(out.blocks.p3, out.blocks.p4, 'an area stays together');
+  assert.equal(out.blocks.p1, out.blocks.p6);
+  // Without the cap, two hours hold them all, the far one worth little too (no "far and worth little" rule).
+  assert.deepEqual(out.all, ['p1', 'p2', 'p3', 'p4', 'p5', 'p6']);
+  assert.ok(out.minutes <= 120, String(out.minutes));
+  // In 40 minutes: the best per minute; the far one worth little does not fit.
+  assert.ok(!out.short.includes('p5'), out.short.join());
+  assert.ok(out.short.includes('p3') && out.short.includes('p4'), out.short.join());
   assert.deepEqual(out.order, ['p8', 'p9', 'p7']);
 });
 
@@ -1196,7 +1208,7 @@ test('the level limit\'s button cycles +1, +2, +3, any; the diagnostics show the
   assert.equal(out.cap, 2);
   assert.equal(out.hard, 3);
   assert.ok(out.worth.length >= 3);
-  assert.match(out.worth[0], /^[opt]\d+ worth \d+ \(\d+ xp( est\.)?, [+-]\d+ levels\)$/);
+  assert.match(out.worth[0], /^[opt]\d+ [\d.]+ xp\/min \(\d+ xp( est\.)?, [+-]\d+ levels, [\d.]+ min work\)$/);
 });
 
 // Flights across zones: the owner's case. At Gadgetzan; the stop in Dustwallow Marsh; Camp
@@ -1279,10 +1291,9 @@ test('zones: lower-level content first (the owner\'s example), each zone finishe
   assert.deepEqual(out.zones, ['Thousand Needles', 'Tanaris']);
 });
 
-test('zones: a far, thin low-level zone is not chosen over a near rich one', () => {
-  const out = json(`
-    -- (The top-up of a light plan would take Desolace in after all: off here.)
-    ns.Route.LIGHT_STOPS = 0
+test('zones: a near rich zone comes before a far thin low-level one, which only fills what the horizon leaves', () => {
+  const run = (minutes) => json(`
+    ${minutes ? `ns.Route.HORIZON_MINUTES = ${minutes}` : ''}
     LEVEL = 45
     LOG = {}
     GO(1441, 0.9, 0.9, "Thousand Needles")
@@ -1292,13 +1303,12 @@ test('zones: a far, thin low-level zone is not chosen over a near rich one', () 
     local o = {}
     for _, z in ipairs(r.outlook) do o[#o + 1] = { z.name, z.chosen or false, z.why } end
     RESULT = ns.Json.Encode(o)`);
-  assert.deepEqual(out, [['Tanaris', true, 'lower'], ['Desolace', false, 'thin']]);
+  assert.deepEqual(run(), [['Tanaris', true, 'lower'], ['Desolace', true, 'lower']]);
+  assert.deepEqual(run(40), [['Tanaris', true, 'lower'], ['Desolace', false, 'horizon']]);
 });
 
-test('zones: the owner\'s example: what is at hand in the current zone comes first; a not-started quest 2 levels above waits for a lower zone close by', () => {
+test('zones: what is at hand in the current zone comes first; a not-started quest 2 levels above is done here, nothing waits', () => {
   const out = json(`
-    -- (The top-up of a light plan would bring the waiting quest back: off here.)
-    ns.Route.LIGHT_STOPS = 0
     LEVEL = 45
     LOG = {}
     GO(1446, 0.5, 0.3, "Tanaris", "Gadgetzan")
@@ -1312,13 +1322,13 @@ test('zones: the owner\'s example: what is at hand in the current zone comes fir
       local s = st.stop and r.stops[st.stop]
       if s then zones[#zones + 1] = s.id end
     end
-    RESULT = ns.Json.Encode({ order = zones, waiting = r.waiting, line = ns.RouteUI:ViewData().leftOut, hard = r.stops.o5403 ~= nil })`);
-  // At hand in Tanaris: the complete turn-in and the easy quest; then Thousand Needles.
-  assert.deepEqual(out.order.slice(0, 3).sort(), ['o5402', 't5401', 't5402']);
-  assert.ok(out.order.slice(3).every((id) => /^[ot]55/.test(id)), out.order.join());
-  assert.equal(out.hard, false);
-  assert.deepEqual(out.waiting, { zone: 'Tanaris', n: 1, after: 'Thousand Needles', mid: 43, travel: 2907, quests: ['o5403 (47, +2)'] });
-  assert.match(out.line, /Harder quests here wait: 1 in Tanaris, until after Thousand Needles\./);
+    RESULT = ns.Json.Encode({ order = zones, waiting = r.waiting or false, line = ns.RouteUI:ViewData().leftOut or "", hard = r.stops.o5403 ~= nil })`);
+  // At hand in Tanaris, the +2 quest too (the waiting rule is retired); then Thousand Needles.
+  assert.deepEqual(out.order.slice(0, 5).sort(), ['o5402', 'o5403', 't5401', 't5402', 't5403']);
+  assert.ok(out.order.slice(5).every((id) => /^[ot]55/.test(id)), out.order.join());
+  assert.equal(out.hard, true);
+  assert.equal(out.waiting, false);
+  assert.doesNotMatch(out.line, /wait/);
 });
 
 test('zones: a zone can be the destination for what can be picked up there, with nothing in the log', () => {
@@ -1378,17 +1388,19 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
     for _, s in ipairs(p.stops) do if s.id == "o5101" then stop = s end end
     RESULT = ns.Json.Encode({ zones = v.zones, ai = p.zoneOutlook, zoneOrder = stop.zoneOrder, diag = ns.Route:Diagnostics().outlook })`;
   const out = json(script);
+  // The zones in the plan's order, each with its experience per hour by the time model.
   assert.equal(out.zones, [
     'Zones ahead:',
-    '|cff66ccff>|r Thousand Needles (42-45) · 4 quests · about 3,600 XP · lower content first',
-    '|cff66ccff>|r Tanaris (45-47) · 3 quests · about 2,700 XP · higher content, after the lower',
+    '|cff66ccff>|r Thousand Needles (42-45) · 4 quests · about 3,600 XP, 9,207 XP/hour · lower content first',
+    '|cff66ccff>|r Tanaris (45-47) · 3 quests · about 2,700 XP, 6,495 XP/hour · higher content, after the lower',
   ].join('\n'));
-  assert.deepEqual(out.ai[0], { zone: 'Thousand Needles', levels: '42-45', quests: 4, inLog: 4, toPickUp: 0, xp: 3600, yards: 6111, inRoute: true, order: 1, why: 'lower' });
+  assert.deepEqual(out.ai[0], { zone: 'Thousand Needles', levels: '42-45', quests: 4, inLog: 4, toPickUp: 0, xp: 3600, yards: 6111, inRoute: true, order: 1, why: 'lower',
+    xpPerHour: 9207 });
   assert.equal(out.zoneOrder, 2);
-  assert.deepEqual(out.diag, ['1. Thousand Needles 42-45, 4 quests, 3600 xp, 6111 yd, lower, in route', '2. Tanaris 45-47, 3 quests, 2700 xp, 6805 yd, higher, in route']);
+  assert.deepEqual(out.diag, ['1. Thousand Needles 42-45, 4 quests, 3600 xp, 6111 yd, lower, in route, 9207 xp/h', '2. Tanaris 45-47, 3 quests, 2700 xp, 6805 yd, higher, in route, 6495 xp/h']);
   const es = json(script, { LOCALE: 'esES' });
   assert.equal(es.zones.split('\n')[0], 'Zonas por delante:');
-  assert.equal(es.zones.split('\n')[1], '|cff66ccff>|r Thousand Needles (42-45) · 4 misiones · unos 3.600 PX · contenido más bajo primero');
+  assert.equal(es.zones.split('\n')[1], '|cff66ccff>|r Thousand Needles (42-45) · 4 misiones · unos 3.600 PX, 9.207 PX/hora · contenido más bajo primero');
   // The quest database's own numbers for a zone (QuestHelp:ZoneOutlook).
   const db = json(`
     local o = ns.QuestHelp:ZoneOutlook(nil, { ["The Barrens"] = true, Ashenvale = true }, { cap = 2 })

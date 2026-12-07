@@ -85,11 +85,13 @@ function RouteUI:ViewData()
   d.stale = Route:StaleText(r)
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
+  left[#left + 1] = Route.AIWorseText(r)
+  left[#left + 1] = Route.ChangedText(r)
+  left[#left + 1] = Route.ChainDroppedText(r)
   left[#left + 1] = Route.ContinentElsewhereText(r)
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route:ProfessionLeftText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
-  if r.waiting then left[#left + 1] = string.format(L.ROUTE_WAITING, r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
   left[#left + 1] = Route.ElsewhereText(r)
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
@@ -483,6 +485,7 @@ local function rowSub(row)
   if row.shared then parts[#parts + 1] = row.shared end
   if row.later then parts[#parts + 1] = row.later end
   if row.away then parts[#parts + 1] = row.away end
+  if row.predicted then parts[#parts + 1] = row.predicted end
   if row.why then parts[#parts + 1] = row.why end
   if row.addedPassing then parts[#parts + 1] = L.ROUTE_ADDED_PASSING
   elseif row.added then parts[#parts + 1] = L.ROUTE_ADDED end

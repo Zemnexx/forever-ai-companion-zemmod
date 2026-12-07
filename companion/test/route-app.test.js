@@ -164,7 +164,9 @@ test('the prompt states the rules, in the player\'s language', () => {
     /Before leaving a town or camp/,
     /prefer a flight between two known flight points/,
     /Never use it just to go back and hand quests in/,
-    /Plan about one hour of play/,
+    /Plan about two hours of play/,
+    /more than 20% less experience per hour within "horizonMinutes" than "localOrder" is not used/,
+    /a "predicted" pick-up comes right after the turn-in in its "opensAfter"/,
     /Only one JSON object/,
   ]) assert.match(en, rule);
   assert.match(en, /in English/);
@@ -240,7 +242,7 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.equal(req.question, 'Plan my questing route');
   const plan = req.context.route_plan;
   assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
-  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin", complete: true, levelsAbove: 0, worth: 900,
+  assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin", complete: true, levelsAbove: 0, worth: 547.8, minutes: 0.5,
     nearestFlight: { id: 1, name: 'Splintertree Post, Ashenvale', yards: 566 }, zoneOrder: 1 });
   assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
   assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
@@ -248,6 +250,12 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.deepEqual(plan.localOrder[2], { kind: 'fly', from: 1, to: 2 });
   assert.equal(plan.level, 25);
   assert.equal(plan.at.zone, 'Ashenvale');
+  assert.equal(plan.horizonMinutes, 120);
+  assert.equal(plan.maxSteps, 60);
+  assert.equal(plan.textSteps, 25);
+  assert.equal(plan.travel.yardsPerSecond, 7);
+  assert.equal(plan.travel.flightYardsPerSecond, 30);
+  assert.ok(plan.planMinutes > 0 && plan.planXpPerHour > 0);
   assert.deepEqual(plan.excluded, { group: 1, dungeon: 1, grey: 2 });
   assert.equal(req.context.character.name, 'Thrall');
   assert.deepEqual(Object.keys(req.context).filter((k) => k !== 'diagnostics').sort(), ['character', 'route_plan']);
@@ -276,6 +284,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.equal(answer.ext, 'route');
   assert.equal(order(answer.data), 'pickup:p100,turnin:t6571,fly:1>2,pickup:p851,objective:o850,turnin:t850');
   assert.deepEqual(dropped(answer.data), { 'unknown flight point': 1, 'order repaired': 1 });
+  assert.equal(answer.data.xpRates.keptLocal, undefined, 'the AI\'s order is not 20% worse');
+  assert.ok(answer.data.xpRates.ai > 0 && answer.data.xpRates.own > 0);
 
   // Back in the game: the mailbox is read and the route takes the AI's order.
   const inbox = fs.readFileSync(path.join(p.slotDir(1), 'Inbox.lua'), 'utf8');
@@ -391,7 +401,7 @@ test('a cut-off answer is recognized, asked once more for a shorter route, and l
   assert.equal(a.asked.length, 2);
   assert.ok(!a.asked[0].includes(RETRY_NOTE));
   assert.ok(a.asked[1].endsWith(RETRY_NOTE));
-  assert.match(RETRY_NOTE, /at most 15 steps/);
+  assert.match(RETRY_NOTE, /at most 30 steps, "why" and "how" only for the first 10 steps/);
   assert.equal(a.result.data.steps[0].how, 'Walk east to Kuray\'bin.');
   assert.deepEqual(a.result.usage, { input: 20, cached: 0, output: 10 });
   assert.match(a.logs[0], /^Route: answer 1 not used\. 41 characters, cut off: yes \(the provider said so\), ends with: \{"steps".*\{"st$/);
@@ -412,9 +422,11 @@ test('a cut-off answer is recognized, asked once more for a shorter route, and l
   assert.match(unusedLine({ text: 'a\nb' }, 1), /ends with: a b$/);
 });
 
-test('the prompt asks for at most 25 steps, short reasons, and a "how" that invents nothing', () => {
+test('the prompt asks for two hours, at most 60 steps, "why" and "how" for the first 25, and a "how" that invents nothing', () => {
   const en = buildRouteSystem('en');
-  assert.match(en, /at most 25 steps/);
+  assert.match(en, /Plan about two hours of play \("horizonMinutes"\), at most 60 steps/);
+  assert.match(en, /Give "why" and "how" only for the first 25 steps/);
+  assert.doesNotMatch(en, /one hour|an hour of play/);
   assert.match(en, /"why": 10 words at most/);
   assert.match(en, /"how": one or two short sentences on the way there from the step before/);
   assert.match(en, /A boat, zeppelin or portal only when you are sure it exists in the original game, and say where it leaves from/);

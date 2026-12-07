@@ -116,7 +116,7 @@ export const DRIVE = `
   -- Plans by distance and runs frames until it is done.
   function PLAN(localOnly)
     assert(ns.Route:Plan(localOnly))
-    for i = 1, 400 do
+    for i = 1, 4000 do
       if not ns.Route.building then return ns.Route:Current() end
       RUN_FRAMES(1)
     end
