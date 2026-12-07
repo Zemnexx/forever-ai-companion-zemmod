@@ -763,6 +763,28 @@ test('routine fight errors (range, facing, cooldowns, power...) are not kept', (
   assert.equal(run('GetGameMessageInfo = nil', 'FIRE("UI_ERROR_MESSAGE", 52, "Your pet is dead.")')[0].id, undefined);
   assert.equal(run(broken, 'FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")')[0].id, undefined);
 
+  // An error not known as routine goes with the name of the global string with its text (a
+  // spell failure only says its reason under ERR_SPELL_FAILED_S), so the next /ia datos says
+  // which one it was; read once per text (still named after the string is gone), none when
+  // no string has it. It is not taken for routine.
+  const named = run(ids + `
+    SPELL_FAILED_FOREVER_TEST = "You can't do that yet"
+    ERR_FOREVER_MARKED = "|cffff0000Marked failure|r"
+  `, `
+    FIRE("UI_ERROR_MESSAGE", 8, "You can't do that yet")
+    SPELL_FAILED_FOREVER_TEST = nil
+    FIRE("UI_ERROR_MESSAGE", 8, "You can't do that yet")
+    FIRE("UI_ERROR_MESSAGE", 8, "You are not mounted.")
+    FIRE("UI_ERROR_MESSAGE", 99, "Marked failure")
+    FIRE("UI_ERROR_MESSAGE", 99, "No such string anywhere")
+  `);
+  assert.deepEqual(named.map((e) => [e.text, e.id ?? null, e.name ?? null]), [
+    ['No such string anywhere', null, null],
+    ['Marked failure', null, 'ERR_FOREVER_MARKED'],
+    ['You are not mounted.', 'ERR_SPELL_FAILED_S', 'SPELL_FAILED_NOT_MOUNTED'],
+    ["You can't do that yet", 'ERR_SPELL_FAILED_S', 'SPELL_FAILED_FOREVER_TEST'],
+  ]);
+
   // Kept errors still dedupe and stop at 5, routine ones in between taking no slot.
   const kept = run(ids, `
     for i = 1, 7 do

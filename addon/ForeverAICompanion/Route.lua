@@ -330,14 +330,19 @@ end
 
 -- The quest log ------------------------------------------------------------------
 
--- The game's trivial range and the one difficulty rule (QuestHelp.Band).
+-- The game's trivial range (where the experience starts to drop), the grey
+-- level and the one difficulty rule (QuestHelp.Band).
 local function trivialRange()
   if ns.QuestHelp and ns.QuestHelp.TrivialRange then return (ns.QuestHelp.TrivialRange()) end
   return 8
 end
+local function greyLevel(plevel)
+  if ns.QuestHelp and ns.QuestHelp.GreyLevel then return ns.QuestHelp.GreyLevel(plevel) end
+  return (num(plevel) or num(safe(UnitLevel, "player")) or 1) - 9
+end
 local function isGrey(qlevel, plevel)
   if ns.QuestHelp and ns.QuestHelp.IsGrey then return ns.QuestHelp.IsGrey(qlevel, plevel) end
-  return num(qlevel) ~= nil and qlevel > 0 and (plevel or 1) - qlevel > 8
+  return num(qlevel) ~= nil and qlevel > 0 and qlevel <= greyLevel(plevel)
 end
 
 -- The quests in the log: questID -> { id, title, level, header, complete,
@@ -457,18 +462,27 @@ local function leftOutWhy(kind, grey, opts)
 end
 
 -- Experience estimated from a quest's level, for one the game hasn't given a
--- number for yet: 20 x level + 2 x level^2 (about 400 at 10, 2,400 at 30,
--- 4,950 at 45, 8,400 at 60), reduced like the game reduces a trivial (grey)
--- quest: the first level past the trivial range 80%, then 60%, 40%, 20%, and
--- 10% from the fifth on. Grey is the one rule (QuestHelp.Band).
+-- number for yet: XP_BASE x (20 x level + 2 x level^2). On the owner's client
+-- (/ia datos, GetQuestLogRewardXP) eleven ordinary quests of levels 43 to 50
+-- at full experience gave 0.78 to 0.79 of 20 x level + 2 x level^2 (43:
+-- 3,600; 45: 3,900; 48: 4,400; 50: 4,700).
+-- Reduced by how many levels below the character it is past the game's
+-- trivial range (QuestHelp.TrivialRange), not by grey: at level 48 with a
+-- range of 5, level 42 (1 past) gave 80% (2,750), 40, 39 and 38 (3 to 5
+-- past) about half (1,600, 1,500, 1,450). XP_PAST_TRIVIAL: 1 past 80%, 2
+-- past 60% (between the two), 3 or more 50%. Nothing is known about quests
+-- more than 10 levels below.
+Route.XP_BASE = 0.79
+Route.XP_PAST_TRIVIAL = { 0.8, 0.6, 0.5 }
 function Route.EstimateXp(questLevel, playerLevel)
   local l = num(questLevel)
   if not l or l < 1 then return nil end
-  local xp = 20 * l + 2 * l * l
+  local xp = (20 * l + 2 * l * l) * Route.XP_BASE
   local p = num(playerLevel) or num(safe(UnitLevel, "player")) or l
-  if isGrey(l, p) then
-    local past = math.max(1, (p - l) - trivialRange())
-    xp = xp * (past >= 5 and 0.1 or (1 - 0.2 * past))
+  local past = floor((p - l) - trivialRange())
+  if past >= 1 then
+    local cut = Route.XP_PAST_TRIVIAL
+    xp = xp * cut[math.min(past, #cut)]
   end
   return floor(xp / 5 + 0.5) * 5
 end
@@ -954,8 +968,14 @@ function Route:Build(yield)
   -- Chains (QuestHelp:Opens): the follow-ups a hand-in of this plan would
   -- open, that would then pass every check (their other prerequisites done
   -- or handed in too, the level limit, the options, a giver known), as
-  -- predicted pick-ups after that hand-in; and theirs (CHAIN_DEPTH).
-  local predicted = {}
+  -- predicted pick-ups after that hand-in; and theirs (CHAIN_DEPTH). The
+  -- ones left out, with why (CHAIN_LEFT_KEPT at most), for the diagnostics.
+  local predicted, chainLeftOut, chainOut = {}, {}, {}
+  local function chainLeft(row, from, why)
+    if chainOut[row.id] or #chainLeftOut >= Route.CHAIN_LEFT_KEPT then return end
+    chainOut[row.id] = true
+    chainLeftOut[#chainLeftOut + 1] = { q = row.id, title = row.name, level = row.level, from = from, why = why }
+  end
   if help and ns.QuestHelp.Opens then
     local frontier = {}
     for _, s in ipairs(stops) do
@@ -984,6 +1004,8 @@ function Route:Build(yield)
             st.predicted, st.afterTurnin, st.opener, st.depth = true, "t" .. e.from, e.from, depth
             add(st)
             nextF[#nextF + 1] = row.id
+          else
+            chainLeft(row, e.from, why or "no place")
           end
         end
       end
@@ -1010,7 +1032,8 @@ function Route:Build(yield)
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
     level = level, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats,
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
-    professionSkipped = #professionSkipped > 0 and professionSkipped or nil }
+    professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
+    chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil }
 end
 
 -- Two hours ---------------------------------------------------------------------------
@@ -1047,6 +1070,7 @@ Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at 
 Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute
 Route.DRY_SHARE = 0.5         -- a plan under this share of the horizon: the continent runs dry
 Route.CHAIN_DEPTH = 2         -- follow-ups predicted: those a hand-in opens, and theirs
+Route.CHAIN_LEFT_KEPT = 10    -- follow-ups the plan leaves out, kept for the diagnostics at most
 Route.AI_WORSE = 0.2          -- the AI's order is kept unless it gives this much less experience per hour
 Route.POOL_MAX = 150          -- quests to pick up weighed for a plan at most (QuestHelp:ZoneOutlook)
 Route.POOL_MAX_OTHER = 100    -- ...and on the other continent, reached by a crossing (nearest the character's level first)
@@ -3870,6 +3894,7 @@ function Route:NewPlan(built, yield)
     excluded = excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
     levelCap = num(self:Option("levelCap")) or 0,
     professionSkipped = built.professionSkipped,
+    chainLeftOut = built.chainLeftOut,
     horizon = Route.HORIZON_MINUTES, speed = speed, riding = riding,
   }
   -- The quest log as it was for this plan (r.quests grows as quests are
@@ -4607,9 +4632,11 @@ end
 -- date: it says so and offers to plan again, and keeps going meanwhile (the
 -- abandoned quest's steps are marked gone). It never plans again by itself.
 
-local function markStale(r, why, detail)
+-- reason: for a quest picked up ("accepted"), why the route leaves it out
+-- when known (Route:AddQuest), so the note can say what would include it.
+local function markStale(r, why, detail, reason)
   if r.stale then return end
-  r.stale = { why = why, detail = detail, at = now() }
+  r.stale = { why = why, detail = detail, reason = reason, at = now() }
 end
 
 local pendingRemoval = {}
@@ -4645,17 +4672,23 @@ function Route:OnLogChanged(newLevel)
         else
           r.pickedUpForLater = (r.pickedUpForLater or 0) + 1
         end
-      elseif resort and self:AddQuest(r, q) then
-        added = true
-        r.added = r.added or {}
-        r.added[#r.added + 1] = q.title
-      elseif resort and inRoute then
-        r.notAdded = r.notAdded or {}
-        r.notAdded[#r.notAdded + 1] = q.title
-      elseif inRoute then
-        r.pickedUp = (r.pickedUp or 0) + 1
       else
-        markStale(r, "accepted", q.title)
+        local joined, why = false, nil
+        if resort then joined, why = self:AddQuest(r, q) end
+        if joined then
+          added = true
+          r.added = r.added or {}
+          r.added[#r.added + 1] = q.title
+        elseif resort and inRoute then
+          r.notAdded = r.notAdded or {}
+          r.notAdded[#r.notAdded + 1] = q.title
+        elseif inRoute then
+          r.pickedUp = (r.pickedUp or 0) + 1
+        else
+          -- Re-sorting off (AddQuest not asked): the options alone say why.
+          if not resort then why = self:OptionsLeaveOut(q) end
+          markStale(r, "accepted", q.title, why)
+        end
       end
     end
   end
@@ -5070,20 +5103,36 @@ function Route:Resort(trigger)
   return true
 end
 
+-- Why the route's options leave a quest of the log out, or nil: "failed",
+-- its group kind ("group", "elite", "dungeon", "raid") with that option off,
+-- "grey" with grey quests off (a complete quest is handed in whatever its
+-- colour), "levelCap" above the level limit (unless complete), as at planning.
+function Route:OptionsLeaveOut(q, level)
+  if q.failed then return "failed" end
+  level = num(level) or num(safe(UnitLevel, "player")) or 1
+  local opts = { group = self:Option("group"), grey = self:Option("grey") }
+  local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
+  local grey = not q.complete and isGrey(q.level, level)
+  local why = leftOutWhy(kind, grey, opts)
+  if why then return why end
+  local cap = num(self:Option("levelCap")) or 0
+  local rel = q.level and q.level > 0 and q.level - level or 0
+  if not q.complete and cap > 0 and rel > cap then return "levelCap" end
+  return nil
+end
+
 -- A quest picked up after the plan: its objective (and its turn-in, when
 -- known) join the route under the same rules as the plan's stops (not left
 -- out by the options; this continent; one of the route's zones or the
--- current one; MAX_STOPS). Returns true when something was added.
+-- current one; MAX_STOPS). Returns true when something was added, else
+-- false and why: a reason of Route:OptionsLeaveOut, "elsewhere" (not in the
+-- route's zones or on its continent), "full" (MAX_STOPS) or "none" (nothing
+-- could be placed).
 function Route:AddQuest(r, q)
-  local opts = { group = self:Option("group"), grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
-  local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
-  local grey = not q.complete and isGrey(q.level, level)
-  if q.failed or leftOutWhy(kind, grey, opts) then return false end
-  -- Above the level limit (unless complete): not added, like at planning.
-  local cap = num(self:Option("levelCap")) or 0
+  local why = self:OptionsLeaveOut(q, level)
+  if why then return false, why end
   local rel = q.level and q.level > 0 and q.level - level or 0
-  if not q.complete and cap > 0 and rel > cap then return false end
   local xp = rewardXp(q.id)
   local est = not xp and Route.EstimateXp(q.level, level) or nil
   local here = Route.Here()
@@ -5102,10 +5151,11 @@ function Route:AddQuest(r, q)
     if not (p and p.zone and zones[p.zone]) then return false end
     return onRoute(p)
   end
-  local new = {}
+  local new, outside = {}, false
   if not q.complete then
     local p = objectivePlace(q.id, {})
-    if not fits(p) then return false end
+    if not p then return false, "none" end
+    if not fits(p) then return false, "elsewhere" end
     local o = stop("objective", q.id, q.title, q.level, p)
     o.xp, o.xpEst, o.rel = xp or est, est and true or nil, rel
     new[#new + 1] = o
@@ -5117,8 +5167,11 @@ function Route:AddQuest(r, q)
     ts.xp, ts.xpEst, ts.rel = xp or est, est and true or nil, rel
     if q.complete then ts.complete = true end
     new[#new + 1] = ts
+  elseif t then
+    outside = true
   end
-  if #new == 0 or n + #new > self.MAX_STOPS then return false end
+  if #new == 0 then return false, outside and "elsewhere" or "none" end
+  if n + #new > self.MAX_STOPS then return false, "full" end
   for _, s in ipairs(new) do
     r.stops[s.id] = s
     r.steps[#r.steps + 1] = { kind = s.kind, stop = s.id, added = true }
@@ -5411,9 +5464,11 @@ function Route.KindIcon(kind)
   return iconCache[kind] or nil
 end
 
--- A quest level's colour, as the quest log colours it: the game's own
--- GetQuestDifficultyColor when it has it, else the same bands
--- (QuestHelp.Band): red, orange, yellow, green, grey. Returns "rrggbb".
+-- A quest level's colour, by the bands (QuestHelp.Band): red, orange,
+-- yellow, green, grey. Returns "rrggbb". Red, orange and yellow in the
+-- game's own colour (GetQuestDifficultyColor) when it gives one; green and
+-- grey always ours, as Questie draws them: the game's colour would draw a
+-- level 39 quest grey at 48, where the route and Questie call it green.
 Route.LEVEL_COLORS = { red = "ff1919", orange = "ff8040", yellow = "ffff00", green = "40bf40", grey = "808080" }
 local BAND_COLOR = { impossible = "red", verydifficult = "orange", difficult = "yellow", standard = "green", trivial = "grey" }
 function Route.LevelBand(qlevel, plevel)
@@ -5421,13 +5476,14 @@ function Route.LevelBand(qlevel, plevel)
   return isGrey(qlevel, plevel) and "grey" or "yellow"
 end
 function Route.LevelColor(qlevel)
-  if GetQuestDifficultyColor then
+  local band = Route.LevelBand(qlevel)
+  if band ~= "green" and band ~= "grey" and GetQuestDifficultyColor then
     local c = safe(GetQuestDifficultyColor, qlevel)
     if type(c) == "table" and num(c.r) and num(c.g) and num(c.b) then
       return string.format("%02x%02x%02x", floor(c.r * 255 + 0.5), floor(c.g * 255 + 0.5), floor(c.b * 255 + 0.5))
     end
   end
-  return Route.LEVEL_COLORS[Route.LevelBand(qlevel)]
+  return Route.LEVEL_COLORS[band]
 end
 
 -- "your level", "2 levels above you: harder"... A grey quest (the one rule,
@@ -5435,7 +5491,11 @@ end
 function Route.DifficultyText(rel, qlevel)
   rel = num(rel) or 0
   local grey
-  if num(qlevel) then grey = isGrey(qlevel) else grey = rel < -trivialRange() end
+  if num(qlevel) then grey = isGrey(qlevel)
+  else
+    local p = num(safe(UnitLevel, "player")) or 1
+    grey = p + rel <= greyLevel(p)
+  end
   if grey then return L.ROUTE_DIFF_GREY end
   if rel < 0 then return string.format(rel == -1 and L.ROUTE_DIFF_BELOW1 or L.ROUTE_DIFF_BELOW, -rel) end
   if rel == 0 then return L.ROUTE_DIFF_SAME end
@@ -5987,7 +6047,17 @@ function Route:StaleText(r)
   r = r or self:Current()
   local s = r and r.stale
   if not s then return nil end
-  if s.why == "accepted" then return string.format(L.ROUTE_STALE_ACCEPTED, tostring(s.detail)) end
+  if s.why == "accepted" then
+    local title = tostring(s.detail)
+    local reason = s.reason
+    if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
+    if reason == "group" or reason == "elite" or reason == "dungeon" or reason == "raid" then
+      return string.format(L.ROUTE_STALE_ACCEPTED_GROUP, title, L.ROUTE_OPT_GROUP)
+    end
+    if reason == "levelCap" then return string.format(L.ROUTE_STALE_ACCEPTED_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
+    if reason == "failed" then return string.format(L.ROUTE_STALE_ACCEPTED_FAILED, title) end
+    return string.format(L.ROUTE_STALE_ACCEPTED, title)
+  end
   if s.why == "abandoned" then return string.format(L.ROUTE_STALE_ABANDONED, tostring(s.detail)) end
   if s.why == "level" then return string.format(L.ROUTE_STALE_LEVEL, tonumber(s.detail) or 0) end
   return L.ROUTE_STALE
@@ -6013,6 +6083,34 @@ function Route:SourceText(r)
   return text
 end
 
+-- The colours the game (GetQuestDifficultyColor) and Questie
+-- (QuestHelp.QuestieColor) give a quest at the grey level and one above, as
+-- "38: game 0.50 0.50 0.50, questie 0.75 0.75 0.75; 39: ...", "none" for a
+-- colour that can't be read.
+function Route.GreyCheck(grey)
+  grey = num(grey)
+  if not grey then return nil end
+  local function rgb(r, g, b)
+    if num(r) and num(g) and num(b) then return string.format("%.2f %.2f %.2f", r, g, b) end
+    return "none"
+  end
+  local parts = {}
+  for _, l in ipairs({ grey, grey + 1 }) do
+    local game = "none"
+    if GetQuestDifficultyColor then
+      local c = safe(GetQuestDifficultyColor, l)
+      if type(c) == "table" then game = rgb(c.r, c.g, c.b) end
+    end
+    local questie = "none"
+    if ns.QuestHelp and ns.QuestHelp.QuestieColor then
+      local ok, r, g, b = pcall(ns.QuestHelp.QuestieColor, l)
+      if ok then questie = rgb(r, g, b) end
+    end
+    parts[#parts + 1] = string.format("%d: game %s, questie %s", l, game, questie)
+  end
+  return table.concat(parts, "; ")
+end
+
 -- Diagnostics: for /ia datos (Collect:Snapshot) and /ia status.
 function Route:Diagnostics()
   local r = self:Current()
@@ -6034,7 +6132,8 @@ function Route:Diagnostics()
   d.plan = {
     source = r.source, steps = total, done = done, plannedAt = date("%Y-%m-%d %H:%M", r.plannedAt or 0),
     dropped = r.dropped, ai = r.ai and (r.ai.state .. (r.ai.error and (": " .. r.ai.error) or "")) or nil,
-    stale = r.stale and r.stale.why or nil, questieAtPlan = r.questie,
+    stale = r.stale and (r.stale.reason and string.format("%s (%s)", tostring(r.stale.why), tostring(r.stale.reason)) or r.stale.why) or nil,
+    questieAtPlan = r.questie,
     resorted = r.resorted and string.format("%s %s, %d moved", date("%H:%M", r.resorted.at or 0), tostring(r.resorted.trigger), r.resorted.moved or 0) or nil,
   }
   d.resort = self:Option("resort")
@@ -6042,7 +6141,12 @@ function Route:Diagnostics()
   if ns.QuestHelp and ns.QuestHelp.TrivialRange then
     local range, from = ns.QuestHelp.TrivialRange()
     d.trivialRange, d.trivialFrom = range, from
-    d.gameColour = GetQuestDifficultyColor ~= nil
+  end
+  -- The grey level, and the colours the game and Questie give at it and
+  -- one above, to see whether Questie agrees with the rule (Route.GreyCheck).
+  if ns.QuestHelp and ns.QuestHelp.GreyLevel then
+    d.greyLevel = ns.QuestHelp.GreyLevel()
+    d.greyCheck = Route.GreyCheck(d.greyLevel)
   end
   d.tooHard = r.excluded and r.excluded.hard or 0
   -- The first stops of the order with their worth, to understand an order.
@@ -6098,6 +6202,14 @@ function Route:Diagnostics()
     end
   end
   if r.chainDropped then d.chainDropped = table.concat(r.chainDropped, ", ") end
+  -- Follow-ups a planned hand-in opens that the plan left out, and why.
+  if type(r.chainLeftOut) == "table" and #r.chainLeftOut > 0 then
+    d.chainLeftOut = {}
+    for _, e in ipairs(r.chainLeftOut) do
+      d.chainLeftOut[#d.chainLeftOut + 1] = string.format("%s %s (%s) after %s: %s", tostring(e.q), tostring(e.title), tostring(e.level or "?"),
+        tostring(e.from), tostring(e.why))
+    end
+  end
   if r.changed then
     local parts = {}
     local b = type(r.changed.better) == "table" and r.changed.better

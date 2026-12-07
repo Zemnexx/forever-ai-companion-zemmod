@@ -183,6 +183,75 @@ test('chains: confirmed by the game after the hand-in, or dropped with a note (a
   assert.match(es.notes, /No se ofreció tras su entrega, quitada: Buzzed Again, Gettin' Buzzed\./);
 });
 
+// The owner's client at level 48 (/ia datos): the game's trivial range is 5 and its own
+// colour draws a level 39 quest grey, while Questie draws 39 green and 38 grey. The camp's
+// hand-in opens "The Big Payback" (39) and a level 38 quest.
+const OWNER48 = `
+  UnitQuestTrivialLevelRange = function() return 5 end
+  QuestDifficultyColors = { trivial = { r = 0.5, g = 0.5, b = 0.5 }, standard = { r = 0.25, g = 0.75, b = 0.25 } }
+  GetQuestDifficultyColor = function(level) if level <= 39 then return QuestDifficultyColors.trivial end return QuestDifficultyColors.standard end
+  OFFER(95326, "The Big Payback", 39, 8700, { preQuestSingle = { 700 } })
+  OFFER(95327, "Small Change", 38, 8700, { preQuestSingle = { 700 } })
+  QUESTS[95326].requiredLevel, QUESTS[95327].requiredLevel = 35, 34
+`;
+
+test('grey as the player sees it (level 48): a level 39 follow-up is predicted with "Grey quests" off and drawn green; a level 38 one is left out and listed', () => {
+  const out = json(`
+    local predicted = {}
+    for _, s in ipairs(ns.Route:Build().stops) do if s.predicted then predicted[#predicted + 1] = s.id end end
+    table.sort(predicted)
+    local r = PLAN(true)
+    local d = ns.Route:Diagnostics()
+    local a = { predicted = predicted, after = r.stops.p95326 and r.stops.p95326.afterTurnin or false, xp = r.stops.p95326 and r.stops.p95326.xp or false,
+      small = r.stops.p95327 ~= nil, leftOut = d.chainLeftOut or false, green = ns.Route.LevelColor(39), grey = ns.Route.LevelColor(38),
+      greyLevel = d.greyLevel, check = d.greyCheck }
+    -- Questie not loaded at all.
+    Questie, QuestieLoader = nil, nil
+    a.noQuestie = ns.Route:Diagnostics().greyCheck
+    RESULT = ns.Json.Encode(a)`, {}, CAMP + OWNER48);
+  assert.deepEqual(out.predicted, ['p701', 'p702', 'p95326']);
+  assert.equal(out.after, 't700', 'after the hand-in that opens it');
+  assert.equal(out.xp, 1510, 'estimated: four levels past the trivial range of 5, half');
+  assert.equal(out.small, false);
+  assert.deepEqual(out.leftOut, ['95327 Small Change (38) after 700: grey']);
+  assert.equal(out.green, '40bf40', 'green, as Questie draws it, though the game\'s colour says grey');
+  assert.equal(out.grey, '808080');
+  assert.equal(out.greyLevel, 38);
+  assert.equal(out.check, '38: game 0.50 0.50 0.50, questie none; 39: game 0.50 0.50 0.50, questie none');
+  assert.equal(out.noQuestie, out.check);
+});
+
+test('a quest picked up that the route leaves out: the note says which option includes it, in both languages, with re-sorting on or off', () => {
+  const run = (locale, resort) => json(`
+    ns.Route:SetOption("resort", ${resort})
+    local r = PLAN(true)
+    ACCEPT(95327, "Small Change", 38)
+    local a = { grey = ns.Route:StaleText(r), diag = ns.Route:Diagnostics().plan.stale }
+    -- Above the level limit (+2 by default).
+    r.stale = nil
+    ACCEPT(96001, "Far Too Hard", 51)
+    a.cap = ns.Route:StaleText(r)
+    -- A group quest (the game's tag).
+    r.stale = nil
+    TAGS[96002] = { tagID = 1 }
+    ACCEPT(96002, "Bring Friends", 48)
+    a.group = ns.Route:StaleText(r)
+    a.groupDiag = ns.Route:Diagnostics().plan.stale
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + OWNER48);
+  for (const resort of [true, false]) {
+    const en = run('enUS', resort);
+    assert.equal(en.grey, 'Out of date: you picked up Small Change, a grey quest. The route leaves grey quests out: turn on "Grey quests" in the route\'s options and plan again to include it.', String(resort));
+    assert.equal(en.diag, 'accepted (grey)');
+    assert.equal(en.cap, 'Out of date: you picked up Far Too Hard, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it.');
+    assert.equal(en.group, 'Out of date: you picked up Bring Friends. The route leaves quests of its kind out: turn on "Group, elite, dungeon and raid quests" in the route\'s options and plan again to include it.');
+    assert.equal(en.groupDiag, 'accepted (group)');
+  }
+  const es = run('esES', true);
+  assert.equal(es.grey, 'Desactualizada: recogiste Small Change, una misión gris. La ruta deja fuera las misiones grises: activa "Misiones grises" en las opciones de la ruta y planea de nuevo para incluirla.');
+  assert.equal(es.cap, 'Desactualizada: recogiste Far Too Hard, por encima del límite de "Misiones más difíciles de la ruta". Sube el límite y planea de nuevo para incluirla.');
+  assert.equal(es.group, 'Desactualizada: recogiste Bring Friends. La ruta deja fuera las misiones de su tipo: activa "Misiones de grupo, élite, mazmorra y banda" en las opciones de la ruta y planea de nuevo para incluirla.');
+});
+
 test('the pool: the eighth best is in it from anywhere on the continent, the same set from two places', () => {
   const out = json(`
     ns.Route.POOL_MAX = 8

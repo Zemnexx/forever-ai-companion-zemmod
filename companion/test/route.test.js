@@ -566,8 +566,8 @@ test('step details: what to do, where, and how to get there, for every kind of s
   assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.', '900 XP', 'Level 25: your level.']);
   assert.deepEqual(turnin.where, ['Where: Ashenvale (60, 50)', 'From you: 400 yd to the east']);
   assert.equal(turnin.how, 'On foot: 400 yd to the east.');
-  // QuestieDB gives no experience: estimated from the level, and said so.
-  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 1,750 XP', 'Level 25: your level.']);
+  // QuestieDB gives no experience: estimated from the level (0.79 x 1,750), and said so.
+  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 1,385 XP', 'Level 25: your level.']);
   assert.deepEqual(fly.what, ['Fly from the flight master at Splintertree Post, Ashenvale to Crossroads, The Barrens.']);
   assert.equal(fly.how, 'Go to the flight master at Splintertree Post, Ashenvale (566 yd to the south-east) and fly to Crossroads, The Barrens.');
   // (From the step before it: Kuray'bin.)
@@ -1080,14 +1080,14 @@ test('the level limit: +1, +2 (default), +3 or any; a complete quest is always h
     local r = PLAN(true)
     a.left = ns.Route:ExcludedText(r)
     RESULT = ns.Json.Encode(a)`);
-  // Grey (37 and under at 45) is a separate reason, as before.
+  // Grey (35 and under at 45: the grey level) is a separate reason, as before; 36 is green.
   const [c1, c2, c3, any, byDefault] = out.list;
-  assert.deepEqual(c1, { cap: '1', hard: 5, grey: 2, levels: [41, 44, 45, 45, 46, 46, 50], done: true });
-  assert.deepEqual(c2, { cap: '2', hard: 3, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 50], done: true });
-  assert.deepEqual(c3, { cap: '3', hard: 2, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 48, 50], done: true });
-  assert.deepEqual(any, { cap: '0', hard: 0, grey: 2, levels: [41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 50], done: true });
+  assert.deepEqual(c1, { cap: '1', hard: 5, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 50], done: true });
+  assert.deepEqual(c2, { cap: '2', hard: 3, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 50], done: true });
+  assert.deepEqual(c3, { cap: '3', hard: 2, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 50], done: true });
+  assert.deepEqual(any, { cap: '0', hard: 0, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 50], done: true });
   assert.equal(byDefault.hard, 3, 'the default is +2');
-  assert.equal(out.left, 'Left out: 3 too hard for now, 2 grey.');
+  assert.equal(out.left, 'Left out: 3 too hard for now, 1 grey.');
 });
 
 test('the time model on fixed numbers: the work at each stop, a leg on foot, and the experience estimate', () => {
@@ -1113,9 +1113,19 @@ test('the time model on fixed numbers: the work at each stop, a leg on foot, and
   assert.ok(near(out.w[5], 1), 'no target known: TALK_MIN');
   // 400 yd on foot: ROAD_FACTOR x 400 / RUN_YPS.
   assert.ok(near(out.leg, 400 * 1.2 / 7 / 60), String(out.leg));
-  // Reduced only once grey (the game's trivial range; 8 here, the default): 7 below is not yet,
-  // 15 below is (10%). Without a level given, the character's (25 here).
-  assert.deepEqual(out.xp, [4950, 2400, 2400, 240, 40]);
+  // 0.79 of 20 x level + 2 x level^2 (XP_BASE), reduced only past the game's trivial range
+  // (8 here, the default): 7 below is not yet, 15 below is (7 past: 50%). Without a level
+  // given, the character's (25 here).
+  assert.deepEqual(out.xp, [3910, 1895, 1895, 950, 160]);
+});
+
+test('the experience estimate on the owner\'s numbers (level 48, trivial range 5): full, 80% one level past the range, half from three past', () => {
+  const out = json(`
+    UnitQuestTrivialLevelRange = function() return 5 end
+    local E = ns.Route.EstimateXp
+    RESULT = ns.Json.Encode({ E(48, 48), E(43, 48), E(42, 48), E(41, 48), E(40, 48), E(39, 48), E(38, 48), E(45, 45) })`);
+  // The game gave 4,400 at 48, 2,750 at 42, 1,600 at 40, 1,500 at 39 and 1,450 at 38; 3,900 at 45 for a level 45 character.
+  assert.deepEqual(out, [4400, 3600, 2760, 1980, 1580, 1510, 1440, 3910]);
 });
 
 test('experience per minute decides what fits under the caps and the horizon; an area stays together', () => {
@@ -1172,20 +1182,23 @@ test('levels in the quest log\'s colours, and the difficulty in words, in both l
     local R = ns.Route
     LEVEL = 45
     local bands = {}
-    for _, l in ipairs({ 50, 49, 48, 47, 45, 43, 42, 37, 36 }) do bands[#bands + 1] = l .. ":" .. R.LevelBand(l) .. ":" .. R.LevelColor(l) end
-    -- The game's own colour when it gives one.
+    for _, l in ipairs({ 50, 49, 48, 47, 45, 43, 42, 37, 36, 35 }) do bands[#bands + 1] = l .. ":" .. R.LevelBand(l) .. ":" .. R.LevelColor(l) end
+    -- The game's own colour when it gives one, for red, orange and yellow; green and grey stay ours.
     GetQuestDifficultyColor = function() return { r = 1, g = 0.5, b = 0.25 } end
-    local game = R.LevelColor(48)
+    local game, green, grey = R.LevelColor(48), R.LevelColor(36), R.LevelColor(35)
     local words = {}
-    for _, rel in ipairs({ -9, -3, -1, 0, 1, 2, 3 }) do words[#words + 1] = R.DifficultyText(rel) end
-    RESULT = ns.Json.Encode({ bands = bands, game = game, words = words })`);
+    for _, rel in ipairs({ -10, -9, -3, -1, 0, 1, 2, 3 }) do words[#words + 1] = R.DifficultyText(rel) end
+    RESULT = ns.Json.Encode({ bands = bands, game = game, green = green, grey = grey, words = words })`);
+  // Grey at and below the grey level (35 at 45).
   assert.deepEqual(out.bands, [
     '50:red:ff1919', '49:orange:ff8040', '48:orange:ff8040', '47:yellow:ffff00', '45:yellow:ffff00',
-    '43:yellow:ffff00', '42:yellow:ffff00', '37:green:40bf40', '36:grey:808080',
+    '43:yellow:ffff00', '42:yellow:ffff00', '37:green:40bf40', '36:green:40bf40', '35:grey:808080',
   ]);
   assert.equal(out.game, 'ff8040');
+  assert.equal(out.green, '40bf40');
+  assert.equal(out.grey, '808080');
   assert.deepEqual(out.words, [
-    'far below you: little experience', '3 levels below you: easy', '1 level below you: easy', 'your level',
+    'far below you: little experience', '9 levels below you: easy', '3 levels below you: easy', '1 level below you: easy', 'your level',
     '1 level above you: a little harder', '2 levels above you: harder', '3 levels above you: hard',
   ]);
   const es = json(`RESULT = ns.Json.Encode({ ns.Route.DifficultyText(0), ns.Route.DifficultyText(2), ns.Route.DifficultyText(-1) })`, { LOCALE: 'esES' });
@@ -1415,79 +1428,127 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
   assert.deepEqual(db.withOptions, [3, [12, 25, 25]]);
 });
 
-// Grey quests: one rule, the game's ------------------------------------------------------
+// Grey quests: one rule, what the player sees ---------------------------------------------
+// Grey at and below the grey level (QuestHelp.GreyLevel, the classic rule Questie draws by);
+// the game's trivial range only says where the experience starts to drop.
 
-// Level 46; a level 39 quest in the log and one to pick up in Ashenvale; a complete one at 39.
+test('grey: the grey level, by the classic rule (38 at 48)', () => {
+  const out = json(`
+    local G = ns.QuestHelp.GreyLevel
+    LEVEL = 48
+    RESULT = ns.Json.Encode({ G(48), G(46), G(45), G(30), G(10), G(5), G(60), G() })`);
+  assert.deepEqual(out, [38, 36, 35, 22, 4, 0, 51, 38], 'the last: the character\'s level by default');
+});
+
+// Level 46 (grey level 36); a level 36 quest in the log and one to pick up in Ashenvale; a
+// complete one at 36; and one to pick up at 37, just above the grey level.
 const GREY = (setup) => `
   LEVEL = 46
   ${setup}
-  QUESTS[6000] = { name = "Ghost-o-plasm Round Up", zoneOrSort = 331, questLevel = 39, requiredLevel = 35, requiredRaces = 0, startedBy = { { 901 } } }
+  QUESTS[6000] = { name = "Ghost-o-plasm Round Up", zoneOrSort = 331, questLevel = 36, requiredLevel = 32, requiredRaces = 0, startedBy = { { 901 } } }
+  QUESTS[6003] = { name = "Just Green", zoneOrSort = 331, questLevel = 37, requiredLevel = 33, requiredRaces = 0, startedBy = { { 901 } } }
 `;
 const GREY_LOG = `
-  ADD_QUEST(6001, "Old Errand At 39", 1440, 0.55, 0.5, false, 39)
-  ADD_QUEST(6002, "Done At 39", 1440, 0.56, 0.5, true, 39)
+  ADD_QUEST(6001, "Old Errand At 36", 1440, 0.55, 0.5, false, 36)
+  ADD_QUEST(6002, "Done At 36", 1440, 0.56, 0.5, true, 36)
 `;
 const greyRun = (setup, script, globals) => runLua(GREY(setup) + BOOT + GREY_LOG + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+// Is a quest offered in the chat's list, and in the zone outlook's rows for Ashenvale?
+const OFFERED = `
+  local function offered(id)
+    for _, z in ipairs(ns.QuestHelp:Snapshot().availableQuests or {}) do for _, q in ipairs(z.quests or {}) do if q.id == id then return true end end end
+    return false
+  end
+  local function inOutlook(id)
+    local z = (ns.QuestHelp:ZoneOutlook(nil, { Ashenvale = true }, {}) or {}).Ashenvale
+    for _, row in ipairs(z and z.rows or {}) do if row.id == id then return true end end
+    return false
+  end
+`;
 
-test('grey: a client whose trivial range is 6 (level 46): a level 39 quest is grey everywhere, left out with the option off', () => {
-  const out = JSON.parse(greyRun('UnitQuestTrivialLevelRange = function() return 6 end', `
+test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out with the option off; one level above is green everywhere', () => {
+  const out = JSON.parse(greyRun('UnitQuestTrivialLevelRange = function() return 6 end', OFFERED + `
     local r = PLAN(true)
-    local snap = ns.QuestHelp:Snapshot()
-    local offered = false
-    for _, z in ipairs(snap.availableQuests or {}) do for _, q in ipairs(z.quests or {}) do if q.id == 6000 then offered = true end end end
-    local a = { o6001 = r.stops.o6001 ~= nil, t6002 = r.stops.t6002 ~= nil, p6000 = r.stops.p6000 ~= nil, grey = r.excluded.grey,
-      chat = offered, outlook = (ns.QuestHelp:ZoneOutlook(nil, { Ashenvale = true }, {}) or {}).Ashenvale,
-      band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39), xp = ns.Route.EstimateXp(39, 46) }
+    local a = { o6001 = r.stops.o6001 ~= nil, t6002 = r.stops.t6002 ~= nil, p6000 = r.stops.p6000 ~= nil, p6003 = r.stops.p6003 ~= nil,
+      grey = r.excluded.grey, chat = offered(6000), chatGreen = offered(6003), outlook = inOutlook(6000), outlookGreen = inOutlook(6003),
+      band = ns.Route.LevelBand(36), bandGreen = ns.Route.LevelBand(37), words = ns.Route.DifficultyText(-10, 36),
+      wordsGreen = ns.Route.DifficultyText(-9, 37), xp = ns.Route.EstimateXp(36, 46) }
     local d = ns.Route:Diagnostics()
-    a.range, a.from = d.trivialRange, d.trivialFrom
+    a.range, a.from, a.greyLevel = d.trivialRange, d.trivialFrom, d.greyLevel
     -- With the option on: kept, and drawn grey.
     ns.Route:SetOption("grey", true)
     r = PLAN(true)
     a.on = r.stops.o6001 ~= nil
-    a.color = ns.Route.LevelColor(39)
+    a.color = ns.Route.LevelColor(36)
     RESULT = ns.Json.Encode(a)`));
   assert.equal(out.o6001, false, 'left out with the option off');
   assert.equal(out.t6002, true, 'a complete quest is handed in whatever its colour');
   assert.equal(out.p6000, false);
   assert.equal(out.chat, false, 'the chat\'s list of quests to pick up agrees');
-  assert.equal(out.outlook, undefined, 'nothing to pick up in Ashenvale for the zone outlook either');
+  assert.equal(out.outlook, false, 'and the zone outlook');
   assert.equal(out.band, 'grey');
   assert.equal(out.words, 'far below you: little experience');
-  assert.equal(out.xp, 3060, 'the first level past the trivial range: 80% of 3,825');
+  assert.equal(out.p6003, true, 'one level above the grey level: green, in the plan');
+  assert.equal(out.chatGreen, true);
+  assert.equal(out.outlookGreen, true);
+  assert.equal(out.bandGreen, 'green');
+  assert.equal(out.wordsGreen, '9 levels below you: easy');
+  assert.equal(out.xp, 1310, 'four levels past the trivial range of 6: half of 2,615');
   assert.equal(out.range, 6);
   assert.equal(out.from, 'UnitQuestTrivialLevelRange');
+  assert.equal(out.greyLevel, 36);
   assert.equal(out.on, true);
   assert.equal(out.color, '808080');
 });
 
-test('grey: without UnitQuestTrivialLevelRange the green range decides; with neither, the old default of 8', () => {
+test('grey: the trivial range (UnitQuestTrivialLevelRange, else GetQuestGreenRange, else 8) changes the experience, not grey', () => {
   const green = JSON.parse(greyRun('GetQuestGreenRange = function() return 6 end', `
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, from = d.trivialFrom, band = ns.Route.LevelBand(39) })`));
-  assert.deepEqual(green, { kept: false, from: 'GetQuestGreenRange', band: 'grey' });
-  const none = JSON.parse(greyRun('', `
+    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, from = d.trivialFrom, band = ns.Route.LevelBand(36), xp = ns.Route.EstimateXp(36, 46) })`));
+  assert.deepEqual(green, { kept: false, from: 'GetQuestGreenRange', band: 'grey', xp: 1310 });
+  const none = JSON.parse(greyRun('', OFFERED + `
     local r = PLAN(true)
-    local snap = ns.QuestHelp:Snapshot()
-    local offered = false
-    for _, z in ipairs(snap.availableQuests or {}) do for _, q in ipairs(z.quests or {}) do if q.id == 6000 then offered = true end end end
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, pickup = r.stops.p6000 ~= nil, chat = offered, from = d.trivialFrom, range = d.trivialRange,
-      band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39) })`));
-  // 7 below, within a range of 8: green, kept, offered.
-  assert.deepEqual(none, { kept: true, pickup: true, chat: true, from: 'default', range: 8, band: 'green', words: '7 levels below you: easy' });
+    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, pickup = r.stops.p6000 ~= nil, chat = offered(6000), from = d.trivialFrom, range = d.trivialRange,
+      band = ns.Route.LevelBand(36), words = ns.Route.DifficultyText(-10, 36), xp = ns.Route.EstimateXp(36, 46), green = r.stops.p6003 ~= nil })`));
+  // 10 below, within a range of 8 or not, grey all the same; two levels past the range: 60%.
+  assert.deepEqual(none, { kept: false, pickup: false, chat: false, from: 'default', range: 8, band: 'grey', words: 'far below you: little experience',
+    xp: 1570, green: true });
 });
 
-test('grey: where the game draws a quest in its trivial colour, that is grey, whatever the ranges say', () => {
-  const out = JSON.parse(greyRun(`
+test('grey: the game\'s own colour no longer decides; the diagnostics show it and Questie\'s at the grey level and one above', () => {
+  const game = `
     GetQuestGreenRange = function() return 8 end
     QuestDifficultyColors = { trivial = { r = 0.5, g = 0.5, b = 0.5 }, standard = { r = 0.25, g = 0.75, b = 0.25 } }
-    GetQuestDifficultyColor = function(level) if level <= 39 then return QuestDifficultyColors.trivial end return QuestDifficultyColors.standard end
-  `, `
+    GetQuestDifficultyColor = function(level) if level <= 37 then return QuestDifficultyColors.trivial end return QuestDifficultyColors.standard end
+  `;
+  const out = JSON.parse(greyRun(game, `
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, band = ns.Route.LevelBand(39), words = ns.Route.DifficultyText(-7, 39), colour = ns.Route.LevelColor(39),
-      game = ns.Route:Diagnostics().gameColour })`));
-  assert.deepEqual(out, { kept: false, band: 'grey', words: 'far below you: little experience', colour: '808080', game: true });
+    local d = ns.Route:Diagnostics()
+    local a = { green = r.stops.p6003 ~= nil, grey = r.stops.o6001 ~= nil, band = ns.Route.LevelBand(37), words = ns.Route.DifficultyText(-9, 37),
+      colour = ns.Route.LevelColor(37), greyLevel = d.greyLevel, check = d.greyCheck, gameColour = d.gameColour or false }
+    -- Questie's QuestieLib, as Questie has it (a method: called with the module).
+    local lib = {}
+    function lib:GetDifficultyColorPercent(level)
+      assert(self == lib)
+      if level <= 36 then return 0.75, 0.75, 0.75 end
+      return 0.25, 0.75, 0.25
+    end
+    local import = QuestieLoader.ImportModule
+    QuestieLoader.ImportModule = function(loader, name) if name == "QuestieLib" then return lib end return import(loader, name) end
+    a.questie = ns.Route:Diagnostics().greyCheck
+    -- One that fails, and a client without the game's colour.
+    function lib:GetDifficultyColorPercent() error("boom") end
+    GetQuestDifficultyColor = nil
+    a.neither = ns.Route:Diagnostics().greyCheck
+    RESULT = ns.Json.Encode(a)`));
+  assert.deepEqual(out, {
+    green: true, grey: false, band: 'green', words: '9 levels below you: easy', colour: '40bf40', greyLevel: 36, gameColour: false,
+    check: '36: game 0.50 0.50 0.50, questie none; 37: game 0.50 0.50 0.50, questie none',
+    questie: '36: game 0.50 0.50 0.50, questie 0.75 0.75 0.75; 37: game 0.50 0.50 0.50, questie 0.25 0.75 0.25',
+    neither: '36: game none, questie none; 37: game none, questie none',
+  });
 });
 
 test('a flight row says where it goes first, so a cut row still shows it', () => {

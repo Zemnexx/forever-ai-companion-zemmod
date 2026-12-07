@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.14.0 (addon 1.21.2)
+## 2.14.0 (addon 1.21.3)
 
 ### Added
 
@@ -36,6 +36,15 @@ Tested against a stand-in only. In a stand-in copy of the owner's case, the plan
 - `/ia datos` names the main addon's version (`addonVersion`), shows for each zone across the sea what its way was worked out from (`outlookCheck`) and where the hearthstone is bound (`hearthPlace`), and gives the real reason a quest close by was not offered: the group, elite and dungeon option, the level limit, or the pool's bound, instead of an old "not among the 15 quests read for the zone".
 
 Tested against a stand-in, then seen in the game (`/ia datos` from 1.21.2): Stranglethorn, Riverglades, Badlands and the Hinterlands each show the way across and its minutes (the Ratchet boat, or the zeppelin from Orgrimmar), and `outlookCheck` shows every stop in them with a map position and the Eastern Kingdoms as its continent. So the guess about quests known only by their zone was wrong for these; which of the changes above fixed it is not known, since 1.21.1 did not record what it saw. The hearthstone's bind (Thunder Bluff) has its place and continent. Not known yet: how the half-rate bar feels in play.
+
+### Fixed (addon 1.21.3, from the next data out of the game)
+
+- **Grey is what you see.** In the game at level 48, the route left out "The Big Payback" (level 39), a follow-up of a hand-in it planned, and did not add it when it was picked up. The game's own functions call a level 39 quest grey at 48 (their trivial range is 5 levels), but Questie and the quest tracker draw it green and level 38 grey. The route now follows the classic grey level, as Questie does: at level 48, quests at 38 or below are grey and 39 and up are green. The level colours in the route and the difficulty words follow it too.
+- **Experience estimates follow the game's numbers.** The quest log showed ordinary quests at full experience giving 0.79 of the old estimate (level 48: 4,400), and the server cutting experience past its own range of 5 levels, not at grey: at level 48, a level 42 quest gave 80% (2,750), and quests at 40, 39 and 38 about half (1,600, 1,500, 1,450). Estimates for quests not yet in the log now use 0.79 of the old base and cut 80%, 60%, then 50% from three levels past the game's range. Nothing is known yet about quests more than 10 levels below.
+- **The note after picking up a quest the route leaves out says why.** It used to say "Plan again to include it" even when a new plan would leave it out too. For a grey quest it now names the "Grey quests" option, for a group, elite, dungeon or raid quest that option, and for a quest above the limit the "Hardest quests in the route" limit.
+- `/ia datos`: `chainLeftOut` (follow-ups a planned hand-in opens that the plan leaves out, and why), `greyLevel` and `greyCheck` (the colours the game and Questie give at the grey level and one above it, in place of `gameColour`), `plan.stale` with the reason (for example "accepted (grey)"), and for an error message the route does not know, the name of the game's string behind it (`name`), so "You can't do that yet" can be recognized later.
+
+Tested against a stand-in only. Not known yet: whether this client's Questie answers `greyCheck` (it reads "none" if not), whether the classic grey level matches Questie at other levels, and how long the one-time search for an error's name takes in the game (it reads the game's global strings once per new message).
 
 ## 2.13.0 (addon 1.20.0)
 

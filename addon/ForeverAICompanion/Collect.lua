@@ -2160,6 +2160,44 @@ local function routineError(errorType, message)
   return false
 end
 
+-- The names of the global strings whose text is this message (already
+-- cleaned), for an error that is not routine: spell failures all come as
+-- ERR_SPELL_FAILED_S with the reason as text ("You can't do that yet"), so
+-- the name says which reason it was, and the next /ia datos shows it. _G is
+-- read once per distinct text (the answer kept, "not found" too), strings
+-- only, secret values skipped. The names starting SPELL_FAILED_ or ERR_
+-- first, then by name, NAMES_KEPT at most, as "A, B"; nil when none.
+local NAMES_KEPT, NAMES_CACHED = 3, 100
+local namesFound, namesCount = {}, 0
+local function globalNames(message)
+  if type(message) ~= "string" or message == "" then return nil end
+  local known = namesFound[message]
+  if known ~= nil then return known or nil end
+  local names = {}
+  pcall(function()
+    for k, v in pairs(_G) do
+      if type(k) == "string" and type(v) == "string" and not secret(v) then
+        -- (Markup only makes a text longer: shorter ones are never cleaned.)
+        if v == message or (#v > #message and v:find("|", 1, true) and clean(v) == message) then names[#names + 1] = k end
+      end
+    end
+  end)
+  local function rank(name) return (name:find("^SPELL_FAILED_") or name:find("^ERR_")) and 0 or 1 end
+  table.sort(names, function(a, b)
+    if rank(a) ~= rank(b) then return rank(a) < rank(b) end
+    return a < b
+  end)
+  local kept = {}
+  for i = 1, math.min(#names, NAMES_KEPT) do kept[i] = names[i] end
+  local found = #kept > 0 and table.concat(kept, ", ") or false
+  -- (A session with many distinct errors starts the cache afresh.)
+  if namesCount >= NAMES_CACHED then namesFound, namesCount = {}, 0 end
+  namesFound[message] = found
+  namesCount = namesCount + 1
+  return found or nil
+end
+Collect.GlobalNames = globalNames
+
 local recentWatcher = CreateFrame and CreateFrame("Frame")
 if recentWatcher then
   pcall(recentWatcher.RegisterEvent, recentWatcher, "UI_ERROR_MESSAGE")
@@ -2175,10 +2213,12 @@ if recentWatcher then
         for i = #recent.errors, 1, -1 do
           if recent.errors[i].text == message then table.remove(recent.errors, i) end
         end
-        -- With the game's string id when it gives one, so a routine message
-        -- not known yet can be named (the next /ia datos shows it).
+        -- With the game's string id when it gives one, and the name of the
+        -- global string with its text, so a routine message not known yet
+        -- can be named (the next /ia datos shows it).
         local okId, id = pcall(errorId, errorType)
-        table.insert(recent.errors, 1, { text = message, id = okId and id or nil, at = GetTime() })
+        local okName, name = pcall(globalNames, message)
+        table.insert(recent.errors, 1, { text = message, id = okId and id or nil, name = okName and name or nil, at = GetTime() })
         while #recent.errors > ERRORS_KEPT do table.remove(recent.errors) end
       elseif event == "PLAYER_DEAD" then
         local d = { at = GetTime() }

@@ -42,15 +42,22 @@ local function now() return debugprofilestop and debugprofilestop() or GetTime()
 local function num(v) return type(v) == "number" and v or nil end
 
 -- A quest's difficulty band, one rule for everything (the grey filter here
--- and in the route, the level colour, the words, the experience estimate):
--- the game's own (DifficultyUtil.GetRelativeDifficultyColor in this client):
+-- and in the route, the level colour, the words):
 -- 5 or more levels above "impossible" (red), 3-4 above "verydifficult"
--- (orange), up to 4 below "difficult" (yellow), then "standard" (green)
--- while no more levels below than the trivial range, then "trivial" (grey).
--- The trivial range is the game's: UnitQuestTrivialLevelRange("player"),
--- else GetQuestGreenRange(), else 8. Where the client has
--- GetQuestDifficultyColor, a quest it draws in the trivial colour is grey
--- and one it draws otherwise is not: the game's colour wins.
+-- (orange), up to 4 below "difficult" (yellow) (the game's own steps,
+-- DifficultyUtil.GetRelativeDifficultyColor in this client), then "trivial"
+-- (grey) at or below the grey level (QuestHelp.GreyLevel) and "standard"
+-- (green) above it.
+-- Grey follows what the player sees, not the game's own range. On the
+-- owner's client at level 48 the game's trivial range is 5 and its
+-- GetQuestDifficultyColor draws a level 39 quest grey, while Questie (its
+-- tooltips and its quest tracker, what the player looks at) draws 39 green
+-- and 38 grey. That is the classic grey level (MaNGOS GetGrayLevel), so the
+-- route uses it: a quest the player sees green is planned like one.
+-- The game's trivial range (QuestHelp.TrivialRange: UnitQuestTrivialLevelRange,
+-- else GetQuestGreenRange, else 8) now only says where the server starts
+-- reducing a quest's experience (Route.EstimateXp): at 48 a level 42 quest
+-- gave 80% and 38 to 40 about half, so 39 is green but already reduced.
 QuestHelp.TRIVIAL_DEFAULT = 8
 
 function QuestHelp.TrivialRange()
@@ -65,40 +72,55 @@ function QuestHelp.TrivialRange()
   return QuestHelp.TRIVIAL_DEFAULT, "default"
 end
 
--- Is this colour the game's trivial (grey) quest colour? nil when the game
--- can't say.
-local function gameSaysTrivial(questLevel)
-  if not GetQuestDifficultyColor then return nil end
-  local trivial = type(QuestDifficultyColors) == "table" and QuestDifficultyColors.trivial
-  if type(trivial) ~= "table" or not num(trivial.r) then return nil end
-  local ok, c = pcall(GetQuestDifficultyColor, questLevel)
-  if not ok or type(c) ~= "table" or not num(c.r) then return nil end
-  return math.abs(c.r - trivial.r) < 0.01 and math.abs(c.g - trivial.g) < 0.01 and math.abs(c.b - trivial.b) < 0.01
+local function characterLevel()
+  if not UnitLevel then return nil end
+  local ok, v = pcall(UnitLevel, "player")
+  return ok and num(v) or nil
+end
+
+-- The grey level: a quest at or below it is grey (the classic rule, as
+-- Questie draws it). Up to level 5: 0 (nothing is grey); up to 39: the level
+-- minus 5 and a tenth of it; up to 59: minus 1 and a fifth of it; from 60:
+-- minus 9. 38 at 48. playerLevel: the character's by default.
+function QuestHelp.GreyLevel(playerLevel)
+  local p = num(playerLevel) or characterLevel() or 1
+  if p <= 5 then return 0 end
+  if p <= 39 then return p - 5 - floor(p / 10) end
+  if p <= 59 then return p - 1 - floor(p / 5) end
+  return p - 9
 end
 
 -- "impossible", "verydifficult", "difficult", "standard" or "trivial".
--- playerLevel: the character's by default (the game's colour is only asked
--- about the character's own level).
+-- playerLevel: the character's by default.
 function QuestHelp.Band(questLevel, playerLevel)
-  local own = num(UnitLevel and UnitLevel("player"))
-  local p = num(playerLevel) or own or questLevel
+  local p = num(playerLevel) or characterLevel() or questLevel
   local d = questLevel - p
-  local band
-  if d >= 5 then band = "impossible"
-  elseif d >= 3 then band = "verydifficult"
-  elseif d >= -4 then band = "difficult"
-  elseif -d <= (QuestHelp.TrivialRange()) then band = "standard"
-  else band = "trivial" end
-  if p == own and (band == "standard" or band == "trivial") then
-    local game = gameSaysTrivial(questLevel)
-    if game == true then band = "trivial" elseif game == false then band = "standard" end
-  end
-  return band
+  if d >= 5 then return "impossible" end
+  if d >= 3 then return "verydifficult" end
+  if d >= -4 then return "difficult" end
+  if questLevel <= QuestHelp.GreyLevel(p) then return "trivial" end
+  return "standard"
 end
 
 function QuestHelp.IsGrey(questLevel, playerLevel)
   return num(questLevel) ~= nil and questLevel > 0 and QuestHelp.Band(questLevel, playerLevel) == "trivial"
 end
+
+-- The colour Questie draws a quest level in (QuestieLib:GetDifficultyColorPercent),
+-- for the diagnostics: r, g, b, or nil when Questie isn't loaded or doesn't
+-- have it. Internal to Questie, so every step is guarded.
+function QuestHelp.QuestieColor(questLevel)
+  if not num(questLevel) then return nil end
+  if type(QuestieLoader) ~= "table" or type(QuestieLoader.ImportModule) ~= "function" then return nil end
+  local ok, lib = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieLib")
+  if not ok or type(lib) ~= "table" then return nil end
+  local okGet, fn = pcall(function() return lib.GetDifficultyColorPercent end)
+  if not okGet or type(fn) ~= "function" then return nil end
+  local okColor, r, g, b = pcall(fn, lib, questLevel)
+  if okColor and num(r) and num(g) and num(b) then return r, g, b end
+  return nil
+end
+
 local function round1(v) return floor(v * 10 + 0.5) / 10 end
 
 -- QuestieDB's entities, when it is installed and speaks this API version.
