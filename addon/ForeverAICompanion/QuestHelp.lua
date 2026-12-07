@@ -138,6 +138,11 @@ end
 -- The ids of every quest the character completed, from the game, plus the
 -- ones just turned in (the game's list can lag a moment behind). nil, nil
 -- without an API for it.
+-- Quests the route saw turned in this session (QUEST_TURNED_IN, or its own
+-- check-off of a hand-in): completed at once, whatever the game's list says yet.
+local justDone = {}
+function QuestHelp.MarkTurnedIn(id) if num(id) then justDone[id] = true end end
+
 local function completedSet()
   local set, n = {}, 0
   local list = C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs and C_QuestLog.GetAllCompletedQuestIDs()
@@ -149,6 +154,7 @@ local function completedSet()
     return nil, nil
   end
   for id in pairs(record()) do if not set[id] then set[id] = true; n = n + 1 end end
+  for id in pairs(justDone) do if not set[id] then set[id] = true; n = n + 1 end end
   return set, n
 end
 
@@ -453,69 +459,287 @@ local function questGiver(db, id, p, area)
   end
 end
 
--- Can the player pick this quest up now? Its row, or nil.
-local function available(db, id, p, area)
-  local Q = db.quest
-  if p.completed[id] or p.log[id] then return nil end
-  local minLevel = num(get(Q, id, "requiredLevel")) or 0
-  if minLevel > p.level then return nil end
-  local maxLevel = num(get(Q, id, "requiredMaxLevel")) or 0
-  if maxLevel > 0 and p.level > maxLevel then return nil end
-  local level = num(get(Q, id, "questLevel")) or 0
+-- The rules that decide whether the player can pick a quest up now: one
+-- list, used by available() and by QuestHelp:Nearby (which keeps the first
+-- rule a quest fails, for the route's diagnostics). Each check is { key,
+-- run = function(c, explain) -> passes, detail }: c = { db, Q, id, p, area
+-- }, detail only when explain is true (short, English, for the diagnostics).
+local function idsText(ids, p, active)
+  local parts = {}
+  for i, q in ipairs(list(ids)) do
+    if i > 4 then parts[#parts + 1] = "..." break end
+    local state = p.completed[q] and "done" or (active and p.log[q] and "in log") or "not done"
+    parts[#parts + 1] = tostring(q) .. " " .. state
+  end
+  return table.concat(parts, ", ")
+end
+
+local CHECKS = {
+  { key = "completed", run = function(c) return not c.p.completed[c.id], "completed already" end },
+  { key = "inLog", run = function(c) return not c.p.log[c.id], "in the quest log" end },
+  { key = "minLevel", run = function(c, explain)
+    local minLevel = num(get(c.Q, c.id, "requiredLevel")) or 0
+    return minLevel <= c.p.level, explain and ("required level " .. minLevel .. ", character " .. c.p.level) or nil
+  end },
+  { key = "maxLevel", run = function(c, explain)
+    local maxLevel = num(get(c.Q, c.id, "requiredMaxLevel")) or 0
+    return not (maxLevel > 0 and c.p.level > maxLevel), explain and ("only up to level " .. maxLevel) or nil
+  end },
   -- Grey quests are left out, unless the route asks to see them (marked).
-  local grey = level > 0 and QuestHelp.IsGrey(level, p.level)
-  if (grey and not p.keepGrey) or (level > 0 and level - p.level >= QuestHelp.RED) then return nil end
-  local races = num(get(Q, id, "requiredRaces")) or 0
-  if races ~= 0 and not (p.raceBit and hasBit(races, p.raceBit)) then return nil end
-  local classes = num(get(Q, id, "requiredClasses")) or 0
-  if classes ~= 0 and not (p.classBit and hasBit(classes, p.classBit)) then return nil end
+  { key = "grey", run = function(c, explain)
+    local level = num(get(c.Q, c.id, "questLevel")) or 0
+    c.grey = level > 0 and QuestHelp.IsGrey(level, c.p.level) or false
+    return not (c.grey and not c.p.keepGrey), explain and ("grey (quest level " .. level .. ")") or nil
+  end },
+  { key = "red", run = function(c, explain)
+    local level = num(get(c.Q, c.id, "questLevel")) or 0
+    return not (level > 0 and level - c.p.level >= QuestHelp.RED), explain and string.format("red (+%d)", level - c.p.level) or nil
+  end },
+  { key = "race", run = function(c)
+    local races = num(get(c.Q, c.id, "requiredRaces")) or 0
+    return races == 0 or (c.p.raceBit and hasBit(races, c.p.raceBit)) and true or false, "not for this race"
+  end },
+  { key = "class", run = function(c)
+    local classes = num(get(c.Q, c.id, "requiredClasses")) or 0
+    return classes == 0 or (c.p.classBit and hasBit(classes, c.p.classBit)) and true or false, "not for this class"
+  end },
   -- Left out: repeatable, event and monthly quests, and ones needing a
   -- profession, a rank, a specialization or a special start.
-  if (num(get(Q, id, "specialFlags")) or 0) ~= 0 then return nil end
-  if pairSet(get(Q, id, "requiredSkill")) then return nil end
-  if (num(get(Q, id, "requiredSpecialization")) or 0) ~= 0 then return nil end
-  if next(list(get(Q, id, "requiredRanks"))) then return nil end
-  if (num(get(Q, id, "availableStartingWith")) or 0) ~= 0 then return nil end
+  { key = "specialFlags", run = function(c, explain)
+    local f = num(get(c.Q, c.id, "specialFlags")) or 0
+    return f == 0, explain and ("special flags " .. f) or nil
+  end },
+  { key = "requiredSkill", run = function(c, explain)
+    local v = get(c.Q, c.id, "requiredSkill")
+    return not pairSet(v), explain and pairSet(v) and ("skill " .. tostring(v[1]) .. " " .. tostring(v[2])) or nil
+  end },
+  { key = "specialization", run = function(c) return (num(get(c.Q, c.id, "requiredSpecialization")) or 0) == 0, "needs a specialization" end },
+  { key = "ranks", run = function(c) return next(list(get(c.Q, c.id, "requiredRanks"))) == nil, "needs a rank" end },
+  { key = "availableStartingWith", run = function(c) return (num(get(c.Q, c.id, "availableStartingWith")) or 0) == 0, "special start" end },
   -- Done first: one of preQuestSingle, all of preQuestGroup.
-  local single = list(get(Q, id, "preQuestSingle"))
-  if #single > 0 and not anyDone(single, p) then return nil end
-  if not allDone(get(Q, id, "preQuestGroup"), p) then return nil end
-  if anyDoneOrActive(get(Q, id, "exclusiveTo"), p) then return nil end
+  { key = "preQuestSingle", run = function(c, explain)
+    local single = list(get(c.Q, c.id, "preQuestSingle"))
+    return #single == 0 or anyDone(single, c.p), explain and #single > 0 and ("one of: " .. idsText(single, c.p)) or nil
+  end },
+  { key = "preQuestGroup", run = function(c, explain)
+    local group = get(c.Q, c.id, "preQuestGroup")
+    return allDone(group, c.p), explain and #list(group) > 0 and ("all of: " .. idsText(group, c.p)) or nil
+  end },
+  { key = "exclusiveTo", run = function(c, explain)
+    local ex = get(c.Q, c.id, "exclusiveTo")
+    return not anyDoneOrActive(ex, c.p), explain and #list(ex) > 0 and ("none of: " .. idsText(ex, c.p, true)) or nil
+  end },
   -- The next quest of its chain taken or done: this one is gone.
-  local nextQuest = num(get(Q, id, "nextQuestInChain")) or 0
-  if nextQuest ~= 0 and (p.completed[nextQuest] or p.log[nextQuest]) then return nil end
-  local parent = num(get(Q, id, "parentQuest")) or 0
-  if parent ~= 0 and not p.log[parent] then return nil end
-  local leadsTo = num(get(Q, id, "breadcrumbForQuestId")) or 0
-  if leadsTo ~= 0 and (p.completed[leadsTo] or p.log[leadsTo]) then return nil end
-  for _, key in ipairs({ "disabledByQuest", "availableUntilCompleted" }) do
-    local q = num(get(Q, id, key)) or 0
-    if q ~= 0 and p.completed[q] then return nil end
-  end
-  local minRep, maxRep = get(Q, id, "requiredMinRep"), get(Q, id, "requiredMaxRep")
-  if pairSet(minRep) then
-    local v = repValue(minRep[1])
-    if not v or v < (num(minRep[2]) or 0) then return nil end
-  end
-  if pairSet(maxRep) then
-    local v = repValue(maxRep[1])
-    if not v or v >= (num(maxRep[2]) or 0) then return nil end
-  end
-  if needsHostileRep(get(Q, id, "objectives")) then return nil end
-  local spell = num(get(Q, id, "requiredSpell")) or 0
-  if spell ~= 0 then
+  { key = "nextInChain", run = function(c, explain)
+    local nq = num(get(c.Q, c.id, "nextQuestInChain")) or 0
+    return not (nq ~= 0 and (c.p.completed[nq] or c.p.log[nq])), explain and nq ~= 0 and ("next " .. idsText({ nq }, c.p, true)) or nil
+  end },
+  { key = "parent", run = function(c, explain)
+    local parent = num(get(c.Q, c.id, "parentQuest")) or 0
+    return not (parent ~= 0 and not c.p.log[parent]), explain and parent ~= 0 and ("parent " .. parent .. (c.p.log[parent] and " in log" or " not in log")) or nil
+  end },
+  { key = "breadcrumb", run = function(c, explain)
+    local leadsTo = num(get(c.Q, c.id, "breadcrumbForQuestId")) or 0
+    return not (leadsTo ~= 0 and (c.p.completed[leadsTo] or c.p.log[leadsTo])), explain and leadsTo ~= 0 and ("leads to " .. idsText({ leadsTo }, c.p, true)) or nil
+  end },
+  { key = "disabledByQuest", run = function(c, explain)
+    local q = num(get(c.Q, c.id, "disabledByQuest")) or 0
+    return not (q ~= 0 and c.p.completed[q]), explain and q ~= 0 and ("disabled by " .. idsText({ q }, c.p)) or nil
+  end },
+  { key = "availableUntilCompleted", run = function(c, explain)
+    local q = num(get(c.Q, c.id, "availableUntilCompleted")) or 0
+    return not (q ~= 0 and c.p.completed[q]), explain and q ~= 0 and ("until " .. idsText({ q }, c.p)) or nil
+  end },
+  { key = "minRep", run = function(c, explain)
+    local rep = get(c.Q, c.id, "requiredMinRep")
+    if not pairSet(rep) then return true end
+    local v = repValue(rep[1])
+    return v ~= nil and v >= (num(rep[2]) or 0), explain and string.format("faction %s at least %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
+  end },
+  { key = "maxRep", run = function(c, explain)
+    local rep = get(c.Q, c.id, "requiredMaxRep")
+    if not pairSet(rep) then return true end
+    local v = repValue(rep[1])
+    return v ~= nil and v < (num(rep[2]) or 0), explain and string.format("faction %s below %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
+  end },
+  { key = "hostileRep", run = function(c) return not needsHostileRep(get(c.Q, c.id, "objectives")), "reputation with a hostile faction" end },
+  { key = "requiredSpell", run = function(c, explain)
+    local spell = num(get(c.Q, c.id, "requiredSpell")) or 0
+    if spell == 0 then return true end
     local known = knowsSpell(abs(spell))
-    if known == nil or known ~= (spell > 0) then return nil end
+    return known ~= nil and known == (spell > 0), explain and ("spell " .. spell .. (known == nil and " (unknown)" or (known and " known" or " not known"))) or nil
+  end },
+  { key = "questie", run = function(c) return not (c.p.gate and not c.p.gate(c.id)), "Questie hides it" end },
+  { key = "name", run = function(c)
+    c.name = get(c.Q, c.id, "name")
+    return type(c.name) == "string", "no name in QuestieDB"
+  end },
+  { key = "giver", run = function(c)
+    c.giver = questGiver(c.db, c.id, c.p, c.area)
+    return c.giver ~= nil, "no quest giver for this faction (or it starts from an item)"
+  end },
+}
+
+-- Can the player pick this quest up now? Its row, or nil.
+local function available(db, id, p, area)
+  local c = { db = db, Q = db.quest, id = id, p = p, area = area }
+  for _, ch in ipairs(CHECKS) do
+    if not ch.run(c, false) then return nil end
   end
-  if p.gate and not p.gate(id) then return nil end
-  local name = get(Q, id, "name")
-  if type(name) ~= "string" then return nil end
-  local giver = questGiver(db, id, p, area)
-  if not giver then return nil end
+  local level = num(get(c.Q, id, "questLevel")) or 0
+  local minLevel = num(get(c.Q, id, "requiredLevel")) or 0
+  local giver = c.giver
   return {
-    id = id, name = name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
-    giver = giver.name, at = giver.at, dist = giver.dist, grey = grey or nil,
+    id = id, name = c.name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
+    giver = giver.name, at = giver.at, dist = giver.dist, grey = c.grey or nil,
   }
+end
+
+-- Profession quests --------------------------------------------------------------
+-- Which profession a quest needs, for the route (Route:ProfessionBlock).
+-- In this order: QuestieDB's requiredSkill ({ skill line id, rank }); a
+-- profession quest sort (zoneOrSort below 0), or a quest log header that is
+-- a profession's name; or, fishing only, the quest's words say to fish and an
+-- item it asks for has no source in QuestieDB (no creature, object or item
+-- drop, no vendor): fished up. Every read guarded; nil when nothing says so.
+
+-- Skill line ids, with the names used when the game gives none (English, Spanish).
+QuestHelp.PROFESSIONS = {
+  [129] = { "First Aid", "Primeros auxilios" }, [164] = { "Blacksmithing", "Herrería" },
+  [165] = { "Leatherworking", "Peletería" }, [171] = { "Alchemy", "Alquimia" },
+  [182] = { "Herbalism", "Herboristería" }, [185] = { "Cooking", "Cocina" },
+  [186] = { "Mining", "Minería" }, [197] = { "Tailoring", "Sastrería" },
+  [202] = { "Engineering", "Ingeniería" }, [333] = { "Enchanting", "Encantamiento" },
+  [356] = { "Fishing", "Pesca" }, [393] = { "Skinning", "Desuello" },
+}
+QuestHelp.FISHING = 356
+-- The classic quest sorts of professions (zoneOrSort) -> skill line id.
+QuestHelp.PROFESSION_SORTS = { [-24] = 182, [-101] = 356, [-121] = 164, [-181] = 171, [-182] = 165, [-201] = 202,
+  [-264] = 197, [-304] = 185, [-324] = 129 }
+-- Words that say to fish, whole words, per client language.
+QuestHelp.FISH_WORDS = {
+  en = { "fish", "fishing", "fished" },
+  es = { "pesca", "pescar", "pesque", "pesques", "pescando", "pescado", "pescados", "pescada", "pescadas", "pescas", "pescad" },
+}
+
+local function clientLanguage()
+  local loc = GetLocale and GetLocale() or "enUS"
+  return (loc == "esES" or loc == "esMX") and "es" or "en"
+end
+
+-- A profession's name as the game shows it, or the addon's own for the client's language.
+local function skillName(id)
+  if C_TradeSkillUI and type(C_TradeSkillUI.GetTradeSkillDisplayName) == "function" then
+    local ok, name = pcall(C_TradeSkillUI.GetTradeSkillDisplayName, id)
+    if ok and type(name) == "string" and name ~= "" then return name end
+  end
+  local names = QuestHelp.PROFESSIONS[id]
+  return names and names[clientLanguage() == "es" and 2 or 1] or nil
+end
+
+-- Does the text say to fish (whole words only: "Fisherman's" does not)?
+function QuestHelp.SaysFish(text)
+  if type(text) ~= "string" then return false end
+  local lower = " " .. text:lower() .. " "
+  for _, w in ipairs(QuestHelp.FISH_WORDS[clientLanguage()] or {}) do
+    if lower:find("%f[%a]" .. w .. "%f[%A]") then return true end
+  end
+  return false
+end
+
+-- An item QuestieDB knows no source for (or does not know at all).
+local function noSource(db, item)
+  for _, key in ipairs({ "npcDrops", "objectDrops", "itemDrops", "vendors" }) do
+    local v = get(db.item, item, key)
+    if type(v) == "table" and next(v) ~= nil then return false end
+  end
+  return true
+end
+
+-- { skill = id, name, rank (nil when none is given), by = "requiredSkill" |
+-- "sort" | "header" | "text" } or nil. entry: the quest log's { header,
+-- goal } for a quest in the log.
+function QuestHelp.ProfessionNeed(id, entry)
+  local db = database()
+  if not db or not num(id) then return nil end
+  entry = type(entry) == "table" and entry or {}
+  local Q = db.quest
+  local req = get(Q, id, "requiredSkill")
+  if pairSet(req) and QuestHelp.PROFESSIONS[req[1]] then
+    local name = skillName(req[1])
+    if not name then return nil end
+    local rank = num(req[2])
+    return { skill = req[1], name = name, rank = rank and rank > 0 and rank or nil, by = "requiredSkill" }
+  end
+  local sort = num(get(Q, id, "zoneOrSort"))
+  local sid = sort and QuestHelp.PROFESSION_SORTS[sort]
+  if sid then return { skill = sid, name = skillName(sid), by = "sort" } end
+  if type(entry.header) == "string" then
+    local h = entry.header:lower()
+    for skill, names in pairs(QuestHelp.PROFESSIONS) do
+      local game = skillName(skill)
+      if (game and game:lower() == h) or names[1]:lower() == h or names[2]:lower() == h then
+        return { skill = skill, name = entry.header, by = "header" }
+      end
+    end
+  end
+  local text = entry.goal
+  if not text then
+    local t = get(Q, id, "objectivesText")
+    if type(t) == "table" then t = table.concat(t, " ") end
+    text = type(t) == "string" and t or nil
+  end
+  if QuestHelp.SaysFish(text) then
+    local objectives = get(Q, id, "objectives")
+    local items = type(objectives) == "table" and objectives[3]
+    for _, o in ipairs(type(items) == "table" and items or {}) do
+      local item = type(o) == "table" and num(o[1]) or num(o)
+      if item and noSource(db, item) then
+        return { skill = QuestHelp.FISHING, name = skillName(QuestHelp.FISHING), by = "text" }
+      end
+    end
+  end
+  return nil
+end
+
+QuestHelp.NEARBY_SCAN = 200 -- quests of the current zone looked at for the route's "nearby left out"
+
+-- The current zone's quests not completed and not in the log, each with the
+-- first rule it fails (nil when it passes them all) and where its giver is
+-- (found whatever the rules say): { { id, name, level, at, fail, detail } }.
+-- For the route's "nearby left out" (Route.NearbyLeftOut). keepGrey as the
+-- route reads (it decides). yield: called between pieces of work.
+function QuestHelp:Nearby(yield)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  local area = currentArea(p)
+  if not area then return nil end
+  p.area = area
+  local out = {}
+  for i, id in ipairs(index.byArea[area] or {}) do
+    if i > self.NEARBY_SCAN then break end
+    if not p.completed[id] and not p.log[id] then
+      local c = { db = db, Q = db.quest, id = id, p = p, area = area }
+      local fail, detail
+      for _, ch in ipairs(CHECKS) do
+        local ok, pass, d = pcall(ch.run, c, true)
+        if not ok or not pass then fail, detail = ch.key, ok and d or nil break end
+      end
+      local giver = c.giver or questGiver(db, id, p, area)
+      if giver and giver.at then
+        local qname = get(db.quest, id, "name")
+        local level = num(get(db.quest, id, "questLevel")) or 0
+        out[#out + 1] = { id = id, name = type(qname) == "string" and qname or ("quest " .. id), level = level > 0 and level or nil,
+          at = giver.at, fail = fail, detail = detail, grey = c.grey or nil, kind = not fail and QuestHelp.Kind(id) or nil }
+      end
+    end
+    if i % 5 == 0 then yield() end
+  end
+  return out
 end
 
 -- The quests available in one zone, closest to the player's level first, then
@@ -1169,6 +1393,9 @@ local function questNeeds(db, id, step)
   local home = num(get(Q, id, "zoneOrSort"))
   local zone = workZone(targets, home and home > 0 and home or nil)
   local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil }
+  -- The quest's own zone in QuestieDB (zoneOrSort), by name: where its work
+  -- is when no target has a place.
+  if home and home > 0 then need.home = zoneName(home) end
   for _, t in ipairs(targets) do t.clusters = nil end
   -- For the diagnostics: what "objectives" was, and, with no target read,
   -- the types found at the places this reads, so a different layout shows.
@@ -1281,6 +1508,26 @@ function QuestHelp:ForRoute(yield)
     yield()
   end
   return { zones = zones, finishers = finishers }
+end
+
+-- The quests to pick up in the current zone only (as ForRoute reads them,
+-- ROUTE_HERE at most), for the route's look after a hand-in: { zone, quests }
+-- or nil without QuestieDB, its index, or a zone it knows. yield: called
+-- between pieces of work.
+function QuestHelp:ZoneHere(yield)
+  local db = index and database()
+  if not db then return nil end
+  yield = yield or function() end
+  local p = player(db)
+  if not p.completed then return nil end
+  p.keepGrey = true
+  local area = currentArea(p)
+  if not area then return nil end
+  p.area = area
+  local z = zoneList(db, area, p, self.ROUTE_HERE, yield)
+  if not z then return nil end
+  for _, q in ipairs(z.quests) do q.kind = QuestHelp.Kind(q.id) end
+  return z
 end
 
 QuestHelp.OUTLOOK_ROWS = 6 -- quests to pick up returned for each zone of the outlook

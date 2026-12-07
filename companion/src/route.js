@@ -274,6 +274,26 @@ export function repairGroupOrder(steps, stops) {
   return { steps: out, moved };
 }
 
+// A stop with a place: world position, or a position on its zone's map.
+const hasPlace = (s) => !!s && ((s.wx != null && s.wy != null) || (s.x != null && s.y != null));
+
+// Quest steps whose stop has no place go after the last quest step that
+// has one (as Route.RepairUnplaced in the addon): the player would have
+// nowhere to go, and the route would stand still on them. Returns { steps, moved }.
+export function repairUnplaced(steps, stops) {
+  let last = -1;
+  steps.forEach((st, i) => { if (st.stop && hasPlace(stops.get(st.stop))) last = i; });
+  const out = [];
+  const tail = [];
+  steps.forEach((st, i) => {
+    const s = st.stop ? stops.get(st.stop) : null;
+    if (s && !hasPlace(s) && i < last) { tail.push(st); return; }
+    out.push(st);
+    if (i === last) out.push(...tail);
+  });
+  return { steps: out, moved: tail.length };
+}
+
 // Code's zone order (the outlook's zones in this route): a quest step done
 // in a zone after a later zone's is moved back into code's order, with the
 // travel or flight steps that led to it. A zone whose stops the AI left out
@@ -374,6 +394,9 @@ export function checkPlan(answer, plan) {
   const grouped = repairGroupOrder(steps, stops);
   steps = grouped.steps;
   if (grouped.moved) drop('group order repaired', grouped.moved);
+  const unplaced = repairUnplaced(steps, stops);
+  steps = unplaced.steps;
+  if (unplaced.moved) drop('no place: moved last', unplaced.moved);
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
@@ -407,11 +430,11 @@ const LANGUAGE = {
 export function buildRouteSystem(lang = 'en') {
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
 - "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known), and "level";
-- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done;
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience for the effort the addon worked out (higher is better); "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "forLater": true for a quest to pick up that is above the level limit, picked up only because the route passes its giver; "workElsewhere": where a quest to pick up has all its work, on another continent;
 - "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "localOrder": the order the addon worked out by distance. Improve it.
-- "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options.
+- "excluded": how many quests the addon left out (group, elite, dungeon, raid, grey) by the player's options, and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
@@ -426,6 +449,7 @@ The stops are already limited to about an hour of play near the character.
 - Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
+- A stop with "forLater" or "workElsewhere" is picked up when passing its quest giver: never plan its objective or hand-in, and never make a detour for it (leave it out rather than go out of the way).
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".

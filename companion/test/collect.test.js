@@ -741,6 +741,18 @@ test('routine fight errors (range, facing, cooldowns, power...) are not kept', (
     FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")
   `)), ['Your pet is dead.']);
 
+  // Each error kept carries the game's string id when it gives one, so a routine message
+  // not known yet can be named; without the function, or when it fails, there is no id.
+  const withIds = run(ids, `
+    FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")
+    FIRE("UI_ERROR_MESSAGE", 8, "You are not mounted.")
+    FIRE("UI_ERROR_MESSAGE", 99, "There is no loot.")
+  `);
+  assert.deepEqual(withIds.map((e) => [e.text, e.id ?? null]), [
+    ['There is no loot.', null], ['You are not mounted.', 'ERR_SPELL_FAILED_S'], ['Your pet is dead.', 'ERR_PET_SPELL_DEAD']]);
+  assert.equal(run('GetGameMessageInfo = nil', 'FIRE("UI_ERROR_MESSAGE", 52, "Your pet is dead.")')[0].id, undefined);
+  assert.equal(run(broken, 'FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")')[0].id, undefined);
+
   // Kept errors still dedupe and stop at 5, routine ones in between taking no slot.
   const kept = run(ids, `
     for i = 1, 7 do

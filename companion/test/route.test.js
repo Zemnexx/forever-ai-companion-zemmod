@@ -1111,6 +1111,8 @@ test('worth decides what fits under the caps, an area stays together, a far stop
     local function s(id, x, y, xp, rel) local p = P(1440, x, y); p.id, p.kind, p.q, p.xp, p.rel = id, "pickup", tonumber(id:sub(2)), xp, rel or 0; return p end
     local here = P(1440, 50, 50)
     ns.Route.MAX_STOPS = 4
+    -- (The rule for quest givers right by the character, NEAR_PICKUP, is tested on its own.)
+    ns.Route.NEAR_PICKUP = 0
     -- Near and worth little: p1, p2 and p6 (one area). Farther, worth a lot: p3, p4. Far out alone, worth little: p5.
     local stops = { s("p1", 52, 50, 100), s("p2", 53, 50, 100), s("p6", 54, 51, 150), s("p3", 70, 50, 2000), s("p4", 71, 50, 2000), s("p5", 10, 95, 50) }
     local kept, beyond = ns.Route.Select(stops, here)

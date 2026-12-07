@@ -73,6 +73,7 @@ function RouteUI:ViewData()
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
   left[#left + 1] = Route:ExcludedText(r)
+  left[#left + 1] = Route:ProfessionLeftText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
   if r.waiting then left[#left + 1] = string.format(L.ROUTE_WAITING, r.waiting.n, tostring(r.waiting.zone), tostring(r.waiting.after)) end
   left[#left + 1] = Route.ElsewhereText(r)
@@ -209,7 +210,7 @@ function RouteUI:BuildView()
   local opts = CreateFrame("Frame", nil, v)
   opts:SetPoint("BOTTOMLEFT", 10, 8)
   opts:SetPoint("BOTTOMRIGHT", -10, 8)
-  opts:SetHeight(96)
+  opts:SetHeight(120)
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
@@ -232,6 +233,8 @@ function RouteUI:BuildView()
   K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
   local hints = option("hints", L.ROUTE_OPT_HINTS)
   hints:SetPoint("TOPLEFT", 0, -72)
+  local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
+  professions:SetPoint("TOPLEFT", 0, -96)
 
   local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
   empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
@@ -256,7 +259,7 @@ function RouteUI:BuildView()
     title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
-    hints = hints,
+    hints = hints, professions = professions,
   }
   self.rows = {}
   return v
@@ -373,8 +376,11 @@ local function rowSub(row)
   elseif row.together == "more" then parts[#parts + 1] = L.ROUTE_PASS_MORE end
   if row.place then parts[#parts + 1] = row.place end
   if row.shared then parts[#parts + 1] = row.shared end
+  if row.later then parts[#parts + 1] = row.later end
+  if row.away then parts[#parts + 1] = row.away end
   if row.why then parts[#parts + 1] = row.why end
-  if row.added then parts[#parts + 1] = L.ROUTE_ADDED end
+  if row.addedPassing then parts[#parts + 1] = L.ROUTE_ADDED_PASSING
+  elseif row.added then parts[#parts + 1] = L.ROUTE_ADDED end
   if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
   return table.concat(parts, " · ")
 end
@@ -401,6 +407,7 @@ function RouteUI:RefreshView()
   p.tracker:SetChecked(Route:Option("tracker"))
   p.resort:SetChecked(Route:Option("resort"))
   p.hints:SetChecked(Route:Option("hints"))
+  p.professions:SetChecked(Route:Option("professions"))
   p.levelCap:SetText(RouteUI.LevelCapText())
   p.lock:SetChecked(trackerStore().locked and true or false)
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400

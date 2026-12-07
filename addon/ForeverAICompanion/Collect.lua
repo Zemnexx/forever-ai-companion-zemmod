@@ -755,6 +755,29 @@ local function professions()
   return #list > 0 and list or nil
 end
 
+-- Each profession and skill the character has, by name (lowercase) -> rank,
+-- read as the "professions" and "skills" sections read them; nil when the
+-- client has neither way. For the route's profession quests.
+function Collect.SkillRanks()
+  -- A client that can list skills and lists none: no profession at all.
+  local ranks = {}
+  local any = (GetProfessions and GetProfessionInfo) or (C_SkillInfo and C_SkillInfo.GetNumSkillLines) or GetNumSkillLines
+  any = any and true or false
+  for _, read in ipairs({ professions, skillLines }) do
+    local ok, list = pcall(read)
+    if ok and type(list) == "table" then
+      any = true
+      for _, e in ipairs(list) do
+        if type(e) == "table" and type(e.name) == "string" and num(e.rank) then
+          local key = e.name:lower()
+          if not ranks[key] or e.rank > ranks[key] then ranks[key] = e.rank end
+        end
+      end
+    end
+  end
+  return any and ranks or nil
+end
+
 -- World -----------------------------------------------------------------------
 
 local DIRECTIONS = { "N", "NO", "O", "SO", "S", "SE", "E", "NE" }
@@ -2118,11 +2141,17 @@ end
 
 -- message is already cleaned. Unknown (no GetGameMessageInfo, no global
 -- strings) means not routine: the message is kept as before.
-local function routineError(errorType, message)
+-- The game's string id for an error type (GetGameMessageInfo), or nil.
+local function errorId(errorType)
   if type(GetGameMessageInfo) == "function" and errorType ~= nil and not secret(errorType) then
     local ok, id = pcall(GetGameMessageInfo, errorType)
-    if ok and type(id) == "string" and not secret(id) and routineId[id] then return true end
+    if ok and type(id) == "string" and not secret(id) and id ~= "" then return id end
   end
+end
+
+local function routineError(errorType, message)
+  local id = errorId(errorType)
+  if id and routineId[id] then return true end
   for _, list in ipairs({ ROUTINE_ERRORS, ROUTINE_SPELL_FAILURES }) do
     for _, name in ipairs(list) do
       if globalText(name) == message then return true end
@@ -2146,7 +2175,10 @@ if recentWatcher then
         for i = #recent.errors, 1, -1 do
           if recent.errors[i].text == message then table.remove(recent.errors, i) end
         end
-        table.insert(recent.errors, 1, { text = message, at = GetTime() })
+        -- With the game's string id when it gives one, so a routine message
+        -- not known yet can be named (the next /ia datos shows it).
+        local okId, id = pcall(errorId, errorType)
+        table.insert(recent.errors, 1, { text = message, id = okId and id or nil, at = GetTime() })
         while #recent.errors > ERRORS_KEPT do table.remove(recent.errors) end
       elseif event == "PLAYER_DEAD" then
         local d = { at = GetTime() }

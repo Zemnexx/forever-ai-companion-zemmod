@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 (addon 1.19.2)
+## 2.12.0 (addon 1.19.3)
 
 ### Added
 
@@ -26,7 +26,17 @@
 - **A zone's distance counts a flight point just outside it.** Azshara showed as 11345 yards away because only a flight point inside a zone was counted; the known one in Orgrimmar next to it now is, by the same test a step of the route uses to decide whether to fly.
 - A target's "from" is left out when the item and what it comes from have the same name.
 
-Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client; a group of quests has not been seen in the game yet, the distances are first values, and the error filter has not been run in the game.
+### Fixed (addon 1.19.3)
+
+- **A quest you can pick up right next to you is always offered.** A quest inside your level limit and your options whose giver is within 400 yards of you is kept whatever the zone order, the waiting rule or the caps say (the eight nearest). The same holds next to a stop the route keeps, within the cap of stops.
+- **The route looks around while you follow it.** A plan made elsewhere never saw the quest givers you walk past later, and a quest that opens when another is handed in was not offered until you planned again. The route now reads what can be picked up in the zone two seconds after a hand-in, on a zone or subzone change, and when you have moved 200 yards (at most every 30 seconds; never in combat or an instance, and only with re-sorting on). A quest that is not in the plan, inside your limit and options, with its giver within 400 yards becomes the next step, marked "added in passing", with a line in the chat. Three per look at most; a quest you skipped is not added again. A quest just handed in counts as done at once, so its follow-up is seen even while the game's own list lags.
+- **Quests a little above your limit are picked up when you pass their giver.** A quest up to four levels above you, beyond your level limit, gets a pick-up "for later" when its giver is within 400 yards of you or of a stop the route keeps (four at most). Only the pick-up: its work is not planned until it is inside your limit, it is never a reason to visit a zone, and the AI is told the same.
+- **A quest whose work is all on the other continent no longer draws the route to its giver.** It does not count toward its zone's worth and is picked up only in passing, with a line saying where its work is.
+- **Profession quests stay out of the route.** A quest that needs a profession is left out when the quest database names a rank and you lack the profession or are under that rank, and always when it names no rank (a fishing quest, a quest filed under a profession): it stays in your log for you to do, and the view says so. A quest that only needs handing in keeps its hand-in. The option "Leave out quests that need a profession you have not trained" (on by default) turns the rule off. A profession is recognized by the database's required skill, by its profession category or the quest log's header, and, for fishing only, by the quest's words together with an item the database has no source for.
+- **A step with no place no longer holds the route up.** An objective the route cannot place was taken before placed steps of later zones, and the waypoint then had nowhere to point. Steps without a place now come after every step that has one, in the addon's own order, in the re-sort and in the check of the AI's order (app and addon), and the waypoint moves on to the next step that has a place.
+- `/ia datos`: each recorded error carries the game's id for it; `nearbyLeftOut` lists the quests of the zone whose giver is within 600 yards and that are not in the plan, each with the rule that left it out; `nearPickUps`, `forLater`, `workElsewhere`, `looks` and `professionSkipped` report the rules above.
+
+Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client, and that the error filter removes fight messages. Not seen in the game yet: a group of quests, a look adding a quest, and the profession rule. The distances and times are first values. Assumed and not checked on this client: the profession category ids, QuestieDB's text of a quest not yet taken, and whether two seconds after a hand-in is enough for a follow-up to appear.
 
 ## 2.11.0 (addon 1.18.8)
 

@@ -169,8 +169,11 @@ test('the caps and the level limit still hold with shared work', () => {
   const out = json(SHAPE + `
     local a = {}
     local r = PLAN(true)
-    a.hard = r.excluded.hard
+    a.hard = r.excluded.hard or 0
     a.p7203 = r.stops.p7203 ~= nil
+    a.forLater = r.stops.p7203 and r.stops.p7203.forLater or false
+    a.o7203 = r.stops.o7203 ~= nil
+    a.group7203 = r.stops.p7203 and r.stops.p7203.group or false
     a.hint = false
     for _, h in ipairs(r.hints or {}) do if h.q == 7203 then a.hint = true end end
     ns.Route.MAX_STOPS = 5
@@ -180,13 +183,17 @@ test('the caps and the level limit still hold with shared work', () => {
     a.stops, a.steps = n, #r.steps
     a.groups = r.groups
     RESULT = ns.Json.Encode(a)`, {}, FIREMANE + `
-    -- Needs the same scouts, but 3 levels above (the limit is +2): never offered.
+    -- Needs the same scouts, but 3 levels above (the limit is +2): its giver stands by Krog's, so it is
+    -- picked up "for later" in passing, and nothing more (no objective, no group, no hint).
     GIVER(7303, "Mok", 69, 79)
     QUESTS[7203] = QUEST_ROW("Scout Warlord", 15, 28, 7303, { objectives = { { { 7001 } } } })
     QUESTS[7203].requiredLevel = 25
   `);
-  assert.equal(out.hard, 1);
-  assert.equal(out.p7203, false);
+  assert.equal(out.hard, 0);
+  assert.equal(out.p7203, true);
+  assert.equal(out.forLater, true);
+  assert.equal(out.o7203, false);
+  assert.equal(out.group7203, false);
   assert.equal(out.hint, false);
   assert.ok(out.stops <= 5, String(out.stops));
   assert.ok(out.steps <= 25);
