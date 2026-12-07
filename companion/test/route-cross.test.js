@@ -388,3 +388,159 @@ test('the request with both continents stays small; the answer\'s room, the time
   assert.ok(out.frames < 1000, `${out.frames} frames`);
   assert.ok(out.planSeconds > 0);
 });
+
+
+// The owner's case (1.21.0): a last plan made without crossings (1.20.0) of
+// Kalimdor quests spread thin, at Camp Mojache in Feralas; complete
+// hand-ins at Booty Bay and open quests in Stranglethorn across the sea.
+const LOCK = SEA + `
+  MAP, POS, ZONE, SUBZONE = 1444, { 0.755, 0.441 }, "Feralas", "Camp Mojache"
+  XP = {}
+  GetQuestLogRewardXP = function(id) return XP[id] or 900 end
+  -- Kalimdor: quests in the log spread over the continent, little each.
+  local spots = { { 1444, 0.3, 0.3 }, { 1446, 0.6, 0.6 }, { 1445, 0.5, 0.7 }, { 1441, 0.2, 0.5 }, { 1443, 0.4, 0.4 },
+    { 1442, 0.6, 0.2 }, { 1440, 0.2, 0.8 }, { 1413, 0.3, 0.9 }, { 1444, 0.8, 0.9 }, { 1446, 0.2, 0.2 } }
+  for i, sp in ipairs(spots) do ADD_QUEST(8000 + i, "Kalimdor Errand " .. i, sp[1], sp[2], sp[3], false, 47); XP[8000 + i] = 2500 end
+  for i, sp in ipairs(spots) do ADD_QUEST(8020 + i, "Kalimdor Chore " .. i, sp[1], sp[3], sp[2], false, 47); XP[8020 + i] = 2500 end
+  -- Booty Bay: complete hand-ins, and open quests in Stranglethorn.
+  local bb = { 4850, 3900, 900, 775 }
+  for i, x in ipairs(bb) do ADD_QUEST(8100 + i, "Booty Bay Report " .. i, 1434, 0.26, 0.72 + i * 0.002, true, 45); XP[8100 + i] = x end
+  local stv = { 5850, 4850, 3900, 1200 }
+  for i, x in ipairs(stv) do ADD_QUEST(8200 + i, "Stranglethorn Job " .. i, 1434, 0.30 + i * 0.03, 0.60, false, 45); XP[8200 + i] = x end
+`;
+// The last plan as 1.20.0 made it (no crossings), then a plan again with them.
+const LAST_PLAN = `
+  local saved = ns.Route.CROSSINGS
+  ns.Route.CROSSINGS = {}
+  local old = PLAN(true)
+  ns.Route.CROSSINGS = saved
+  RATES = {}
+  local xpPerHour = ns.Route.XpPerHour
+  ns.Route.XpPerHour = function(...) local v = xpPerHour(...); RATES[#RATES + 1] = v; return v end
+`;
+
+test('the whole plan is weighed: a fresh plan far better than the kept one replaces it, and the note gives both rates', () => {
+  const out = json(LAST_PLAN + `
+    local a = { old = old.xpPerHour, oldCross = COUNT(old, "cross") }
+    local r = PLAN(true)
+    a.rate, a.cross, a.kinds, a.rates = r.xpPerHour, COUNT(r, "cross"), KINDS(r), RATES
+    a.changed = ns.Route.ChangedText(r) or false
+    a.better = r.changed and r.changed.better or false
+    a.diag = ns.Route:Diagnostics().changed
+    RESULT = ns.Json.Encode(a)`, {}, LOCK);
+  assert.equal(out.oldCross, 0);
+  // Fresh, then kept (with the last plan), then the fresh one again: it is used.
+  const [fresh, kept] = out.rates;
+  assert.ok(fresh > kept * 1.25, `${fresh} against ${kept}`);
+  assert.deepEqual(out.better, { fresh, kept });
+  assert.equal(out.rate, fresh);
+  assert.equal(out.cross, 1);
+  assert.match(out.kinds, /cross:boat-ratchet-bootybay,turnin:t810\d.*objective:o820\d/);
+  const th = (n) => n.toLocaleString('en-US');
+  assert.ok(out.changed.startsWith(`Changed since the last plan: a better plan: about ${th(fresh)} XP/hour against ${th(kept)}; added `), out.changed);
+  assert.match(out.diag, new RegExp(`^fresh plan ${fresh} xp/h, last plan ${kept} xp/h: fresh used, \\+`));
+  const es = json(LAST_PLAN + `
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ changed = ns.Route.ChangedText(r) })`, { LOCALE: 'esES' }, LOCK);
+  assert.match(es.changed, /^Cambios desde el último plan: un plan mejor: unos [\d.,]+ PX\/hora frente a [\d.,]+; añadidas /);
+});
+
+test('the whole plan is weighed: a fresh plan about 10% better does not replace the last plan', () => {
+  // Less across the sea: the fresh plan crosses for about 12% more per hour.
+  const out = json(`for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.37); XP[8200 + i] = math.floor(XP[8200 + i] * 0.37) end` + LAST_PLAN + `
+    local a = { first = KINDS(old), oldRate = old.xpPerHour }
+    local r = PLAN(true)
+    a.rates, a.rate, a.cross, a.kinds = RATES, r.xpPerHour, COUNT(r, "cross"), KINDS(r)
+    a.better = r.changed and r.changed.better or false
+    a.changed = ns.Route.ChangedText(r) or false
+    RESULT = ns.Json.Encode(a)`, {}, LOCK);
+  const [fresh, kept] = out.rates;
+  assert.ok(fresh > kept * 1.05 && fresh <= kept * 1.25, `${fresh} against ${kept}`);
+  assert.equal(kept, out.oldRate, 'the kept plan keeps its rate');
+  assert.equal(out.better, false);
+  assert.equal(out.rate, kept);
+  assert.equal(out.cross, 0);
+  assert.equal(out.kinds, out.first, 'the last plan, step for step');
+  assert.equal(out.changed, false);
+});
+
+test('an idle replan, five times over, gives the same steps and rate, with nothing changed: with crossings and without', () => {
+  const run = (before) => json(before + `
+    local out = {}
+    for i = 1, 6 do
+      local r = PLAN(true)
+      out[#out + 1] = { kinds = KINDS(r), rate = r.xpPerHour, changed = r.changed and true or false, text = ns.Route.ChangedText(r) or false }
+    end
+    RESULT = ns.Json.Encode(out)`, {}, LOCK);
+  for (const before of ['', 'ns.Route.CROSSINGS = {}\n']) {
+    const out = run(before);
+    const [first, ...rest] = out;
+    for (const r of rest) {
+      assert.equal(r.kinds, first.kinds, before);
+      assert.equal(r.rate, first.rate);
+      assert.equal(r.changed, false);
+      assert.equal(r.text, false);
+    }
+    assert.equal(/cross:/.test(first.kinds), before === '');
+  }
+});
+
+test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2 for Errand 2, at the same spot', () => {
+  const out = json(`ns.Route.CROSSINGS = {}
+    local old = PLAN(true)
+    local swaps = {}
+    local select = ns.Route.Select
+    ns.Route.Select = function(...)
+      local k, b, i = select(...)
+      for _, w in ipairs(i.swaps) do swaps[#swaps + 1] = table.concat(w.add, "+") .. ">" .. table.concat(w.drop, "+") end
+      return k, b, i
+    end
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ swaps = swaps, errand = r.stops.t8002 ~= nil, chore = r.stops.t8022 ~= nil, rate = r.xpPerHour, oldRate = old.xpPerHour })`, {}, LOCK);
+  assert.deepEqual(out.swaps, []);
+  assert.equal(out.errand, true);
+  assert.equal(out.chore, false);
+  assert.equal(out.rate, out.oldRate);
+});
+
+test('the swap loop goes past a candidate that cannot make room for the next one that can', () => {
+  // The whole-plan weighing off (PLAN_MARGIN), to see the swap loop alone:
+  // Stranglethorn is the best new work, but no quest of the last plan is
+  // weak enough to make its 37 minutes of room; a quest by Camp Mojache,
+  // worth less, can.
+  const out = json(LAST_PLAN + `
+    ns.Route.PLAN_MARGIN = 100
+    for i = 1, 4 do XP[8100 + i] = XP[8100 + i] * 3; XP[8200 + i] = XP[8200 + i] * 3 end
+    ADD_QUEST(8300, "Mojache Task", 1444, 0.5, 0.46, false, 47); XP[8300] = 2500
+    local swaps
+    local select = ns.Route.Select
+    ns.Route.Select = function(...) local k, b, i = select(...); swaps = i.swaps; return k, b, i end
+    local r = PLAN(true)
+    local parts = {}
+    for _, w in ipairs(swaps) do parts[#parts + 1] = table.concat(w.add, "+") .. ">" .. table.concat(w.drop, "+") end
+    RESULT = ns.Json.Encode({ swaps = parts, task = r.stops.t8300 ~= nil, cross = COUNT(r, "cross") })`, {}, LOCK);
+  assert.equal(out.cross, 0);
+  assert.equal(out.task, true);
+  assert.ok(out.swaps.some((s) => s.startsWith('8300>')), out.swaps.join(' '));
+  assert.ok(out.swaps.length <= 5);
+});
+
+test('the outlook names the way to a zone across the sea, not yards: in the diagnostics and the zones ahead, in both languages', () => {
+  const run = (locale) => json(`
+    local r = PLAN(true)
+    local line, diag
+    for _, l in ipairs(ns.Route:ZonesAhead(r)) do if l:find("Stranglethorn") then line = l end end
+    for _, l in ipairs(ns.Route:Diagnostics().outlook) do if l:find("Stranglethorn") then diag = l end end
+    local ai
+    for _, z in ipairs(ns.Route.OutlookForAI(r.outlook)) do if z.zone == "Stranglethorn Vale" then ai = z end end
+    RESULT = ns.Json.Encode({ line = line, diag = diag, ai = ai })`, { LOCALE: locale }, LOCK);
+  const en = run('enUS');
+  assert.match(en.diag, /^\d+\. Stranglethorn Vale 45, 8 quests, \d+ xp, across: boat from Ratchet, about \d+ min, /);
+  assert.doesNotMatch(en.diag, / yd/);
+  assert.match(en.line, /Stranglethorn Vale \(45\) · 8 quests · about [\d,]+ XP, [\d,]+ XP\/hour · across: boat from Ratchet, about \d+ min · /);
+  assert.equal(en.ai.crossing, 'boat');
+  assert.equal(en.ai.crossingFrom, 'Ratchet');
+  assert.ok(en.ai.crossingMinutes > 20);
+  const es = run('esES');
+  assert.match(es.line, /al otro lado: barco desde Trinquete, unos \d+ min/);
+});

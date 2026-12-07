@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.14.0 (addon 1.21.0)
+## 2.14.0 (addon 1.21.1)
 
 ### Added
 
@@ -19,6 +19,14 @@
 - The view's source line says how long the AI took ("the AI took 95 s"). `/ia datos`: `planSeconds` (the addon's own planning), `aiSeconds`, `poolOther`, `crossings` (every crossing with the zone and coordinates the game gave it) and `crossed` (those the plan takes).
 
 Tested against a stand-in only. The crossings' places are from memory of the original game and have not been checked on Forever: please check the `crossings` list in `/ia datos` and where the crossing step's waypoint points. Not known yet: whether the wait and ride times match, whether the game reports the new continent right after the loading screen (the step's check-off relies on it), whether the spyglass icon exists in the client, how long planning takes with both continents (about 8 seconds of frames in the tests), and how long each AI takes with the larger request. With Ollama, the model's default context (often 4,096 tokens) is smaller than the request; the app cannot change it through Ollama's OpenAI-compatible endpoint.
+
+### Fixed (addon 1.21.1, from the first data out of the game)
+
+- **A much better plan is no longer kept out by the last one.** In the game, a plan made before crossings existed held its place at about 14,000 XP per hour while Stranglethorn offered several times that. A new quest could only push out the last plan's quests one for one, and the check gave up at the first new quest that could not free enough time, so a trip across the sea never got in. The route now also plans afresh, ignoring the last plan, and uses the fresh plan when it gives more than a quarter more experience per hour; the notes say so with both rates. A swap that would lower the plan's rate is no longer made, and the check goes on to the next new quest instead of stopping at the first.
+- **Planning again with nothing changed gives the same plan.** Rebuilding the last plan lost up to a fifth of its rate (its order was sorted again, and two quests at one spot swapped places on every click), which would have let a fresh plan replace it on ordinary clicks. While you are on the plan's way (its next stop no more than 4 minutes farther than from where you set out), its order is kept and new quests are fitted in.
+- Zones across the sea show the way there in "Zones ahead" ("across: boat from Ratchet, about 36 min") instead of a distance of 0 yards.
+
+Tested against a stand-in only. In a stand-in copy of the owner's case, the plan now crosses by the Ratchet boat after the Kalimdor quests: about 27,000 XP per hour against 11,000 before. Not known yet: whether 4 minutes is the right slack for "on the plan's way", how often a fresh plan replaces the last one in play (`changed` in `/ia datos` starts with both rates when it does), and the planning time, now one and a half to two and a half times the frames it was (about a second in the tests).
 
 ## 2.13.0 (addon 1.20.0)
 
