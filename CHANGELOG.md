@@ -35,7 +35,7 @@ Tested against a stand-in only. In a stand-in copy of the owner's case, the plan
 - **"There is no loot."** is no longer passed to the AI with a question (recognized by the game's error id, `ERR_NO_LOOT`).
 - `/ia datos` names the main addon's version (`addonVersion`), shows for each zone across the sea what its way was worked out from (`outlookCheck`) and where the hearthstone is bound (`hearthPlace`), and gives the real reason a quest close by was not offered: the group, elite and dungeon option, the level limit, or the pool's bound, instead of an old "not among the 15 quests read for the zone".
 
-Tested against a stand-in only. Not known yet: whether the owner's Stranglethorn quests are really known only by their zone (`outlookCheck` will tell), and how the half-rate bar feels in play.
+Tested against a stand-in, then seen in the game (`/ia datos` from 1.21.2): Stranglethorn, Riverglades, Badlands and the Hinterlands each show the way across and its minutes (the Ratchet boat, or the zeppelin from Orgrimmar), and `outlookCheck` shows every stop in them with a map position and the Eastern Kingdoms as its continent. So the guess about quests known only by their zone was wrong for these; which of the changes above fixed it is not known, since 1.21.1 did not record what it saw. The hearthstone's bind (Thunder Bluff) has its place and continent. Not known yet: how the half-rate bar feels in play.
 
 ## 2.13.0 (addon 1.20.0)
 
