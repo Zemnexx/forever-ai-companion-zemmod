@@ -79,6 +79,15 @@ const FAKE_WOW = `
   date = os.date
 `;
 
+test('the snapshot names the main addon\'s version (guarded: "?" without the function)', () => {
+  const run = (extra) => JSON.parse(runLua('RESULT = ns.Json.Encode(ns.Collect:Snapshot().addonVersion)', {}, ['Json.lua', 'Collect.lua'],
+    FAKE_WOW + extra));
+  assert.equal(run('C_AddOns = { GetAddOnMetadata = function(name, key) return name == "ForeverAICompanion" and key == "Version" and "1.21.2" or nil end }'), '1.21.2');
+  assert.equal(run('C_AddOns = nil\nGetAddOnMetadata = function(name, key) return "1.20.0" end'), '1.20.0');
+  assert.equal(run('C_AddOns = nil\nGetAddOnMetadata = nil'), '?');
+  assert.equal(run('C_AddOns = { GetAddOnMetadata = function() error("boom") end }'), '?');
+});
+
 test('snapshot includes bag contents grouped with counts, and ammo', () => {
   const json = runLua(
     'RESULT = ns.Json.Encode(ns.Collect:Snapshot())',
@@ -688,7 +697,7 @@ test('routine fight errors (range, facing, cooldowns, power...) are not kept', (
     local IDS = { [1] = "ERR_OUT_OF_RANGE", [2] = "ERR_BADATTACKFACING", [3] = "ERR_INVALID_ATTACK_TARGET",
       [4] = "ERR_NO_ATTACK_TARGET", [5] = "ERR_TOO_FAR_TO_INTERACT", [6] = "ERR_ABILITY_COOLDOWN",
       [7] = "ERR_OUT_OF_RAGE", [8] = "ERR_SPELL_FAILED_S", [9] = "ERR_PET_SPELL_DEAD", [10] = "ERR_INV_FULL",
-      [11] = "ERR_SPELL_FAILED_REAGENTS" }
+      [11] = "ERR_SPELL_FAILED_REAGENTS", [12] = "ERR_NO_LOOT" }
     GetGameMessageInfo = function(t) return IDS[t], 1234 end
     SPELL_FAILED_UNIT_NOT_INFRONT = "Target needs to be in front of you."
     SPELL_FAILED_LINE_OF_SIGHT = "Target not in line of sight"
@@ -715,6 +724,7 @@ test('routine fight errors (range, facing, cooldowns, power...) are not kept', (
     FIRE("UI_ERROR_MESSAGE", 9, "Your pet is dead.")
     FIRE("UI_ERROR_MESSAGE", 8, "You are not mounted.")
     FIRE("UI_ERROR_MESSAGE", 11, "Missing reagent: Ankh")
+    FIRE("UI_ERROR_MESSAGE", 12, "No hay botín.")
   `)), ['Missing reagent: Ankh', 'You are not mounted.', 'Your pet is dead.'], 'only what a question can be about');
 
   // Without GetGameMessageInfo (really nil, not a fake no-op), the global

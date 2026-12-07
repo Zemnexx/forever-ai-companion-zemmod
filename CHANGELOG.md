@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.14.0 (addon 1.21.1)
+## 2.14.0 (addon 1.21.2)
 
 ### Added
 
@@ -27,6 +27,15 @@ Tested against a stand-in only. The crossings' places are from memory of the ori
 - Zones across the sea show the way there in "Zones ahead" ("across: boat from Ratchet, about 36 min") instead of a distance of 0 yards.
 
 Tested against a stand-in only. In a stand-in copy of the owner's case, the plan now crosses by the Ratchet boat after the Kalimdor quests: about 27,000 XP per hour against 11,000 before. Not known yet: whether 4 minutes is the right slack for "on the plan's way", how often a fresh plan replaces the last one in play (`changed` in `/ia datos` starts with both rates when it does), and the planning time, now one and a half to two and a half times the frames it was (about a second in the tests).
+
+### Fixed (addon 1.21.2, from the next data out of the game)
+
+- **A short trip worth far less than the plan is left out.** To fill the last minutes, the route took a flight to Azshara for a 500 XP hand-in, at about 4,300 XP per hour in a plan averaging 14,000; the next plan kept it. The fill now takes a quest only when it is worth at least half the plan's experience per minute so far, and planning again drops a kept quest worth well under that (a note says "worth too little for the way"). A plan under an hour still takes whatever fits, so plans do not get thin. A complete quest left out this way shows under "To hand in elsewhere".
+- **Zones across the sea in "Zones ahead".** In the game, Stranglethorn still showed "0 yd" and about 78,000 XP per hour, its crossing not counted. The likely cause: quests there known only by their zone (no map point) were taken for quests on this continent. They now get their continent from the zone's name, the zone's time counts the crossing, and the route crosses once for them and goes on from where the boat lands. The hearthstone's bind place now keeps its continent too, so a bind with no map position no longer seems to reach every continent.
+- **"There is no loot."** is no longer passed to the AI with a question (recognized by the game's error id, `ERR_NO_LOOT`).
+- `/ia datos` names the main addon's version (`addonVersion`), shows for each zone across the sea what its way was worked out from (`outlookCheck`) and where the hearthstone is bound (`hearthPlace`), and gives the real reason a quest close by was not offered: the group, elite and dungeon option, the level limit, or the pool's bound, instead of an old "not among the 15 quests read for the zone".
+
+Tested against a stand-in only. Not known yet: whether the owner's Stranglethorn quests are really known only by their zone (`outlookCheck` will tell), and how the half-rate bar feels in play.
 
 ## 2.13.0 (addon 1.20.0)
 

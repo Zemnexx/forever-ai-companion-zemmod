@@ -544,3 +544,100 @@ test('the outlook names the way to a zone across the sea, not yards: in the diag
   const es = run('esES');
   assert.match(es.line, /al otro lado: barco desde Trinquete, unos \d+ min/);
 });
+
+// At Camp Mojache: rich log quests close by (6000 xp each, `n` of them), and
+// a complete 500 xp hand-in far away in Ashenvale.
+const LOW = (n) => SEA + `
+  MAP, POS, ZONE, SUBZONE = 1444, { 0.755, 0.441 }, "Feralas", "Camp Mojache"
+  XP = {}
+  GetQuestLogRewardXP = function(id) return XP[id] or 900 end
+  local spots = { { 1444, 0.3, 0.3 }, { 1444, 0.6, 0.6 }, { 1444, 0.5, 0.7 }, { 1441, 0.2, 0.5 }, { 1444, 0.4, 0.4 }, { 1441, 0.6, 0.2 },
+    { 1444, 0.2, 0.6 }, { 1444, 0.7, 0.3 }, { 1441, 0.4, 0.4 }, { 1441, 0.7, 0.6 } }
+  for i = 1, ${n} do local sp = spots[i]; ADD_QUEST(8000 + i, "Rich Errand " .. i, sp[1], sp[2], sp[3], false, 47); XP[8000 + i] = 6000 end
+  ADD_QUEST(8400, "Far Report", 1440, 0.9, 0.1, true, 46); XP[8400] = 500
+`;
+
+test('the fill: a far hand-in worth a small share of the plan\'s rate is not taken, and is dropped from a kept plan, once', () => {
+  const out = json(`
+    ns.Route.FILL_SHARE = 0
+    local r = PLAN(true)
+    local a = { before = r.stops.t8400 ~= nil, beforeRate = r.xpPerHour }
+    ns.Route.FILL_SHARE = 0.5
+    r = PLAN(true)
+    a.kept, a.rate = r.stops.t8400 ~= nil, r.xpPerHour
+    a.changed = ns.Route.ChangedText(r) or false
+    a.elsewhere = ns.Route:Diagnostics().handInElsewhere or false
+    a.later = {}
+    for i = 1, 3 do r = PLAN(true); a.later[#a.later + 1] = { far = r.stops.t8400 ~= nil, changed = r.changed and true or false } end
+    a.fresh = {}
+    ns.Core:CharData().route = nil
+    r = PLAN(true)
+    a.fresh = r.stops.t8400 ~= nil
+    RESULT = ns.Json.Encode(a)`, {}, LOW(10));
+  assert.equal(out.before, true, 'without the rule the fill takes it');
+  assert.equal(out.kept, false);
+  assert.ok(out.rate > out.beforeRate);
+  assert.equal(out.changed, 'Changed since the last plan: dropped Far Report (worth too little for the way).');
+  assert.equal(out.elsewhere, '1: Far Report in Ashenvale');
+  assert.deepEqual(out.later, [{ far: false, changed: false }, { far: false, changed: false }, { far: false, changed: false }]);
+  assert.equal(out.fresh, false, 'nor in a plan made afresh');
+  const es = json(`
+    ns.Route.FILL_SHARE = 0
+    PLAN(true)
+    ns.Route.FILL_SHARE = 0.5
+    RESULT = ns.Json.Encode({ changed = ns.Route.ChangedText(PLAN(true)) })`, { LOCALE: 'esES' }, LOW(10));
+  assert.match(es.changed, /Far Report \(rinde muy poco para el camino\)/);
+});
+
+test('the fill: a thin plan (under DRY_SHARE of the horizon) still takes whatever fits', () => {
+  const out = json(`
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ far = r.stops.t8400 ~= nil, minutes = r.minutes })`, {}, LOW(2));
+  assert.equal(out.far, true, `${out.minutes} min`);
+});
+
+// Closer to the game: the hearthstone bound in Thunder Bluff (a city that is
+// a map of its own), seen where the game gave no world position for it, and
+// ready; and, in the first case, Stranglethorn's quests known only by their
+// zone (no map point from the game, no place from QuestieDB).
+const BLUFF = `
+  MAPS[1456] = { name = "Thunder Bluff", mapType = 3, parentMapID = 1414, ox = -3000, oy = 10500 }
+  AREAS[1638] = "Thunder Bluff"; AREA_OF[1456] = 1638
+  BIND = "Thunder Bluff"
+`;
+const ZONE_ONLY = `
+  ONMAP[1434] = {}
+  for _, id in ipairs({ 8101, 8102, 8103, 8104, 8201, 8202, 8203, 8204 }) do NEXT_WAYPOINT[id] = nil; NPCS[9000 + id].spawns = {} end
+`;
+const OUTLOOK_STV = `
+  ns.Core:CharData().routeBind = { map = 1456, x = 50, y = 50, zone = "Thunder Bluff", name = "Thunder Bluff" }
+  local r = PLAN(true)
+  local d = ns.Route:Diagnostics()
+  local a = { hearth = COUNT(r, "hearth"), cross = COUNT(r, "cross"), place = d.hearthPlace }
+  for _, l in ipairs(d.outlook) do if l:find("Stranglethorn") then a.diag = l end end
+  for _, l in ipairs(d.outlookCheck or {}) do if l:find("Stranglethorn") then a.check = l end end
+  for _, l in ipairs(ns.Route:ZonesAhead(r)) do if l:find("Stranglethorn") then a.line = l end end
+  for _, z in ipairs(r.outlook) do if z.name == "Stranglethorn Vale" then a.xp, a.minutes, a.perHour = z.xp, z.minutes, z.perHour end end
+  RESULT = ns.Json.Encode(a)`;
+
+test('the outlook across the sea, as in the game: quests known only by their zone count the crossing, not 5 minutes', () => {
+  const out = json(OUTLOOK_STV, {}, LOCK + BLUFF + ZONE_ONLY);
+  const way = Number(/across: boat from Ratchet, about (\d+) min/.exec(out.diag)?.[1]);
+  assert.ok(way >= 20, out.diag);
+  assert.match(out.check, /^Stranglethorn Vale: across Eastern Kingdoms \(side \d+\), 8 stops, 0 placed, nearest false .*crossing \d+ min by boat-ratchet-bootybay, trip \d+ min$/);
+  assert.match(out.line, /across: boat from Ratchet, about \d+ min/);
+  assert.ok(out.minutes >= way, `${out.minutes} min`);
+  assert.ok(Math.abs(out.perHour - out.xp * 60 / out.minutes) < out.perHour * 0.02, `${out.perHour} xp/h in ${out.minutes} min`);
+  assert.ok(out.perHour < out.xp * 60 / way, 'the trip counts the crossing');
+  // The route crosses by boat once, and goes on over there from where it lands.
+  assert.equal(out.cross, 1);
+  assert.equal(out.hearth, 0);
+  assert.match(out.place, /^Thunder Bluff: map 1456, c false, wx false, cont 1414, ready in 0 min$/);
+});
+
+test('the outlook across the sea: a bind with no world position is not taken for one across the sea', () => {
+  const out = json(OUTLOOK_STV, {}, LOCK + BLUFF);
+  assert.match(out.check, /crossing \d+ min by boat-ratchet-bootybay/);
+  assert.match(out.diag, /across: boat from Ratchet, about \d+ min/);
+  assert.equal(out.hearth, 0);
+});

@@ -425,6 +425,10 @@ local function turninPlace(q, onMap, finishers)
     local p
     if num(map) and num(x) and num(y) and (x ~= 0 or y ~= 0) then p = makePlace(map, x * 100, y * 100) end
     p = p or objectivePlace(q.id, onMap)
+    -- The game's waypoint for a quest handed in across the sea may be a
+    -- step on the way (on this continent): the ender QuestieDB knows then.
+    local fp = p and type(f) == "table" and namedPlace(f.at)
+    if fp and placed(fp) and fp.cont and p.cont and fp.cont ~= p.cont then p = fp end
     if p then
       if type(f) == "table" then p.giver = f.name end -- who takes it, from QuestieDB
       return p
@@ -479,6 +483,13 @@ local function stop(kind, q, title, level, p)
   local s = { id = string.sub(kind, 1, 1) .. q, kind = kind, q = q, title = title, lvl = level }
   for k, v in pairs(p or {}) do if k ~= "giver" then s[k] = v end end
   if p and p.giver then s.giver = p.giver end
+  -- Known only by its zone (a log header, a QuestieDB zone): its continent
+  -- still from the zone's name, so a zone across the sea is not taken for
+  -- one on this continent.
+  if not s.cont and s.zone then
+    local _, c = mapByName(s.zone)
+    if c then s.cont = c; s.contName = mapInfo(c) and mapInfo(c).name end
+  end
   return s
 end
 
@@ -1033,6 +1044,7 @@ Route.SWAP_MAX = 5            -- quests of the last plan replaced at most by one
 Route.SWAP_TRIES = 15         -- new candidates weighed at most for those swaps
 Route.PLAN_MARGIN = 0.25      -- a plan chosen afresh replaces the last plan's when this much better per hour
 Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at most this many minutes farther
+Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute
 Route.DRY_SHARE = 0.5         -- a plan under this share of the horizon: the continent runs dry
 Route.CHAIN_DEPTH = 2         -- follow-ups predicted: those a hand-in opens, and theirs
 Route.AI_WORSE = 0.2          -- the AI's order is kept unless it gives this much less experience per hour
@@ -1170,8 +1182,30 @@ end
 -- ROAD_FACTOR x the straight line; to another continent, the cheapest
 -- crossing (Route.CrossMinutes), FAR_MIN when none reaches it. UNPLACED_MIN
 -- when either has no place.
+-- The cheapest crossing from place a to continent `side` (a stop there with
+-- no place): its minutes to the departure, the wait and the ride, and the
+-- crossing; nil when none goes there.
+function Route.CrossToSide(ctx, a, side)
+  local best, how
+  for _, x in ipairs(ctx and ctx.crossings or {}) do
+    if side and sideOf(x.to) == side and dist(a, x.from) < FAR then
+      local m = Route.LegMinutes(ctx, a, x.from) + Route.CROSS_WAIT_MIN + Route.CROSS_RIDE_MIN
+      if not best or m < best - 1e-9 then best, how = m, x end
+    end
+  end
+  return best, how
+end
+
 function Route.LegMinutes(ctx, a, b)
-  if not (placed(a) and placed(b)) then return Route.UNPLACED_MIN end
+  if not (placed(a) and placed(b)) then
+    -- A stop with no place across the sea: the crossing, then the guess.
+    local side = not placed(b) and type(b) == "table" and b.cont
+    if side and placed(a) and sideOf(a) ~= side then
+      local m = Route.CrossToSide(ctx, a, side)
+      if m then return m + Route.UNPLACED_MIN end
+    end
+    return Route.UNPLACED_MIN
+  end
   local row = ctx.cache[a]
   if not row then row = {}; ctx.cache[a] = row end
   local m = row[b]
@@ -1342,7 +1376,8 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
       -- A zone across the sea that a crossing reaches is a zone like the others (marked across).
       if otherCont and Route.Reaches(ctx, here, s) then
         otherCont = false
-        zone(s.zone).across = s.contName or "?"
+        local z = zone(s.zone)
+        z.across, z.side = s.contName or "?", s.cont
       end
       if otherCont then
         other = other or { name = s.contName or "?", qs = {}, quests = 0, toHandIn = 0, other = true }
@@ -1352,6 +1387,7 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
         -- A quest counts in the zone of its first stop here: its pick-up, else its objective, else its hand-in.
         local home = not s.forPickup and (s.kind == "pickup" or s.kind == "objective" or (s.kind == "turnin" and s.complete))
         local z = zone(s.zone)
+        z.stops = (z.stops or 0) + 1
         z.work = z.work + stopMinutes(s)
         if home and not z.qs[s.q] then
           z.qs[s.q] = true
@@ -1405,11 +1441,25 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
       if z.travel >= FAR then z.travel = nil end
       local trip = z.here and 0 or (nearest and legMinutes(ctx, here, nearest) or Route.UNPLACED_MIN)
       -- Across the sea: the way there (the crossing, or the hearthstone) and its minutes, not yards.
+      -- With no stop placed there, the crossing to its continent and UNPLACED_MIN on.
+      local m, how
       if z.across and nearest then
-        local m, how = Route.CrossMinutes(ctx, here, nearest)
-        if m and how == "hearth" then z.way = { kind = "hearth", minutes = floor(m + 0.5) }
-        elseif m and type(how) == "table" then z.way = { kind = how.kind, from = how.fromName, minutes = floor(m + 0.5) } end
+        m, how = Route.CrossMinutes(ctx, here, nearest)
+      elseif z.across then
+        m, how = Route.CrossToSide(ctx, here, z.side)
+        if m then m = m + Route.UNPLACED_MIN; trip = m end
       end
+      if m and how == "hearth" then z.way = { kind = "hearth", minutes = floor(m + 0.5) }
+      elseif m and type(how) == "table" then z.way = { kind = how.kind, from = how.fromName, minutes = floor(m + 0.5) } end
+      -- For the diagnostics: what the way across (or to a zone with no place) was found from.
+      if not z.here and (z.across or not nearest) then
+        z.check = { stops = z.stops or 0, placed = #z.places, nearest = nearest and nearest.id or false,
+          c = nearest and nearest.c ~= nil or false, wx = nearest and nearest.wx ~= nil or false,
+          cont = nearest and nearest.cont or false, side = z.side or false,
+          cross = m and floor(m + 0.5) or false, how = how == "hearth" and "hearth" or (type(how) == "table" and how.id) or false,
+          trip = floor(trip + 0.5) }
+      end
+      z.stops = nil
       z.minutes = floor(trip + z.work + 0.5)
       z.perHour = floor(z.xp / math.max(1, trip + z.work) * 60 + 0.5)
       z.why = z.here and "here" or nil
@@ -2227,8 +2277,15 @@ function Route.Select(stops, here, opts)
     if n >= Route.CROSS_MIN_QUESTS then return true end
     return (c.ratio or 0) >= Route.CROSS_PAY * route.xp / route.minutes
   end
+  -- The fill takes a choice only when it is worth FILL_SHARE of the plan's
+  -- experience per minute so far, unless the plan is still under DRY_SHARE
+  -- of the horizon: then whatever fits (a plan is never left thin).
+  local function fillWorth(c)
+    if route.minutes <= 0 or route.minutes < Route.DRY_SHARE * horizon then return true end
+    return (c.ratio or 0) >= Route.FILL_SHARE * route.xp / route.minutes
+  end
   local function within(limit)
-    return function(c) return stopsFit(c) and route.minutes + c.added <= limit + 1e-9 and crossPays(c) end
+    return function(c) return stopsFit(c) and route.minutes + c.added <= limit + 1e-9 and crossPays(c) and fillWorth(c) end
   end
   -- Forced first: a complete quest handed in close to the character.
   local forced = {}
@@ -2250,7 +2307,7 @@ function Route.Select(stops, here, opts)
     end
   end
   -- The last plan's quests, in its order of areas.
-  local prevUnits = {}
+  local prevUnits, lowValue = {}, {}
   local rank = opts.prev and opts.prev.rank or nil
   if rank then
     for _, u in ipairs(units) do
@@ -2276,6 +2333,26 @@ function Route.Select(stops, here, opts)
         apply(ctx, route, c)
       end
       yield()
+    end
+    -- One of them worth far less per minute (what taking it out saves) than
+    -- the kept plan: not put back, nor taken again by the fill below, unless
+    -- the plan would fall under DRY_SHARE of the horizon. The bar is
+    -- FILL_SHARE less KEEP_MARGIN, below the fill's own, so a quest the fill
+    -- took is not dropped by the next plan.
+    for _ = 1, #prevUnits do
+      local worst, worstR, worstM
+      for _, e in ipairs(prevUnits) do
+        if e.u.chosen then
+          local m = removalMinutes(ctx, route, e.u)
+          local r0 = ratioOf(e.u.xp, m)
+          if not worst or r0 < worstR - 1e-9 or (math.abs(r0 - worstR) <= 1e-9 and e.u.key < worst.key) then worst, worstR, worstM = e.u, r0, m end
+        end
+      end
+      if not (worst and route.minutes > 0 and route.minutes - worstM >= Route.DRY_SHARE * horizon
+        and worstR < Route.FILL_SHARE * (1 - Route.KEEP_MARGIN) * route.xp / route.minutes) then break end
+      remove(ctx, route, worst)
+      worst.blocked = true
+      for q in pairs(worst.qs) do lowValue[q] = true end
     end
   end
   -- A new quest replaces some of the last plan's only when it is worth
@@ -2600,7 +2677,7 @@ function Route.Select(stops, here, opts)
   for _, z in ipairs(other) do view[#view + 1] = z end
   local keptQ = {}
   for q in pairs(has) do keptQ[q] = true end
-  return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth }
+  return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue }
 end
 
 local function count(set)
@@ -2737,7 +2814,9 @@ function Route.Hearth()
   local data = charData()
   local seen = data and data.routeBind
   if type(seen) == "table" and seen.name == bind then
-    for _, k in ipairs({ "map", "x", "y", "zone", "c", "wx", "wy" }) do h[k] = seen[k] end
+    for _, k in ipairs({ "map", "x", "y", "zone", "c", "wx", "wy", "cont", "contName" }) do h[k] = seen[k] end
+    -- (A bind seen before the continent was kept: from its map.)
+    if not h.cont and h.map then h.cont, h.contName = continentOf(h.map) end
   elseif mapByName(bind) then
     h.zone = bind -- bound in a city whose name is the bind location's: the zone is known, not the spot
   end
@@ -2823,6 +2902,16 @@ local function movement(steps, from, to, flights, ctx, state)
       return movement(steps, how.to, to, flights)
     end
   end
+  -- To a stop with no place across the sea: the crossing to its continent first.
+  if ctx and placed(from) and type(to) == "table" and not placed(to) and to.cont and sideOf(from) ~= to.cont then
+    local _, x = Route.CrossToSide(ctx, from, to.cont)
+    if x then
+      local f = Route.FlightOption(from, x.from, flights)
+      if f then steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id } end
+      steps[#steps + 1] = { kind = "cross", crossing = x.id }
+      return movement(steps, x.to, to, flights)
+    end
+  end
   if not (placed(from) and placed(to)) then
     if from and to and from.zone and to.zone and from.zone ~= to.zone then
       steps[#steps + 1] = { kind = "travel", zone = to.zone }
@@ -2836,6 +2925,18 @@ local function movement(steps, from, to, flights, ctx, state)
   end
   if to.zone and from.zone and to.zone ~= from.zone then
     steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y, c = to.c, wx = to.wx, wy = to.wy }
+  end
+end
+
+-- Where a way that crossed the sea lands (its last crossing's arrival), or
+-- nil: the place to go on from after a stop with no place across the sea.
+local function landing(way, ctx)
+  for i = #way, 1, -1 do
+    if way[i].kind == "cross" then
+      for _, x in ipairs(ctx and ctx.crossings or {}) do if x.id == way[i].crossing then return x.to end end
+    elseif way[i].kind == "hearth" then
+      return ctx and ctx.hearth or nil
+    end
   end
 end
 
@@ -2956,7 +3057,7 @@ function Route.LocalOrder(stops, start, flights, opts)
     done[best.id] = true
     pass = best.kind == "objective" and best.group or nil
     -- (A stop with no place leaves the character where they were, as far as the order knows.)
-    if placed(best) then cur = best end
+    if placed(best) then cur = best else cur = landing(way, ctx) or cur end
   end
   return steps
 end
@@ -3026,7 +3127,7 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
     if #steps + #way + 1 > Route.MAX_STEPS then state.hearthUsed = usedBefore break end
     for _, w in ipairs(way) do steps[#steps + 1] = w end
     steps[#steps + 1] = { kind = s.kind, stop = s.id }
-    if placed(s) then cur = s end
+    if placed(s) then cur = s else cur = landing(way, ctx) or cur end
   end
   return steps
 end
@@ -3593,7 +3694,7 @@ end
 -- = { ... } }, why = "picked" (picked up by you), "opened" (opened by a
 -- hand-in), "better" (better value), "room" (room in the horizon),
 -- "handed" (handed in), "horizon" (out of the horizon); nil when nothing did.
-function Route.Changes(prev, keptQ, stops, swaps, log, better)
+function Route.Changes(prev, keptQ, stops, swaps, log, better, low)
   if not prev then return nil end
   local titles, predictedQ = {}, {}
   for _, s in ipairs(stops or {}) do
@@ -3615,7 +3716,7 @@ function Route.Changes(prev, keptQ, stops, swaps, log, better)
   end
   for _, q in ipairs(sortedKeys(prev.rank)) do
     if not keptQ[q] then
-      local why = completed(q) and "handed" or (swapOut[q] or better) and "better" or "horizon"
+      local why = completed(q) and "handed" or (low and low[q]) and "low" or (swapOut[q] or better) and "better" or "horizon"
       dropped[#dropped + 1] = { q = q, title = prev.titles[q], why = why }
     end
   end
@@ -3627,7 +3728,7 @@ end
 -- dropped Oasis (handed in)." or nil (CHANGED_NAMED of each at most).
 Route.CHANGED_NAMED = 4
 local CHANGE_WHY = { picked = "ROUTE_WHY_PICKED", opened = "ROUTE_WHY_OPENED", better = "ROUTE_WHY_BETTER", room = "ROUTE_WHY_ROOM",
-  handed = "ROUTE_WHY_HANDED", horizon = "ROUTE_WHY_HORIZON" }
+  handed = "ROUTE_WHY_HANDED", horizon = "ROUTE_WHY_HORIZON", low = "ROUTE_WHY_LOW" }
 function Route.ChangedText(r)
   local c = r and r.changed
   if type(c) ~= "table" then return nil end
@@ -3791,7 +3892,7 @@ function Route:NewPlan(built, yield)
     end
   end
   if r.chains then table.sort(r.chains, function(a, b) return a.id < b.id end) end
-  r.changed = Route.Changes(prev, keptQ, offered, info.swaps, built.logQuests, better)
+  r.changed = Route.Changes(prev, keptQ, offered, info.swaps, built.logQuests, better, info.low)
   r.pool = built.poolStats
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
@@ -3849,7 +3950,34 @@ function Route:RouteReason(r, id, rel)
   if s.cont and at.cont and s.cont ~= at.cont then return "other continent (" .. tostring(s.contName or "?") .. ")" end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
   if s.predicted then return "follow-up: its opener's hand-in is not in the plan" end
+  local d = measured(at, s)
+  if d and d <= Route.NEAR_PICKUP and s.kind == "pickup" then
+    return string.format("giver %d yd away: past the %d always offered close by, and not in the %d minutes by worth", floor(d + 0.5),
+      Route.NEAR_PICKUP_MAX, Route.HORIZON_MINUTES)
+  end
   return string.format("not in the %d minutes: worth less per minute (or past %d stops)", Route.HORIZON_MINUTES, Route.MAX_STOPS)
+end
+
+-- Why a quest QuestHelp:Nearby finds available near the character never
+-- reached the plan's build (neither in the pool nor among the current
+-- zone's ROUTE_HERE quests read on their own): the pool's rules, in its
+-- order (QuestHelp:ZoneOutlook). English only (the diagnostics).
+function Route:PoolReason(r, row, rel)
+  local lb = self.lastBuild or {}
+  if row.kind and not self:Option("group") then
+    return string.format("%s quest: left out with group, elite and dungeon quests off", tostring(row.kind))
+  end
+  local cap = lb.cap or num(self:Option("levelCap")) or 0
+  if cap > 0 and rel > cap then
+    if rel > Route.LATER_LEVELS then return string.format("level limit (+%d, limit +%d, for later up to +%d)", rel, cap, Route.LATER_LEVELS) end
+    return string.format("for later (+%d, limit +%d): not in the pool", rel, cap)
+  end
+  local pool = type(r.pool) == "table" and r.pool or nil
+  if pool and (num(pool.beyond) or 0) > 0 then
+    return string.format("past the pool's bound (%d kept, %d past; nearest the character's level first)", pool.kept or 0, pool.beyond)
+  end
+  return string.format("not in the pool (%s read, %s kept) nor among the %d quests read for the zone: no rule known",
+    tostring(pool and pool.read or "?"), tostring(pool and pool.kept or "?"), ns.QuestHelp and ns.QuestHelp.ROUTE_HERE or 0)
 end
 
 -- The current zone's quests near the character (their giver within
@@ -3873,7 +4001,7 @@ function Route:NearbyLeftOut(r, built, at)
       if d and d <= Route.NEARBY_YARDS then
         local text = row.fail and ("rule " .. row.fail .. (row.detail and (": " .. row.detail) or ""))
           or self:RouteReason(r, id, num(row.level) and row.level - level or 0)
-          or string.format("not among the %d quests read for the zone", ns.QuestHelp and ns.QuestHelp.ROUTE_HERE or 0)
+          or self:PoolReason(r, row, num(row.level) and row.level - level or 0)
         found[#found + 1] = { id = id, d = d, line = string.format("p%d %s: %s", id, tostring(row.name), text) }
       end
     end
@@ -5984,9 +6112,23 @@ function Route:Diagnostics()
   for _, z in ipairs(type(r.outlook) == "table" and r.outlook or {}) do
     d.outlook[#d.outlook + 1] = z.other and string.format("%s: %d quests (other continent)", z.name, z.quests or 0)
       or string.format("%s. %s %s, %d quests, %d xp, %s%s, %s%s", tostring(z.order or "-"), z.name, Route.LevelRange(z) or "?",
-        z.quests or 0, z.xp or 0, Route.ZoneWayText(z, true) or string.format("%d yd", z.travel or 0), z.flight and (", flight " .. z.flight) or "",
-        tostring(z.why), z.chosen and ", in route" or "")
+        z.quests or 0, z.xp or 0, Route.ZoneWayText(z, true) or (z.travel and string.format("%d yd", z.travel)) or (z.here and "0 yd") or "no place",
+        z.flight and (", flight " .. z.flight) or "", tostring(z.why), z.chosen and ", in route" or "")
         .. string.format(", %d xp/h", z.perHour or 0)
+    -- A zone across the sea, or with no stop placed: what its way was found from.
+    local k = type(z.check) == "table" and z.check
+    if k then
+      d.outlookCheck = d.outlookCheck or {}
+      d.outlookCheck[#d.outlookCheck + 1] = string.format("%s: across %s (side %s), %d stops, %d placed, nearest %s (c %s, wx %s, cont %s), crossing %s by %s, trip %d min",
+        z.name, tostring(z.across or "no"), tostring(k.side), k.stops or 0, k.placed or 0, tostring(k.nearest), tostring(k.c), tostring(k.wx),
+        tostring(k.cont), k.cross and (k.cross .. " min") or "none", tostring(k.how), k.trip or 0)
+    end
+  end
+  -- The hearthstone as the plan saw it (its place: a crossing it may make).
+  local h = r.hearth
+  if type(h) == "table" then
+    d.hearthPlace = string.format("%s: map %s, c %s, wx %s, cont %s, ready in %s min%s", tostring(h.bind), tostring(h.map), tostring(h.c ~= nil),
+      tostring(h.wx ~= nil), tostring(h.cont), tostring(h.cooldownMin), h.missing and ", missing" or "")
   end
   if r.handInElsewhere then
     local names = {}

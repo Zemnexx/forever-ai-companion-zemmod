@@ -398,3 +398,36 @@ test('nearby left out: each quest near the character a player would expect says 
   // With grey quests on, a grey one near the character is offered (in the plan, so not listed either).
   assert.ok(!run('ns.Route:SetOption("grey", true)').nearby.some((l) => /Old Chore/.test(l)));
 });
+
+test('nearby left out: a quest the build never read says the pool\'s rule (a dungeon quest past the zone\'s first quests, group quests off)', () => {
+  const out = json(`
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ nearby = ns.Route:Diagnostics().nearbyLeftOut or false, has = r.stops.p130 ~= nil })`, {}, CAMP + `
+    GIVER(8001, "Camp Elder", 53.75, 50)
+    for i = 1, 16 do OFFER(700 + i, "Camp Chore " .. i, 47, 8001) end
+    OFFER(130, "Lost for Words", 49, 8001)
+  `);
+  assert.equal(out.has, false);
+  assert.deepEqual(out.nearby, ['p130 Lost for Words: dungeon quest: left out with group, elite and dungeon quests off',
+    'p715 Camp Chore 15: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth',
+    'p716 Camp Chore 16: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth']);
+});
+
+test('nearby left out: the pool\'s reasons by level, past its bound, and none known', () => {
+  const out = json(`
+    local r = PLAN(true)
+    ns.Route:SetOption("levelCap", 2)
+    ns.Route.lastBuild.cap = 2
+    local a = {}
+    a.later = ns.Route:PoolReason(r, { id = 1 }, 3)
+    a.hard = ns.Route:PoolReason(r, { id = 1 }, 5)
+    r.pool = { read = 40, kept = 150, beyond = 12 }
+    a.bound = ns.Route:PoolReason(r, { id = 1 }, 0)
+    r.pool = { read = 40, kept = 32, beyond = 0 }
+    a.none = ns.Route:PoolReason(r, { id = 1 }, 0)
+    RESULT = ns.Json.Encode(a)`, {}, CAMP);
+  assert.equal(out.later, 'for later (+3, limit +2): not in the pool');
+  assert.equal(out.hard, 'level limit (+5, limit +2, for later up to +4)');
+  assert.equal(out.bound, 'past the pool\'s bound (150 kept, 12 past; nearest the character\'s level first)');
+  assert.equal(out.none, 'not in the pool (40 read, 32 kept) nor among the 15 quests read for the zone: no rule known');
+});

@@ -2105,7 +2105,7 @@ local DEATHS_KEPT, DEATH_MINUTES = 3, 120
 -- global strings (_G[id]) are the text fallback.
 local ROUTINE_ERRORS = {
   "ERR_OUT_OF_RANGE", "ERR_SPELL_OUT_OF_RANGE", "ERR_TOO_FAR_TO_INTERACT", "ERR_USE_TOO_FAR",
-  "ERR_BADATTACKPOS", "ERR_LOOT_TOO_FAR",
+  "ERR_BADATTACKPOS", "ERR_LOOT_TOO_FAR", "ERR_NO_LOOT",
   "ERR_BADATTACKFACING", "ERR_USE_BAD_ANGLE",
   "ERR_INVALID_ATTACK_TARGET", "ERR_NO_ATTACK_TARGET", "ERR_GENERIC_NO_TARGET", "ERR_GENERIC_NO_VALID_TARGETS",
   "ERR_ABILITY_COOLDOWN", "ERR_SPELL_COOLDOWN", "ERR_ITEM_COOLDOWN",
@@ -2376,5 +2376,9 @@ function Collect:Snapshot()
     local ok, d = pcall(ns.Route.Diagnostics, ns.Route)
     snap.routeDiagnostics = ok and d or { error = tostring(d):sub(1, 120) }
   end
+  -- The main addon's version, so a report names the build it came from.
+  local meta = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+  local okV, version = pcall(function() return meta and meta("ForeverAICompanion", "Version") end)
+  snap.addonVersion = okV and type(version) == "string" and version or "?"
   return snap
 end
