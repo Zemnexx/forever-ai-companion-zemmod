@@ -10,7 +10,12 @@ export const FAKE_UI = `
   local function newRegion(kind, parent)
     local r = { kind = kind, parent = parent, shown = true, points = {}, w = 0, h = 0, alpha = 1, scripts = {} }
     local mt = { __index = function(t, k)
-      if k == "SetPoint" then return function(self, p, rel, rp, x, y) self.x, self.y = x or 0, y or 0; self.anchored = true end end
+      -- Each anchor is kept (point, relative frame or x, ...) until ClearAllPoints.
+      if k == "SetPoint" then return function(self, p, rel, rp, x, y)
+        self.x, self.y = x or 0, y or 0; self.anchored = true
+        self.points[#self.points + 1] = { p, rel, rp, x, y }
+      end end
+      if k == "ClearAllPoints" then return function(self) self.points = {} end end
       if k == "SetAllPoints" then return function(self) self.anchored = true end end
       if k == "SetSize" then return function(self, w, h) self.w, self.h = w, h end end
       if k == "Show" then return function(self) self.shown = true end end

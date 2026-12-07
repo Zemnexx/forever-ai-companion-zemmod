@@ -2,7 +2,8 @@
 --   - the Route view, in the Companion window in place of the chat (the
 --     "Route" button in the window's top bar, or /ia route): every step in
 --     order with its kind, quest, place, distance, a checkmark and the AI's
---     reason, the advice, what was left out, when and how it was planned,
+--     reason, when and how it was planned, the plan's notes (the advice, the
+--     zones ahead, what was left out: folded under one line unless opened),
 --     "Plan again" (asks the AI), "Local order", and the route's options;
 --   - the tracker, a small frame that stays on screen while a route exists:
 --     the current step and the next four, checkmarks that fade out as steps
@@ -22,6 +23,8 @@ local Route = ns.Route
 local floor = math.floor
 
 local ROW_H = 38
+local NOTES_SHARE = 0.4 -- the open plan notes take at most this share of the view's height
+local NOTES_GAP = 4
 local TRACKER_W = 280
 local FADE_SECONDS = 0.9
 local READY = "Interface\\RaidFrame\\ReadyCheck-Ready"
@@ -60,6 +63,16 @@ local function aiLeftOutText(r)
   return string.format(L.ROUTE_AI_LEFT_OUT, table.concat(parts, "; "))
 end
 
+-- What the folded plan notes hold, for their toggle: "advice, 9 zones ahead,
+-- 8 notes", the empty parts left out (nil when all are).
+function RouteUI.NotesSummary(advice, zones, notes)
+  local parts = {}
+  if advice then parts[#parts + 1] = L.ROUTE_NOTES_ADVICE end
+  if zones > 0 then parts[#parts + 1] = zones == 1 and L.ROUTE_NOTES_ZONE or string.format(L.ROUTE_NOTES_ZONES, zones) end
+  if notes > 0 then parts[#parts + 1] = notes == 1 and L.ROUTE_NOTES_NOTE or string.format(L.ROUTE_NOTES_NOTES, notes) end
+  return #parts > 0 and table.concat(parts, ", ") or nil
+end
+
 -- Everything the Route view shows, as text and rows (no frames).
 function RouteUI:ViewData()
   local r = Route:Current()
@@ -86,6 +99,7 @@ function RouteUI:ViewData()
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
   local zones = Route:ZonesAhead(r)
   if #zones > 0 then d.zones = L.ROUTE_ZONES_AHEAD .. "\n" .. table.concat(zones, "\n") end
+  d.notesSummary = RouteUI.NotesSummary(d.advice ~= nil, #zones, #left)
   d.rows = Route:Rows()
   -- The step whose details are open: followed by the step itself, so it
   -- stays open where a re-sort moves it.
@@ -191,22 +205,39 @@ function RouteUI:BuildView()
   source:SetPoint("TOPLEFT", 16, -36)
   source:SetPoint("RIGHT", -14, 0)
   source:SetJustifyH("LEFT")
+  -- Out of date, or the route is done: shown with the notes folded too.
   local stale = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   stale:SetPoint("TOPLEFT", source, "BOTTOMLEFT", 0, -4)
   stale:SetPoint("RIGHT", -14, 0)
   stale:SetJustifyH("LEFT")
-  local advice = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  advice:SetPoint("TOPLEFT", stale, "BOTTOMLEFT", 0, -4)
-  advice:SetPoint("RIGHT", -14, 0)
+
+  -- The plan's notes (the advice, the zones ahead, what was left out): folded
+  -- under one line by default, so the steps get the room. Open, they scroll
+  -- in an area of their own, never taller than NOTES_SHARE of the view.
+  local notesToggle = K.linkButton(v, "", 200, 18)
+  notesToggle:SetPoint("TOPLEFT", stale, "BOTTOMLEFT", 0, -4)
+  notesToggle.label:ClearAllPoints()
+  notesToggle.label:SetPoint("LEFT", 0, 0)
+  notesToggle.label:SetJustifyH("LEFT")
+  notesToggle:SetScript("OnClick", function() RouteUI:ToggleNotes() end)
+  K.tooltip(notesToggle, L.ROUTE_NOTES_TITLE, L.ROUTE_NOTES_TIP)
+  -- Its width and height are set in LayoutNotes (the scroll bar goes on its right).
+  local notes = CreateFrame("ScrollFrame", "ForeverAICompanionRouteNotes", v, "UIPanelScrollFrameTemplate")
+  notes:SetPoint("TOPLEFT", notesToggle, "BOTTOMLEFT", 0, -2)
+  notes:SetSize(400, 12)
+  -- The template's own switch: no scroll bar while the notes fit.
+  notes.scrollBarHideable = true
+  local notesChild = CreateFrame("Frame", nil, notes)
+  notesChild:SetSize(400, 10)
+  notes:SetScrollChild(notesChild)
+  K.themedScroll(notes)
+  notes:Hide()
+  local advice = notesChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   advice:SetJustifyH("LEFT")
   -- "Zones ahead": the zones in the order the route intends.
-  local zones = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  zones:SetPoint("TOPLEFT", advice, "BOTTOMLEFT", 0, -4)
-  zones:SetPoint("RIGHT", -14, 0)
+  local zones = notesChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   zones:SetJustifyH("LEFT")
-  local leftOut = v:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  leftOut:SetPoint("TOPLEFT", zones, "BOTTOMLEFT", 0, -4)
-  leftOut:SetPoint("RIGHT", -14, 0)
+  local leftOut = notesChild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   leftOut:SetJustifyH("LEFT")
 
   -- The options, at the bottom.
@@ -239,18 +270,17 @@ function RouteUI:BuildView()
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
   professions:SetPoint("TOPLEFT", 0, -96)
 
+  -- The "no route" text and the steps start under the last line above them
+  -- (the notes' toggle or area, or the stale line): see RouteUI:PlaceSteps.
   local empty = v:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  empty:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", 0, -16)
-  empty:SetPoint("RIGHT", -14, 0)
   empty:SetJustifyH("LEFT")
 
   local scroll = CreateFrame("ScrollFrame", "ForeverAICompanionRouteScroll", v, "UIPanelScrollFrameTemplate")
-  scroll:SetPoint("TOPLEFT", leftOut, "BOTTOMLEFT", -8, -8)
-  scroll:SetPoint("BOTTOMRIGHT", opts, "TOPRIGHT", -18, 6)
   local list = CreateFrame("Frame", nil, scroll)
   list:SetSize(400, 10)
   scroll:SetScrollChild(list)
   K.themedScroll(scroll)
+  -- A resized window: the rows and the notes' area are measured again.
   scroll:SetScript("OnSizeChanged", function() RouteUI:RefreshView() end)
 
   local status = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -260,12 +290,84 @@ function RouteUI:BuildView()
   self.view = v
   self.viewParts = {
     title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
+    notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
     hints = hints, professions = professions,
   }
   self.rows = {}
+  self:PlaceSteps(notesToggle)
   return v
+end
+
+-- The steps and the "no route" text, under `top` (re-anchored only when it changes).
+function RouteUI:PlaceSteps(top)
+  local p = self.viewParts
+  if p.stepsTop == top then return end
+  p.stepsTop = top
+  p.scroll:ClearAllPoints()
+  p.scroll:SetPoint("TOPLEFT", top, "BOTTOMLEFT", -8, -8)
+  p.scroll:SetPoint("BOTTOMRIGHT", p.opts, "TOPRIGHT", -18, 6)
+  p.empty:ClearAllPoints()
+  p.empty:SetPoint("TOPLEFT", top, "BOTTOMLEFT", 0, -16)
+  p.empty:SetPoint("RIGHT", -14, 0)
+end
+
+-- Opens or folds the plan's notes; the choice is kept per character.
+function RouteUI:ToggleNotes()
+  local s = trackerStore()
+  s.notesOpen = not s.notesOpen
+  self:RefreshView()
+  return s.notesOpen
+end
+
+-- The notes' toggle, the texts inside their area and its height, and where
+-- the steps start. Open, the area is as tall as the texts, never more than
+-- NOTES_SHARE of the view: the steps always keep most of the window.
+function RouteUI:LayoutNotes(d)
+  local p = self.viewParts
+  local has = d.advice ~= nil or d.zones ~= nil or d.leftOut ~= nil
+  local open = has and trackerStore().notesOpen and true or false
+  local toggle = p.notesToggle
+  toggle:SetShown(has)
+  if has then
+    local text
+    if open then text = "[-] " .. L.ROUTE_NOTES_HIDE
+    elseif d.notesSummary then text = "[+] " .. string.format(L.ROUTE_NOTES_SHOW_WHAT, d.notesSummary)
+    else text = "[+] " .. L.ROUTE_NOTES_SHOW end
+    toggle.label:SetText(text)
+    local tw = toggle.label.GetStringWidth and toggle.label:GetStringWidth()
+    if type(tw) == "number" and tw > 0 then toggle:SetWidth(math.ceil(tw) + 8) end
+  end
+  -- The area spans the text column (16 from the left, 32 from the right for
+  -- the scroll bar); the three texts one under the other, the empty ones left out.
+  local viewW = self.view.GetWidth and self.view:GetWidth()
+  if type(viewW) ~= "number" or viewW < 200 then viewW = 448 end
+  local width = viewW - 48
+  p.notes:SetWidth(width)
+  p.notesChild:SetWidth(width)
+  local y = 0
+  for _, part in ipairs({ { p.advice, d.advice }, { p.zones, d.zones }, { p.leftOut, d.leftOut } }) do
+    local fs, text = part[1], part[2]
+    local show = open and text ~= nil
+    fs:SetWidth(width)
+    fs:SetText(text or "")
+    fs:SetShown(show)
+    if show then
+      if y > 0 then y = y + NOTES_GAP end
+      fs:ClearAllPoints()
+      fs:SetPoint("TOPLEFT", p.notesChild, "TOPLEFT", 0, -y)
+      local h = fs.GetStringHeight and fs:GetStringHeight()
+      if type(h) ~= "number" or h <= 0 then h = 12 end
+      y = y + h
+    end
+  end
+  p.notesChild:SetHeight(math.max(10, y))
+  local viewH = self.view.GetHeight and self.view:GetHeight()
+  if type(viewH) ~= "number" or viewH < 100 then viewH = 400 end
+  p.notes:SetHeight(math.max(12, math.min(y, floor(viewH * NOTES_SHARE))))
+  p.notes:SetShown(open)
+  self:PlaceSteps((open and p.notes) or (has and toggle) or p.stale)
 end
 
 -- One step's row in the view.
@@ -394,10 +496,9 @@ function RouteUI:RefreshView()
   local p = self.viewParts
   local d = self:ViewData()
   p.source:SetText(d.source or "")
-  p.stale:SetText(d.stale and (STALE_COLOR .. d.stale .. "|r") or "")
-  p.advice:SetText(d.advice or (d.finished or ""))
-  p.zones:SetText(d.zones or "")
-  p.leftOut:SetText(d.leftOut or "")
+  -- Out of date first (it already says to plan again), else "Route complete!".
+  p.stale:SetText((d.stale and (STALE_COLOR .. d.stale .. "|r")) or (d.finished and ("|cffffffff" .. d.finished .. "|r")) or "")
+  self:LayoutNotes(d)
   p.empty:SetText(d.empty or "")
   p.empty:SetShown(d.empty ~= nil)
   -- A message just said (Show on map...) stays a few seconds over the progress line.

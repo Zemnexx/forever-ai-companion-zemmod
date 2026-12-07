@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 (addon 1.19.4)
+## 2.12.0 (addon 1.19.5)
 
 ### Added
 
@@ -46,6 +46,10 @@ A level 48 character in Tanaris, with about a dozen quests inside the level limi
 - **A light plan is topped up.** With fewer than 12 stops, what a rule of the selection left out comes back: the current zone's waiting quests first, then quests of the chosen zones, then other zones, best worth first, a zone at a time. Never what the level limit, an option or the profession rule left out.
 - **When the continent runs dry, the route says where the work is.** A plan still under 12 stops, with more quests on the other continent than in the plan, shows one line in the view and the tracker ("Most of what you have left is in Eastern Kingdoms: 18 quests, 5 to hand in"), and the AI is told so and may say it, without inventing stops there.
 - `/ia datos`: `nearbyLeftOut` no longer lists quests for another level, race or class, red ones, or grey ones with grey quests off; `toppedUp` and `continentElsewhere` report the rules above.
+
+### Changed (addon 1.19.5)
+
+- **The route's notes fold away, so the steps get the room.** With the longer plans of 1.19.4, the advice, "Zones ahead" and the left-out notes filled the window and left space for two steps. They now sit under one line, folded by default ("Show plan notes: advice, 9 zones ahead, 8 notes"), and the steps start right under it. Opened, they scroll in an area of their own that never takes more than 40% of the window. The choice is kept per character. The line saying when the plan was made, and the warning that it is out of date, always show; "Route complete!" moved to that warning's line.
 
 Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client, that the error filter removes fight messages, that the fishing quest is left out, and that a look runs while moving. Not seen in the game yet: a group of quests, a look adding a quest, and the top-up. The distances and times are first values. Assumed and not checked on this client: the profession category ids, QuestieDB's text of a quest not yet taken, and whether two seconds after a hand-in is enough for a follow-up to appear.
 
