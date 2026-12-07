@@ -72,6 +72,7 @@ function RouteUI:ViewData()
   d.stale = Route:StaleText(r)
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
+  left[#left + 1] = Route.ContinentElsewhereText(r)
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route:ProfessionLeftText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
@@ -111,6 +112,8 @@ function RouteUI:TrackerData()
   local d = { header = string.format(L.ROUTE_TRACKER_HEADER, done, total), rows = Route:TrackerRows(), way = Route:TrackerWay() }
   -- A quest nearby that shares the current objective's work (Route:Hint): one line.
   d.hint = Route:Hint()
+  -- Most of the work on the other continent (Route.ContinentElsewhere): one line.
+  d.elsewhere = Route.ContinentElsewhereText(r)
   -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
@@ -659,6 +662,13 @@ function RouteUI:BuildTracker()
   hintClose:SetScript("OnClick", function(self) if self.q then Route:DismissHint(self.q) end end)
   K.tooltip(hintClose, L.ROUTE_HINT_DISMISS, L.ROUTE_HINT_DISMISS_TIP)
   hintClose:Hide()
+  -- Where the work is when this continent runs dry: one line above the hint.
+  local elsewhere = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  elsewhere:SetPoint("BOTTOMLEFT", 10, 6)
+  elsewhere:SetPoint("RIGHT", -10, 0)
+  elsewhere:SetJustifyH("LEFT")
+  if elsewhere.SetWordWrap then elsewhere:SetWordWrap(false) end
+  elsewhere:Hide()
 
   -- A step just done: its checkmark and title fade out over the current step.
   local fade = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -689,7 +699,7 @@ function RouteUI:BuildTracker()
   self.tracker = t
   self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
     next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status,
-    hint = hint, hintClose = hintClose }
+    hint = hint, hintClose = hintClose, elsewhere = elsewhere }
   return t
 end
 
@@ -753,7 +763,12 @@ function RouteUI:RefreshTracker()
   p.hint:SetShown(d.hint ~= nil)
   p.hintClose.q = d.hint and d.hint.q or nil
   p.hintClose:SetShown(d.hint ~= nil)
-  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0) + (d.hint and 14 or 0))
+  p.elsewhere:ClearAllPoints()
+  p.elsewhere:SetPoint("BOTTOMLEFT", 10, 6 + (status and 14 or 0) + (d.hint and 14 or 0))
+  p.elsewhere:SetPoint("RIGHT", -10, 0)
+  p.elsewhere:SetText(d.elsewhere and ("|cffffd100" .. d.elsewhere .. "|r") or "")
+  p.elsewhere:SetShown(d.elsewhere ~= nil)
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0) + (d.hint and 14 or 0) + (d.elsewhere and 14 or 0))
   t:Show()
 end
 

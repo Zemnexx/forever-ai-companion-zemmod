@@ -1113,6 +1113,8 @@ test('worth decides what fits under the caps, an area stays together, a far stop
     ns.Route.MAX_STOPS = 4
     -- (The rule for quest givers right by the character, NEAR_PICKUP, is tested on its own.)
     ns.Route.NEAR_PICKUP = 0
+    -- (Nor is the top-up of a light plan, LIGHT_STOPS: it would bring the far stop back.)
+    ns.Route.LIGHT_STOPS = 0
     -- Near and worth little: p1, p2 and p6 (one area). Farther, worth a lot: p3, p4. Far out alone, worth little: p5.
     local stops = { s("p1", 52, 50, 100), s("p2", 53, 50, 100), s("p6", 54, 51, 150), s("p3", 70, 50, 2000), s("p4", 71, 50, 2000), s("p5", 10, 95, 50) }
     local kept, beyond = ns.Route.Select(stops, here)
@@ -1279,6 +1281,8 @@ test('zones: lower-level content first (the owner\'s example), each zone finishe
 
 test('zones: a far, thin low-level zone is not chosen over a near rich one', () => {
   const out = json(`
+    -- (The top-up of a light plan would take Desolace in after all: off here.)
+    ns.Route.LIGHT_STOPS = 0
     LEVEL = 45
     LOG = {}
     GO(1441, 0.9, 0.9, "Thousand Needles")
@@ -1293,6 +1297,8 @@ test('zones: a far, thin low-level zone is not chosen over a near rich one', () 
 
 test('zones: the owner\'s example: what is at hand in the current zone comes first; a not-started quest 2 levels above waits for a lower zone close by', () => {
   const out = json(`
+    -- (The top-up of a light plan would bring the waiting quest back: off here.)
+    ns.Route.LIGHT_STOPS = 0
     LEVEL = 45
     LOG = {}
     GO(1446, 0.5, 0.3, "Tanaris", "Gadgetzan")

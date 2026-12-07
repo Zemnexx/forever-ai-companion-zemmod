@@ -161,19 +161,25 @@ const WAIT = `
     local s = P(1446, 30, 30)
     s.id, s.kind, s.q, s.title, s.lvl, s.rel, s.xp = "o1", "objective", 1, "Here", opt.lvl, opt.lvl - 45, 1000
     s.started, s.complete = opt.started, opt.complete
-    local low = P(1441, 50, 50)
-    low.id, low.kind, low.q, low.title, low.lvl, low.rel, low.xp = "p2", "pickup", 2, "Low", 43, -2, 1000
+    -- The lower zone: worth a trip by the outlook's rules, and 3 quests the route keeps there.
+    local all = { s }
+    for i = 1, opt.lows or 3 do
+      local low = P(1441, 50 + i, 50)
+      low.id, low.kind, low.q, low.title, low.lvl, low.rel, low.xp = "p" .. (1 + i), "pickup", 1 + i, "Low", 43, -2, 1000
+      all[#all + 1] = low
+    end
     local outlook = {
       { name = "Tanaris", here = true, chosen = true, order = 1, mid = 46 },
-      { name = "Thousand Needles", chosen = true, order = 2, mid = opt.mid, travel = opt.travel },
+      { name = "Thousand Needles", chosen = true, qualified = not opt.fallback, order = 2, mid = opt.mid, travel = opt.travel },
     }
-    local kept, _, info = ns.Route.Select({ s, low }, here, { outlook = outlook, level = 45 })
+    ns.Route.LIGHT_STOPS = 0
+    local kept, _, info = ns.Route.Select(all, here, { outlook = outlook, level = 45 })
     for _, k in ipairs(kept) do if k.id == "o1" then return false end end
     return info.waiting and info.waiting.after or "lost"
   end
 `;
 
-test('the waiting rule: a quest here waits only when it is 2+ above, not started, and a lower zone 2+ below it is within 3,000 yd', () => {
+test('the waiting rule: a quest here waits only when it is 2+ above, not started, and a lower zone 2+ below it is within 3,000 yd, worth a trip, with 3 quests kept', () => {
   const out = json(WAIT + `
     RESULT = ns.Json.Encode({
       all = WAITS({ lvl = 47, mid = 45, travel = 2000 }),
@@ -183,9 +189,13 @@ test('the waiting rule: a quest here waits only when it is 2+ above, not started
       closeLevel = WAITS({ lvl = 47, mid = 45.5, travel = 2000 }),
       far = WAITS({ lvl = 47, mid = 45, travel = 3001 }),
       atLimit = WAITS({ lvl = 47, mid = 45, travel = 3000 }),
+      -- Only for a zone worth a trip by the outlook's own rules, where the route keeps 3 quests at least.
+      fallback = WAITS({ lvl = 47, mid = 45, travel = 2000, fallback = true }),
+      twoKept = WAITS({ lvl = 47, mid = 45, travel = 2000, lows = 2 }),
     })`);
   assert.deepEqual(out, {
     all: 'Thousand Needles', oneAbove: false, started: false, complete: false, closeLevel: false, far: false, atLimit: 'Thousand Needles',
+    fallback: false, twoKept: false,
   });
 });
 

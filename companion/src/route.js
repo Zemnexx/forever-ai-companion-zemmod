@@ -438,6 +438,7 @@ export function buildRouteSystem(lang = 'en') {
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
+- "mostWorkElsewhere" (only when this continent has little left): the other continent where most of the player's quests are ("continent", how many "quests", how many "toHandIn"). You may say so in the advice; never invent stops there.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
 The stops are already limited to about an hour of play near the character.

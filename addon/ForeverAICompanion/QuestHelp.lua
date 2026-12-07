@@ -1551,54 +1551,68 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   if not p.completed then return nil end
   p.keepGrey = opts.grey and true or false
   p.area = currentArea(p)
-  local out = {}
+  -- Each quest counts in the zone its giver stands in (where the route goes
+  -- to pick it up), which is not always the zone QuestieDB files it under
+  -- (Deadmire: Dustwallow Marsh, its giver in Thunder Bluff). A giver in a
+  -- zone not named here (or with no place) leaves the quest under its own zone.
+  local buckets, order = {}, {}
   local n = 0
   for area, ids in pairs(index.byArea) do
     local name = index.names[area]
     if name and names and names[name] then
-      local rows = {}
       for i, id in ipairs(ids) do
         local row = available(db, id, p, area)
         if row then
           local tooHard = (opts.cap or 0) > 0 and row.level and row.level - p.level > opts.cap
           if not tooHard then
             row.kind = QuestHelp.Kind(id)
-            if opts.group or not row.kind then rows[#rows + 1] = row end
+            if opts.group or not row.kind then
+              local target = row.at and row.at.zone
+              if not (target and names[target]) then target = name end
+              local bucket = buckets[target]
+              if not bucket then bucket = { rows = {}, area = area }; buckets[target] = bucket; order[#order + 1] = target end
+              if target == name then bucket.area = area end
+              bucket.rows[#bucket.rows + 1] = row
+            end
           end
         end
         if i % 10 == 0 then yield() end
       end
-      if #rows > 0 then
-        local levels = {}
-        for _, row in ipairs(rows) do levels[#levels + 1] = row.level or p.level end
-        table.sort(levels)
-        local function gap(r) return abs((r.level or p.level) - p.level) end
-        table.sort(rows, function(a, b)
-          if gap(a) ~= gap(b) then return gap(a) < gap(b) end
-          return a.name < b.name
-        end)
-        local keep = {}
-        for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
-        out[name] = { n = #rows, levels = levels, rows = keep, area = area }
-        -- Beyond those rows: quests that share work with the route (opts.share,
-        -- in the zones it names), so they can join it though not among the nearest in level.
-        local share = opts.share
-        if type(share) == "table" and type(share.zones) == "table" and share.zones[name] and #rows > self.OUTLOOK_ROWS then
-          local extra, last = {}, math.min(#rows, self.OUTLOOK_ROWS + self.EXTRA_SCAN)
-          for i = self.OUTLOOK_ROWS + 1, last do
-            local need = self:Needs({ rows[i].id }, yield)
-            if need and sharesWith(need[rows[i].id], share) then
-              rows[i].dist = nil
-              extra[#extra + 1] = rows[i]
-              if #extra >= self.EXTRA_ROWS then break end
-            end
-          end
-          if #extra > 0 then out[name].extra = extra end
-        end
-      end
     end
     n = n + 1
     if n % 5 == 0 then yield() end
+  end
+  local out = {}
+  for _, name in ipairs(order) do
+    local rows = buckets[name].rows
+    local levels = {}
+    for _, row in ipairs(rows) do levels[#levels + 1] = row.level or p.level end
+    table.sort(levels)
+    local function gap(r) return abs((r.level or p.level) - p.level) end
+    table.sort(rows, function(a, b)
+      if gap(a) ~= gap(b) then return gap(a) < gap(b) end
+      if a.name ~= b.name then return a.name < b.name end
+      return a.id < b.id
+    end)
+    local keep = {}
+    for i = 1, math.min(self.OUTLOOK_ROWS, #rows) do rows[i].dist = nil; keep[i] = rows[i] end
+    out[name] = { n = #rows, levels = levels, rows = keep, area = buckets[name].area }
+    -- Beyond those rows: quests that share work with the route (opts.share,
+    -- in the zones it names), so they can join it though not among the nearest in level.
+    local share = opts.share
+    if type(share) == "table" and type(share.zones) == "table" and share.zones[name] and #rows > self.OUTLOOK_ROWS then
+      local extra, last = {}, math.min(#rows, self.OUTLOOK_ROWS + self.EXTRA_SCAN)
+      for i = self.OUTLOOK_ROWS + 1, last do
+        local need = self:Needs({ rows[i].id }, yield)
+        if need and sharesWith(need[rows[i].id], share) then
+          rows[i].dist = nil
+          extra[#extra + 1] = rows[i]
+          if #extra >= self.EXTRA_ROWS then break end
+        end
+      end
+      if #extra > 0 then out[name].extra = extra end
+    end
+    yield()
   end
   return out
 end

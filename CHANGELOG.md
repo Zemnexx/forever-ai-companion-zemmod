@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.12.0 (addon 1.19.3)
+## 2.12.0 (addon 1.19.4)
 
 ### Added
 
@@ -36,7 +36,18 @@
 - **A step with no place no longer holds the route up.** An objective the route cannot place was taken before placed steps of later zones, and the waypoint then had nowhere to point. Steps without a place now come after every step that has one, in the addon's own order, in the re-sort and in the check of the AI's order (app and addon), and the waypoint moves on to the next step that has a place.
 - `/ia datos`: each recorded error carries the game's id for it; `nearbyLeftOut` lists the quests of the zone whose giver is within 600 yards and that are not in the plan, each with the rule that left it out; `nearPickUps`, `forLater`, `workElsewhere`, `looks` and `professionSkipped` report the rules above.
 
-Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client, and that the error filter removes fight messages. Not seen in the game yet: a group of quests, a look adding a quest, and the profession rule. The distances and times are first values. Assumed and not checked on this client: the profession category ids, QuestieDB's text of a quest not yet taken, and whether two seconds after a hand-in is enough for a follow-up to appear.
+### Fixed (addon 1.19.4, a plan of four steps)
+
+A level 48 character in Tanaris, with about a dozen quests inside the level limit on the continent, got a plan of three quest stops. Three rules met:
+
+- **When no zone is worth a trip, the others are taken best worth first.** With no other zone holding three quests, every zone was taken, but still in order of level, lowest first: zones with one quest of level 43 and 45 came before zones with two quests and more experience. They now stay in order of worth.
+- **A quest waits only for a zone the route really goes to.** Two pick-ups in the current zone, two levels above the character and inside the limit, waited for a zone with a single quest three levels below. A quest now waits only for a zone that is worth a trip by the normal rules and in which the route keeps at least three quests.
+- **A quest counts where its quest giver stands.** The zone outlook counted a quest under the quest database's zone while its pick-up stop is where the giver stands, sometimes in another zone: a zone could be chosen and bring no stop, and a quest could be counted twice. Quests are now filed under the giver's zone, and a zone with no stop of the route is never chosen.
+- **A light plan is topped up.** With fewer than 12 stops, what a rule of the selection left out comes back: the current zone's waiting quests first, then quests of the chosen zones, then other zones, best worth first, a zone at a time. Never what the level limit, an option or the profession rule left out.
+- **When the continent runs dry, the route says where the work is.** A plan still under 12 stops, with more quests on the other continent than in the plan, shows one line in the view and the tracker ("Most of what you have left is in Eastern Kingdoms: 18 quests, 5 to hand in"), and the AI is told so and may say it, without inventing stops there.
+- `/ia datos`: `nearbyLeftOut` no longer lists quests for another level, race or class, red ones, or grey ones with grey quests off; `toppedUp` and `continentElsewhere` report the rules above.
+
+Tested against a stand-in only. The owner's data of 2026-12-06 showed QuestieDB's objectives and item sources are read as assumed on this client, that the error filter removes fight messages, that the fishing quest is left out, and that a look runs while moving. Not seen in the game yet: a group of quests, a look adding a quest, and the top-up. The distances and times are first values. Assumed and not checked on this client: the profession category ids, QuestieDB's text of a quest not yet taken, and whether two seconds after a hand-in is enough for a follow-up to appear.
 
 ## 2.11.0 (addon 1.18.8)
 

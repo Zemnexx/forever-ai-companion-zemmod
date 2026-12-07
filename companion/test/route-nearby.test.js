@@ -301,6 +301,8 @@ test('on the way: a plan made in another zone gets the giver the character arriv
   const run = (locale, script) => json(`
     MAP, POS, ZONE, SUBZONE = 1413, { 0.5, 0.5 }, "The Barrens", ""
     ns.Route.MAX_ZONES = 1
+    -- (Not topped up: the plan in the Barrens must leave Ashenvale out.)
+    ns.Route.LIGHT_STOPS = 0
     local r = PLAN(true)
     local a = { before = r.stops.p900 ~= nil, later = false }
     ${script}
@@ -368,12 +370,16 @@ test('on the way: a plan made in another zone gets the giver the character arriv
   assert.equal(moved.moved, 1);
 });
 
-test('nearby left out: each quest near the character not offered says why; completed and in the log are not listed', () => {
-  const out = json(`
+test('nearby left out: each quest near the character a player would expect says why; completed, in the log, other levels, red and grey are not listed', () => {
+  const run = (script = '') => json(`
+    ${script}
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ nearby = ns.Route:Diagnostics().nearbyLeftOut })`, {}, CAMP + `
     GIVER(8001, "Camp Elder", 53.75, 50)
     OFFER(603, "Too Red", 52, 8001)
+    OFFER(607, "The Charge of the Dragonflights", 60, 8001)
+    QUESTS[607].requiredLevel = 60
+    OFFER(608, "Old Chore", 30, 8001)
     OFFER(604, "After Something", 47, 8001, { preQuestSingle = { 999 } })
     OFFER(605, "Done Already", 47, 8001)
     DONE[#DONE + 1] = 605
@@ -381,9 +387,11 @@ test('nearby left out: each quest near the character not offered says why; compl
     OFFER(606, "Ridge Errand", 50, 8003)
     OFFER(500, "Camp Work", 47, 8001)
   `);
+  const out = run();
   assert.deepEqual(out.nearby, [
-    'p603 Too Red: rule red: red (+5)',
     'p604 After Something: rule preQuestSingle: one of: 999 not done',
     'p606 Ridge Errand: for later (+3): giver not within 400 yd of you or a stop, or past 4',
   ]);
+  // With grey quests on, a grey one near the character is offered (in the plan, so not listed either).
+  assert.ok(!run('ns.Route:SetOption("grey", true)').nearby.some((l) => /Old Chore/.test(l)));
 });

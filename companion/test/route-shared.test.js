@@ -457,6 +457,8 @@ test('the tracker reads a pass as one piece of work, and the view has the hints 
 
 test('diagnostics: the groups, the pick-ups that came in through one, and what was left out of a group', () => {
   const out = json(`
+    -- (A light plan is topped up, which would bring Feralas in: off here.)
+    ns.Route.LIGHT_STOPS = 0
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, FIREMANE + `
     -- Needs the same scouts, but its giver is in Feralas, a thin zone this route does not go to
