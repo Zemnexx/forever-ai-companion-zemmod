@@ -427,6 +427,7 @@ addon/ForeverAICompanion/   Addon (Lua 5.1, modern client, interface 16001)
   Personas.lua              Fizzi and Rizzik
   Plugins.lua               Other addons asking the app through this one (ForeverAICompanionAPI)
   FlightData.lua            The game's flight network for the route (generated: scripts/flight-data.js)
+  GroundData.lua            Zone crossings and walking factors for the route (generated: scripts/ground-data.js)
   Route.lua                 The quest route: stops, orders, check-offs, re-sorting, the map waypoint
   RouteUI.lua               The AI Quest Route view and the on-screen tracker
   Core.lua                  Events and /ia commands
@@ -469,6 +470,7 @@ companion/
   scripts/sign.js           Signs releases and the guide (local key or Key Vault)
   scripts/sync-armory.js    Copies the Armory addon in from its repository
   scripts/flight-data.js    Writes FlightData.lua from the game's flight tables (wago.tools)
+  scripts/ground-data.js    Writes GroundData.lua from a checkout of Mapzeroth
   test/                     Tests (they run the addon's real Lua)
 ```
 
@@ -564,9 +566,10 @@ Installed apps (1.7.0 and later) pick up every new release by themselves (`src/u
 
 ### Travel data
 
-The quest route prices flights from a generated file in the main addon. Rebuild it when Forever changes its flights or zones, then run the tests.
+The quest route prices travel from two generated files in the main addon. Rebuild them when Forever changes its flights or zones, then run the tests.
 
 - **`FlightData.lua`**: the flight points and the path of each direct flight, from the game's own tables (`TaxiNodes`, `TaxiPath`, `TaxiPathNode`) for WoW: Forever, as [wago.tools](https://wago.tools) serves them. `node scripts/flight-data.js [build]` (default 1.60.1.71309). A flight's time is its path's length at 30 yards per second; that matched 266 flight legs timed in the game to within 1%.
+- **`GroundData.lua`**: where zones connect on foot and how much longer than a straight line each zone's roads are, from [Mapzeroth](https://github.com/tr0tsky0/Mapzeroth) by tr0tsky (MIT license; its notice is kept in the file). `node scripts/ground-data.js <path to a Mapzeroth checkout>`.
 
 ### Contributing
 

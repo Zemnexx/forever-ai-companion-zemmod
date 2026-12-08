@@ -48,8 +48,9 @@ const HUBS = WORLD30 + `
   for i = 1, 6 do OFFER(1100 + i, "Gadgetzan Job " .. i, 1446, 48 + i, 32, 30) end
 `;
 // Splintertree Post to Gadgetzan by the game's paths: by way of the Crossroads
-// and Camp Taurajo, with 20 seconds of delay on the way (786.7 s, 13.1 min,
-// where the straight line x FLIGHT_BEND would be 14.4 min).
+// and Camp Taurajo, with 20 seconds of delay on the way, each leg after the
+// first FLIGHT_CHAIN_SAVING less (266.7 + 198 + 270 s: 734.7 s, 12.2 min; the
+// other way 12.3 min; where the straight line x FLIGHT_BEND would be 14.4 min).
 const HUB_NETWORK = `
   FLIGHT_DATA = { build = "test", nodes = { [1] = { c = 1, f = 1 }, [2] = { c = 1, f = 1 }, [5] = { c = 1, f = 1 }, [6] = { c = 1, f = 1 } },
     paths = { { 1, 2, 8000, 0 }, { 2, 1, 8000, 0 }, { 2, 6, 6000, 20 }, { 6, 2, 6000, 20 }, { 6, 5, 9000, 0 }, { 5, 6, 9000, 0 } } }
@@ -209,10 +210,11 @@ test('flights by the game\'s paths: the quickest way through known flight points
   assert.equal(horde.bend, 1.36);
   // 6,000 yd at 30 yd/s: 200 s (in hundredths).
   assert.deepEqual(horde.known, [20000, 'path']);
-  // Through the Crossroads (known), 200 + 300 + 30 s of delay, not the shorter way through Sun Rock Retreat (not known).
-  assert.deepEqual(horde.twoHops, [53000, 'path']);
-  // Only through Sun Rock Retreat: the faction's flight point, assumed.
-  assert.deepEqual(horde.assumed, [30000, 'assumed']);
+  // Through the Crossroads (known), 200 s, then 300 + 30 s of delay flown on (FLIGHT_CHAIN_SAVING: 90%, 297 s), not the
+  // shorter way through Sun Rock Retreat (not known).
+  assert.deepEqual(horde.twoHops, [49700, 'path']);
+  // Only through Sun Rock Retreat: the faction's flight point, assumed (100 s, then 200 s flown on: 180 s).
+  assert.deepEqual(horde.assumed, [28000, 'assumed']);
   // Through an Alliance flight point: not for the Horde. Not in the data, or no path that way: the straight line x FLIGHT_BEND.
   assert.deepEqual(horde.alliance, [horde.straight[0], 'straight']);
   assert.deepEqual(horde.notInData, [horde.straight[1], 'straight']);
@@ -221,12 +223,13 @@ test('flights by the game\'s paths: the quickest way through known flight points
   assert.equal(horde.nothing, 0);
   assert.equal(horde.cached, true);
   const alliance = run('Alliance');
-  assert.deepEqual(alliance.alliance, [10000, 'assumed']);
+  // 50 s, then 50 s flown on (45 s).
+  assert.deepEqual(alliance.alliance, [9500, 'assumed']);
   assert.deepEqual(alliance.assumed, [alliance.straight[3], 'straight']);
   // The faction unknown: any faction's flight points.
   const unknown = run('');
-  assert.deepEqual(unknown.assumed, [30000, 'assumed']);
-  assert.deepEqual(unknown.alliance, [10000, 'assumed']);
+  assert.deepEqual(unknown.assumed, [28000, 'assumed']);
+  assert.deepEqual(unknown.alliance, [9500, 'assumed']);
 });
 
 test('the time model: a leg into another zone costs ZONE_CHANGE_MIN, within one zone nothing; a flight leg is priced by its path', () => {
@@ -424,7 +427,8 @@ test('the app\'s time model agrees with the addon\'s, leg by leg: the flight by 
   assert.match(out.kinds, /fly:1>5/);
   const plan = out.payload;
   // The flights between the flight points the route uses (Splintertree Post, Gadgetzan), not those of zones it does not go to.
-  assert.deepEqual(plan.travel.flightTimes, [[1, 5, 13.1], [5, 1, 13.1]]);
+  // (Each leg after the first FLIGHT_CHAIN_SAVING less: 12.2 min, and 12.3 the other way, whose last leg is the longer one.)
+  assert.deepEqual(plan.travel.flightTimes, [[1, 5, 12.2], [5, 1, 12.3]]);
   assert.equal(plan.travel.zoneChangeMinutes, 2);
   assert.equal(plan.travel.flightBend, 1.36);
   const tr = travelModel(plan);
@@ -440,7 +444,7 @@ test('the app\'s time model agrees with the addon\'s, leg by leg: the flight by 
     assert.ok(Math.abs(app - addon) <= 60, `${id}: addon ${addon / 1000}, app ${(app / 1000).toFixed(3)}`);
     if (pos.zone !== s.zone) {
       flown = true;
-      // Without the path's minutes the app would be 1.3 min off.
+      // Without the path's minutes the app would be 2.2 min off.
       const straight = legMinutes(pos, s, flights, { ...tr, flightTimes: new Map() }, cross) * 1000;
       assert.ok(straight - addon > 1000, `${id}: ${straight}`);
     }
@@ -538,6 +542,7 @@ test('/ia datos: the zones the plan goes through, and the pace of the steps chec
   assert.equal(out.steps0, false);
   assert.match(out.pace, /^2 steps timed: real 5 min, model \d+ min \(\d+\.\d\dx\), 1 gap skipped$/);
   assert.equal(out.paceSteps.length, 2);
-  assert.match(out.paceSteps[0], new RegExp(`^${out.first[0]} ${out.first[1]}: real 3\\.0 min, model \\d+\\.\\d min$`));
-  assert.match(out.paceSteps[1], /: real 2\.0 min, model \d+\.\d min$/);
+  // Each with how the model takes its leg: both within Ashenvale, on the ground.
+  assert.match(out.paceSteps[0], new RegExp(`^${out.first[0]} ${out.first[1]}: real 3\\.0 min, model \\d+\\.\\d min, ground$`));
+  assert.match(out.paceSteps[1], /: real 2\.0 min, model \d+\.\d min, ground$/);
 });

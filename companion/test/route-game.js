@@ -3,8 +3,8 @@
 // with positions in yards, a quest log, QuestieDB, flight points, the
 // hearthstone, the map waypoint and the invisible voice.
 export const ROUTE_FILES = ['Locale.lua', 'Json.lua', 'Collect.lua', 'QuestHelp.lua', 'Uplink.lua', 'Voice.lua', 'Live.lua',
-  'Chats.lua', 'Personas.lua', 'UI.lua', 'Button.lua', 'Notify.lua', 'Plugins.lua', 'FlightData.lua', 'Route.lua', 'RouteUI.lua',
-  'Core.lua'];
+  'Chats.lua', 'Personas.lua', 'UI.lua', 'Button.lua', 'Notify.lua', 'Plugins.lua', 'FlightData.lua', 'GroundData.lua', 'Route.lua',
+  'RouteUI.lua', 'Core.lua'];
 
 export const FAKE_UI = `
   local function noop() end
@@ -393,8 +393,12 @@ export const ROUTE_PRELUDE = FAKE_UI + DRIVE + WORLD;
 // (FlightData.lua) uses the game's ids, which the stand-in's flight points
 // (1-9) reuse for other places: a test gives its own network (FLIGHT_DATA, in
 // the same form), else every flight is the straight line x Route.FLIGHT_BEND.
+// The same for the ground data (GroundData.lua, the game's uiMapIDs, which
+// the stand-in's zones reuse at other places): a test gives its own
+// (GROUND_DATA), else every ground leg is the straight line x ROAD_FACTOR.
 export const BOOT = `
   ns.FlightData = FLIGHT_DATA
+  ns.GroundData = GROUND_DATA
   ns.QuestHelp.START_DELAY = 0
   START()
   RUN_FRAMES(200)

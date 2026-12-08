@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.15.0 (addon 1.22.0)
+
+### Changed
+
+- **The AI Quest Route keeps to a zone and strings a hub's quests together.** In the game, a 40-step plan went through 8 zones and back again. The time model was the cause: a flight was priced as a straight line, a walk into the next zone as if no mountains were in the way, and a change of zone cost nothing, so a quest two zones away looked as cheap as one next door. The lower-level preference then pulled the route across zones for small gains.
+  - **Flights along the game's own flight paths.** The route knows Forever's flight network: 83 flight points and 292 direct flights, from the game's own tables for build 1.60.1.71309. A flight is the quickest way over the flight points you know, at 30 yards per second along each path, and each leg flown on without landing takes a tenth less. In 266 flights timed in the game (Mapzeroth's data), that speed was within 1% of the real time. A flight point you have not learned is used only when the ones you know can't get there. A flight with no path in the data counts as 1.36 times the straight line, the median bend of the real paths.
+  - **Walks through the places where zones really connect.** A walk into another zone goes through the zones' crossings: 56 of them, the city gates, and the length of the tunnels such as Dun Algaz. Stonewrought Pass counts only once its quest is done. Within a zone, its roads count as longer than the straight line by that zone's own factor (from 1.06 in Elwynn Forest to 1.76 in the Burning Steppes, and 1.98 in Ironforge's halls), instead of 1.2 everywhere. Two zones with no way between them on foot cost twice the straight line, so a flight or boat wins there. The crossings and factors are from Mapzeroth (MIT license).
+  - **A flight is taken when it is quicker than the ground.** Before, a leg flew when the flight points cut the straight line by a third (by half within one zone).
+  - **A change of zone costs 2 minutes.** This is a first guess, to be checked against the pace lines in `/ia datos`.
+  - **Staying in a hub.** A choice that keeps the route in its zones wins when it gives within 25% of the best choice elsewhere, in experience per minute. The lower-level preference applies only among those choices.
+  - **The AI finishes a zone first, and its order is refused when it changes zones more often than the route's own.** The app and the addon both check this, and the view says when it happened. The AI is sent the flight times between your known flight points (up to 110) and the cost of a zone change. The ground data is used only for the check and is not sent to the AI.
+
+### Added
+
+- `/ia datos` measures how the model compares with the game:
+  - `flightData`, `groundData`: the data the route runs on.
+  - `flightsFlown`: each flight you take, its real time against the model's.
+  - `pace`, `paceSteps`: each step checked off, the real minutes since the step before against the model's, with how the leg was travelled (ground, flight, hearthstone or boat) and whether it changed zone.
+  - `zonePath`, `zoneChanges`, `aiZoneChanges`: the zones of the plan in order, and the AI's zone changes against the route's own.
+  - `crossingsSeen`: zone borders you crossed on foot, each compared with the nearest crossing in the data. One far from every crossing in the data is added to the route's map for your character.
+  - `xpReal`: the experience you have really gained since the plan was made, per hour played, against the plan's estimate.
+
+Tested against a stand-in only. Not known yet:
+- whether the flight times hold in the game;
+- whether 2 minutes is right for a zone change;
+- whether the client reports the zones' map ids and the cities' map types as the stand-in does (the crossings depend on it);
+- how the zone preference feels in play.
+
+`/ia datos` after some questing will show all of these: `flightsFlown`, `pace`, `zonePath`, `crossingsSeen` and `xpReal`.
+
 ## 2.14.0 (addon 1.21.3)
 
 ### Added

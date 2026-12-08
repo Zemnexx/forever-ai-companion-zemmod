@@ -31,7 +31,7 @@ export const ADVICE_MAX = 320;         // characters of the advice
 export const HOW_MAX = 220;            // characters of a step's "how to get there"
 export const MAX_LEFT_OUT = 20;
 export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
-export const FLY_CUT = 1 / 3;          // a leg into another zone needs a flight when one cuts the ground distance by a third
+export const FLY_CUT = 1 / 3;          // without the addon's ground data: a leg into another zone needs a flight when one cuts the ground distance by a third
 export const CROSS_MAX = 2;            // crossings to the other continent in one route: there and back (as Route.CROSS_MAX)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
@@ -245,28 +245,39 @@ function nearestKnown(flights, p) {
   return best ? { f: best, d: bestD } : null;
 }
 
-// A ground leg into another zone where a flight between two known flight
-// points cuts the distance by FLY_CUT (the addon's own rule for its local
-// order, Route.FlightOption): the fly step is put in before it, marked as
-// added. Returns { steps, added }.
+// A ground leg where the addon's own rule for its local order
+// (Route.FlightOption) takes a flight between two known flight points: the
+// fly step is put in before it, marked as added. With the addon's ground
+// data, the time model's own choice (flightChoice, as legMinutes prices the
+// leg), on any leg; without it, a leg into another zone where the flight
+// cuts the distance by FLY_CUT. Returns { steps, added }.
 export function addMissingFlights(steps, plan, stops, flights, crossings = new Map()) {
   const out = [];
   let added = 0;
   let at = plan?.at || null;
+  const tr = travelModel(plan);
   for (const st of steps) {
     const p = st.stop ? stops.get(st.stop) : null;
     const prev = out[out.length - 1];
-    if (p && at && at.zone && p.zone && at.zone !== p.zone && prev?.kind !== 'fly') {
+    let pair = null;
+    if (p && at && prev?.kind !== 'fly' && tr.ground) {
+      const d = yards(at, p);
+      if (d != null && Number.isFinite(d)) {
+        const fly = flightChoice(at, p, flights, tr).fly;
+        if (fly) pair = [fly.fa, fly.fb];
+      }
+    } else if (p && at && at.zone && p.zone && at.zone !== p.zone && prev?.kind !== 'fly') {
       const d = yards(at, p);
       const a = nearestKnown(flights, at);
       const b = nearestKnown(flights, p);
-      if (d != null && Number.isFinite(d) && d >= FLY_MIN && a && b && a.f.id !== b.f.id && a.d + b.d <= d * (1 - FLY_CUT)) {
-        const fly = { kind: 'fly', from: Number(a.f.id), to: Number(b.f.id), added: true };
-        // Before a walk into that zone, if the AI had one there.
-        if (prev?.kind === 'travel' && prev.zone === p.zone) out.splice(out.length - 1, 0, fly);
-        else out.push(fly);
-        added++;
-      }
+      if (d != null && Number.isFinite(d) && d >= FLY_MIN && a && b && a.f.id !== b.f.id && a.d + b.d <= d * (1 - FLY_CUT)) pair = [a, b];
+    }
+    if (pair) {
+      const fly = { kind: 'fly', from: Number(pair[0].f.id), to: Number(pair[1].f.id), added: true };
+      // Before a walk into that zone, if the AI had one there.
+      if (prev?.kind === 'travel' && prev.zone === p.zone) out.splice(out.length - 1, 0, fly);
+      else out.push(fly);
+      added++;
     }
     out.push(st);
     if (p && p.wx != null) at = p;
@@ -399,11 +410,13 @@ export function repairZoneOrder(steps, plan, stops) {
 // The addon's time model (Route.LegMinutes, Route.OrderMinutes), from the
 // numbers it sends in "travel": minutes from place a to place b, a flight
 // between the known flight points nearest each when the addon's own rule
-// takes one (Route.FlightOption), else the ground at roadFactor x the
-// straight line; plus zoneChangeMinutes between two zones; unplacedMinutes
-// for a place with no world position. A flight's own minutes are the
-// addon's ("flightTimes": by the game's flight paths, Route.FlightMinutes),
-// else the straight line x flightBend.
+// takes one (Route.FlightOption), else the ground (groundYards: with the
+// addon's ground data, "ground", within a zone its factor x the straight
+// line and between zones through the crossings; without it, roadFactor x
+// the straight line); plus zoneChangeMinutes between two zones;
+// unplacedMinutes for a place with no world position. A flight's own
+// minutes are the addon's ("flightTimes": by the game's flight paths,
+// Route.FlightMinutes), else the straight line x flightBend.
 function nearestFlight(flights, p) {
   const n = nearestKnown(flights, p);
   return n && Number.isFinite(n.d) ? n : null;
@@ -435,37 +448,198 @@ function flightMinutes(fa, fb, tr) {
   return m ?? yards(fa, fb) * tr.flightBend / tr.flightYardsPerSecond / 60;
 }
 
-export function legMinutes(a, b, flights, tr, cross) {
-  if (!a || !b || a.wx == null || b.wx == null || a.c == null || b.c == null) return tr.unplacedMinutes;
+// The ground: as Route.Ground and Route.GroundYards in the addon, from what
+// it sends ("travel"."ground", Route.GroundForApp): z, the zones of the
+// plan's places by name ({ name: uiMapID }); f, their factors ([[id,
+// factor]]); x, the crossings on the plan's continents ([[c, zone A, wx, wy,
+// zone B, wx, wy, yards inside]]). By continent: the crossing points in the
+// addon's order, each zone's points, and from each point the others of its
+// zone (the straight line x the zone's factor) and the other side of its
+// crossings; the quickest yards from a point worked out once (Dijkstra, as
+// the addon does it, so the sums agree).
+const hyp = (a, b) => {
+  const dx = a.wx - b.wx;
+  const dy = a.wy - b.wy;
+  return Math.sqrt(dx * dx + dy * dy);
+};
+const groundGraphs = new WeakMap();
+
+export function groundGraph(ground) {
+  if (!ground || typeof ground !== 'object' || Array.isArray(ground)) return null;
+  if (groundGraphs.has(ground)) return groundGraphs.get(ground);
+  const zones = new Map();
+  if (ground.z && typeof ground.z === 'object' && !Array.isArray(ground.z)) {
+    for (const [name, id] of Object.entries(ground.z)) if (Number.isFinite(Number(id))) zones.set(name, Number(id));
+  }
+  const factors = new Map();
+  for (const e of list(ground.f)) {
+    if (Array.isArray(e) && Number.isFinite(Number(e[0])) && Number(e[1]) > 0) factors.set(Number(e[0]), Number(e[1]));
+  }
+  const nodes = [];
+  const links = [];
+  for (const e of list(ground.x)) {
+    if (!Array.isArray(e) || e.length < 8 || !e.every((v) => Number.isFinite(Number(v)))) continue;
+    const [c, za, ax, ay, zb, bx, by, walk] = e.map(Number);
+    nodes.push({ c, z: za, wx: ax, wy: ay }, { c, z: zb, wx: bx, wy: by });
+    links.push([nodes.length - 2, nodes.length - 1, walk]);
+  }
+  const byCont = new Map();
+  nodes.forEach((p, i) => {
+    if (!byCont.has(p.c)) byCont.set(p.c, { nodes: [], zone: new Map(), adj: null, rows: new Map() });
+    const k = byCont.get(p.c);
+    k.nodes.push(i);
+    if (!k.zone.has(p.z)) k.zone.set(p.z, []);
+    k.zone.get(p.z).push(i);
+  });
+  const g = { zones, factors, nodes, links, byCont };
+  groundGraphs.set(ground, g);
+  return g;
+}
+
+const factorOf = (g, z, tr) => (z != null && g.factors.has(z) ? g.factors.get(z) : tr.roadFactor);
+
+function groundCont(g, c, tr) {
+  const k = g.byCont.get(c);
+  if (!k) return null;
+  if (!k.adj) {
+    k.adj = new Map();
+    for (const i of k.nodes) {
+      const p = g.nodes[i];
+      const f = factorOf(g, p.z, tr);
+      k.adj.set(i, k.zone.get(p.z).filter((j) => j !== i).map((j) => [j, hyp(p, g.nodes[j]) * f]));
+    }
+    for (const [i, j, walk] of g.links) {
+      if (g.nodes[i].c === c) {
+        k.adj.get(i).push([j, walk]);
+        k.adj.get(j).push([i, walk]);
+      }
+    }
+  }
+  return k;
+}
+
+function groundRow(k, s) {
+  if (k.rows.has(s)) return k.rows.get(s);
+  const row = new Map([[s, 0]]);
+  const done = new Set();
+  for (;;) {
+    let cur = null;
+    let best = null;
+    for (const i of k.nodes) {
+      const v = row.get(i);
+      if (v !== undefined && !done.has(i) && (best === null || v < best)) { cur = i; best = v; }
+    }
+    if (cur === null) break;
+    done.add(cur);
+    for (const [j, w] of k.adj.get(cur)) {
+      const v = best + w;
+      if (!row.has(j) || v < row.get(j)) row.set(j, v);
+    }
+  }
+  k.rows.set(s, row);
+  return row;
+}
+
+// Yards on the ground from a to b (one continent, world positions), as
+// Route.GroundYards: within one zone the straight line x its factor; between
+// zones the quickest way through the crossings; two zones known by their
+// uiMapIDs that the data does not join, the straight line x noLinkFactor; a
+// zone whose uiMapID isn't known (not in "z"), roadFactor x the straight
+// line. Without the addon's ground data: roadFactor x the straight line.
+export function groundYards(a, b, tr) {
+  const g = tr.ground;
+  if (!g || a.c == null || b.c == null || a.c !== b.c) return yards(a, b) * tr.roadFactor;
+  const d = hyp(a, b);
+  const za = typeof a.zone === 'string' ? g.zones.get(a.zone) ?? null : null;
+  const zb = typeof b.zone === 'string' ? g.zones.get(b.zone) ?? null : null;
+  if ((za != null && za === zb) || ((za == null || zb == null) && (a.zone ?? null) === (b.zone ?? null))) return d * factorOf(g, za ?? zb, tr);
+  if (za == null || zb == null) return d * tr.roadFactor;
+  const k = groundCont(g, a.c, tr);
+  const ia = k?.zone.get(za);
+  const ib = k?.zone.get(zb);
+  if (ia && ib) {
+    const fa = factorOf(g, za, tr);
+    const fb = factorOf(g, zb, tr);
+    let best = null;
+    for (const i of ia) {
+      const row = groundRow(k, i);
+      const wa = hyp(a, g.nodes[i]) * fa;
+      for (const j of ib) {
+        const dij = row.get(j);
+        if (dij !== undefined) {
+          const y = wa + dij + hyp(g.nodes[j], b) * fb;
+          if (best === null || y < best) best = y;
+        }
+      }
+    }
+    if (best !== null) return best;
+  }
+  return d * tr.noLinkFactor;
+}
+
+// The addon's choice for a leg between two places on one continent
+// (Route.FlightOption): { fly: { fa, fb, minutes } when a flight is taken,
+// ground: the ground's minutes }. With the addon's ground data, by minutes:
+// the leg at least flyMinYards on the ground (groundYards), and the walks to
+// and from the flight points nearest each, the flight (flightTimes, sent to
+// one decimal: the addon decides by that too) and flightFixedMinutes less
+// than the ground. Without it, by straight lines: the leg at least
+// flyMinYards and the walks cutting it by flyCut (into another zone) or
+// flyCutSameZone (within one). Zone changes are not part of it.
+function flightChoice(a, b, flights, tr) {
   const d = yards(a, b);
-  if (!Number.isFinite(d)) return crossMinutes(a, b, flights, tr, cross)?.minutes ?? 60;
-  const zoneChange = a.zone && b.zone && a.zone !== b.zone ? tr.zoneChangeMinutes : 0;
+  if (tr.ground) {
+    const gy = groundYards(a, b, tr);
+    const ground = gy / tr.yardsPerSecond / 60;
+    if (gy < tr.flyMinYards) return { ground };
+    const fa = nearestFlight(flights, a);
+    const fb = nearestFlight(flights, b);
+    if (!fa || !fb || fa.f.id === fb.f.id) return { ground };
+    const walk = (groundYards(a, fa.f, tr) + groundYards(fb.f, b, tr)) / tr.yardsPerSecond / 60;
+    if (walk + tr.flightFixedMinutes >= ground) return { ground };
+    const fly = flightMinutes(fa.f, fb.f, tr);
+    if (walk + fly + tr.flightFixedMinutes >= ground) return { ground };
+    return { ground, fly: { fa, fb, minutes: walk + fly + tr.flightFixedMinutes } };
+  }
+  const ground = d * tr.roadFactor / tr.yardsPerSecond / 60;
   if (d >= tr.flyMinYards) {
     const fa = nearestFlight(flights, a);
     const fb = nearestFlight(flights, b);
     const cut = a.zone && b.zone && a.zone !== b.zone ? tr.flyCut : tr.flyCutSameZone;
     if (fa && fb && fa.f.id !== fb.f.id && fa.d + fb.d <= d * (1 - cut)) {
-      return (fa.d + fb.d) * tr.roadFactor / tr.yardsPerSecond / 60 + flightMinutes(fa.f, fb.f, tr) + tr.flightFixedMinutes + zoneChange;
+      return { ground, fly: { fa, fb, minutes: (fa.d + fb.d) * tr.roadFactor / tr.yardsPerSecond / 60 + flightMinutes(fa.f, fb.f, tr) + tr.flightFixedMinutes } };
     }
   }
-  return d * tr.roadFactor / tr.yardsPerSecond / 60 + zoneChange;
+  return { ground };
+}
+
+export function legMinutes(a, b, flights, tr, cross) {
+  if (!a || !b || a.wx == null || b.wx == null || a.c == null || b.c == null) return tr.unplacedMinutes;
+  const d = yards(a, b);
+  if (!Number.isFinite(d)) return crossMinutes(a, b, flights, tr, cross)?.minutes ?? 60;
+  const zoneChange = a.zone && b.zone && a.zone !== b.zone ? tr.zoneChangeMinutes : 0;
+  const choice = flightChoice(a, b, flights, tr);
+  return (choice.fly ? choice.fly.minutes : choice.ground) + zoneChange;
 }
 
 // (zoneChangeMinutes and flightBend: an addon that does not send them priced
-// a flight by the straight line and a change of zone at nothing.)
+// a flight by the straight line and a change of zone at nothing; one that
+// does not send "ground" priced the ground at roadFactor everywhere.)
 const TRAVEL_DEFAULTS = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: FLY_MIN,
   flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, crossWaitMinutes: 5, crossRideMinutes: 2,
-  zoneChangeMinutes: 0, flightBend: 1,
+  zoneChangeMinutes: 0, flightBend: 1, noLinkFactor: 2,
 };
 
-// The addon's numbers ("travel"), the defaults where one is missing, and its
-// flights' minutes ("flightTimes": [fromId, toId, minutes]) by "from>to".
+// The addon's numbers ("travel"), the defaults where one is missing, its
+// flights' minutes ("flightTimes": [fromId, toId, minutes]) by "from>to",
+// and its ground data ("ground", groundGraph), or null.
 export function travelModel(plan) {
   const tr = { ...TRAVEL_DEFAULTS };
   for (const [k, v] of Object.entries(plan?.travel || {})) {
-    if (k !== 'flightTimes' && Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
+    if (k !== 'flightTimes' && k !== 'ground' && Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
   }
+  tr.ground = groundGraph(plan?.travel?.ground);
   tr.flightTimes = new Map();
   for (const e of list(plan?.travel?.flightTimes)) {
     if (Array.isArray(e) && e.length >= 3 && [0, 1, 2].every((i) => Number.isFinite(Number(e[i])))) {
@@ -706,7 +880,7 @@ export function buildRouteSystem(lang = 'en') {
 - "mostWorkElsewhere" (only when this continent has little left): the other continent where most of the player's quests are ("continent", how many "quests", how many "toHandIn"). You may say so in the advice; never invent stops there.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
-- "horizonMinutes": the minutes of play to plan (two hours); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives; "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around; a flight between two known flight points, taken when a leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone: its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
+- "horizonMinutes": the minutes of play to plan (two hours); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives; "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
 The stops are already limited to about two hours of play: the quests worth the most experience per minute from here.
 
 ## Rules
@@ -753,9 +927,15 @@ export function buildRouteMessage(plan, character = {}) {
   const who = {
     name: character.name, level: character.level ?? plan.level, class: character.class, race: character.race, faction: character.faction,
   };
+  // (The ground data, "travel"."ground", is only for the check: never shown.
+  // With it, a flight is taken by minutes, and "flyCut" and
+  // "flyCutSameZone", the rule without it, would only mislead.)
   let shown = plan;
-  if (list(plan?.travel?.flightTimes).length > FLIGHT_TIMES_SHOWN) {
-    const { flightTimes, ...travel } = plan.travel;
+  const tv = plan?.travel;
+  if (tv && typeof tv === 'object' && (tv.ground !== undefined || list(tv.flightTimes).length > FLIGHT_TIMES_SHOWN)) {
+    const { flightTimes, ground, ...travel } = tv;
+    if (flightTimes !== undefined && list(flightTimes).length <= FLIGHT_TIMES_SHOWN) travel.flightTimes = flightTimes;
+    if (groundGraph(ground)) { delete travel.flyCut; delete travel.flyCutSameZone; }
     shown = { ...plan, travel };
   }
   return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(shown)}`;
