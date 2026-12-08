@@ -426,6 +426,7 @@ addon/ForeverAICompanion/   Addon (Lua 5.1, modern client, interface 16001)
   Chats.lua Notify.lua      Conversations and notifications
   Personas.lua              Fizzi and Rizzik
   Plugins.lua               Other addons asking the app through this one (ForeverAICompanionAPI)
+  FlightData.lua            The game's flight network for the route (generated: scripts/flight-data.js)
   Route.lua                 The quest route: stops, orders, check-offs, re-sorting, the map waypoint
   RouteUI.lua               The AI Quest Route view and the on-screen tracker
   Core.lua                  Events and /ia commands
@@ -467,6 +468,7 @@ companion/
   scripts/build.js          Packages ForeverAICompanion.exe
   scripts/sign.js           Signs releases and the guide (local key or Key Vault)
   scripts/sync-armory.js    Copies the Armory addon in from its repository
+  scripts/flight-data.js    Writes FlightData.lua from the game's flight tables (wago.tools)
   test/                     Tests (they run the addon's real Lua)
 ```
 
@@ -559,6 +561,12 @@ Installed apps (1.7.0 and later) pick up every new release by themselves (`src/u
 2. `npm test` and `npm run build`.
 3. Sign the exe. The signature covers its name, `VERSION`, size and SHA-256, so it can't be reused for another file or version. With a local key: `node scripts/sign.js release dist/ForeverAICompanion.exe --key <key.pem>`. With Key Vault: `node scripts/sign.js digest release dist/ForeverAICompanion.exe`, then `az keyvault key sign --vault-name <vault> --name faic-signing --algorithm ES256 --digest <digest>`, then `node scripts/sign.js attach release dist/ForeverAICompanion.exe <signature>`.
 4. On GitHub, **Releases → Draft a new release**, create the tag **`v` + the exact `VERSION`** (for example `v1.7.0`) and attach `dist/ForeverAICompanion.exe` and `dist/ForeverAICompanion.exe.sig` with those exact names. Don't mark it as a pre-release (pre-releases are not offered to players). The README's download link and the in-app updater always use the latest release.
+
+### Travel data
+
+The quest route prices flights from a generated file in the main addon. Rebuild it when Forever changes its flights or zones, then run the tests.
+
+- **`FlightData.lua`**: the flight points and the path of each direct flight, from the game's own tables (`TaxiNodes`, `TaxiPath`, `TaxiPathNode`) for WoW: Forever, as [wago.tools](https://wago.tools) serves them. `node scripts/flight-data.js [build]` (default 1.60.1.71309). A flight's time is its path's length at 30 yards per second; that matched 266 flight legs timed in the game to within 1%.
 
 ### Contributing
 
