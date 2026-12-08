@@ -12,7 +12,8 @@
 // AI neither used nor left out on purpose is added at the end, marked; and
 // an order that gives AI_WORSE less experience per hour over the horizon than
 // the addon's own (by the addon's time model, sent as "travel" and each
-// stop's "minutes") is not used: the local order goes back instead.
+// stop's "minutes"), or that changes zones more often than the addon's own,
+// is not used: the local order goes back instead.
 import { ask as askProvider } from './providers.js';
 import { DEFAULTS } from './config.js';
 import { err, t } from './i18n.js';
@@ -399,7 +400,10 @@ export function repairZoneOrder(steps, plan, stops) {
 // numbers it sends in "travel": minutes from place a to place b, a flight
 // between the known flight points nearest each when the addon's own rule
 // takes one (Route.FlightOption), else the ground at roadFactor x the
-// straight line; unplacedMinutes for a place with no world position.
+// straight line; plus zoneChangeMinutes between two zones; unplacedMinutes
+// for a place with no world position. A flight's own minutes are the
+// addon's ("flightTimes": by the game's flight paths, Route.FlightMinutes),
+// else the straight line x flightBend.
 function nearestFlight(flights, p) {
   const n = nearestKnown(flights, p);
   return n && Number.isFinite(n.d) ? n : null;
@@ -424,31 +428,66 @@ function crossMinutes(a, b, flights, tr, cross) {
   return best;
 }
 
-function legMinutes(a, b, flights, tr, cross) {
+// The flight's own minutes between two flight points: the addon's
+// ("flightTimes"), else the straight line x flightBend.
+function flightMinutes(fa, fb, tr) {
+  const m = tr.flightTimes.get(`${Number(fa.id)}>${Number(fb.id)}`);
+  return m ?? yards(fa, fb) * tr.flightBend / tr.flightYardsPerSecond / 60;
+}
+
+export function legMinutes(a, b, flights, tr, cross) {
   if (!a || !b || a.wx == null || b.wx == null || a.c == null || b.c == null) return tr.unplacedMinutes;
   const d = yards(a, b);
   if (!Number.isFinite(d)) return crossMinutes(a, b, flights, tr, cross)?.minutes ?? 60;
+  const zoneChange = a.zone && b.zone && a.zone !== b.zone ? tr.zoneChangeMinutes : 0;
   if (d >= tr.flyMinYards) {
     const fa = nearestFlight(flights, a);
     const fb = nearestFlight(flights, b);
     const cut = a.zone && b.zone && a.zone !== b.zone ? tr.flyCut : tr.flyCutSameZone;
     if (fa && fb && fa.f.id !== fb.f.id && fa.d + fb.d <= d * (1 - cut)) {
-      return (fa.d + fb.d) * tr.roadFactor / tr.yardsPerSecond / 60 + yards(fa.f, fb.f) / tr.flightYardsPerSecond / 60 + tr.flightFixedMinutes;
+      return (fa.d + fb.d) * tr.roadFactor / tr.yardsPerSecond / 60 + flightMinutes(fa.f, fb.f, tr) + tr.flightFixedMinutes + zoneChange;
     }
   }
-  return d * tr.roadFactor / tr.yardsPerSecond / 60;
+  return d * tr.roadFactor / tr.yardsPerSecond / 60 + zoneChange;
 }
 
+// (zoneChangeMinutes and flightBend: an addon that does not send them priced
+// a flight by the straight line and a change of zone at nothing.)
 const TRAVEL_DEFAULTS = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: FLY_MIN,
   flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, crossWaitMinutes: 5, crossRideMinutes: 2,
+  zoneChangeMinutes: 0, flightBend: 1,
 };
 
-// The addon's numbers ("travel"), the defaults where one is missing.
-function travelModel(plan) {
+// The addon's numbers ("travel"), the defaults where one is missing, and its
+// flights' minutes ("flightTimes": [fromId, toId, minutes]) by "from>to".
+export function travelModel(plan) {
   const tr = { ...TRAVEL_DEFAULTS };
-  for (const [k, v] of Object.entries(plan?.travel || {})) if (Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
+  for (const [k, v] of Object.entries(plan?.travel || {})) {
+    if (k !== 'flightTimes' && Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
+  }
+  tr.flightTimes = new Map();
+  for (const e of list(plan?.travel?.flightTimes)) {
+    if (Array.isArray(e) && e.length >= 3 && [0, 1, 2].every((i) => Number.isFinite(Number(e[i])))) {
+      tr.flightTimes.set(`${Number(e[0])}>${Number(e[1])}`, Number(e[2]));
+    }
+  }
   return tr;
+}
+
+// The zone changes along an order of steps: each stop in another zone than
+// the last stop with a known zone, from where the character stands (as
+// Route.ZoneChanges in the addon). Only stops count.
+export function zoneChanges(steps, plan, stops) {
+  let n = 0;
+  let cur = plan?.at?.zone || null;
+  for (const st of steps) {
+    const z = st?.stop ? stops.get(st.stop)?.zone : null;
+    if (!z) continue;
+    if (cur && z !== cur) n++;
+    cur = z;
+  }
+  return n;
 }
 
 // The hearthstone as a crossing: ready, and its place known.
@@ -491,9 +530,11 @@ export function xpPerHour(steps, plan, stops, flights, crossings = crossingsOf(p
 }
 
 // Checks the AI's answer against what was sent. Returns { steps, leftOut,
-// advice, dropped: [{ why, n }], xpRates }: xpRates = { ai, own } (experience
-// per hour of the AI's order and of the addon's own), with keptLocal: true
-// when the AI's was AI_WORSE worse and the addon's own order is returned.
+// advice, dropped: [{ why, n }], xpRates, zoneChanges }: xpRates = { ai, own }
+// (experience per hour of the AI's order and of the addon's own), with
+// keptLocal: true when the addon's own order is returned instead, and why:
+// "worse" (the AI's was AI_WORSE worse) or "zones" (it changed zones more
+// often than the addon's own); zoneChanges = { ai, own }.
 export function checkPlan(answer, plan) {
   const stops = new Map(list(plan?.stops).filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
   const flights = new Map(list(plan?.flights).filter((f) => f && Number.isFinite(Number(f.id))).map((f) => [Number(f.id), f]));
@@ -607,6 +648,7 @@ export function checkPlan(answer, plan) {
   final.forEach((st, i) => { if (i >= TEXT_STEPS) { delete st.why; delete st.how; } });
   // The AI's order against the addon's own, over the horizon.
   let xpRates;
+  let zoneCount;
   if (plan?.travel && typeof plan.travel === 'object') {
     const own = [];
     for (const st of list(plan?.localOrder)) {
@@ -619,11 +661,19 @@ export function checkPlan(answer, plan) {
     const ai = xpPerHour(final, plan, stops, flights, crossings);
     const ownRate = xpPerHour(own, plan, stops, flights, crossings);
     xpRates = { ai, own: ownRate };
+    // The zones: an order that changes zones more often than the addon's own
+    // is not used either (a zone is finished before the route leaves it).
+    zoneCount = { ai: zoneChanges(final, plan, stops), own: zoneChanges(own, plan, stops) };
     if (own.length && ai < ownRate * (1 - AI_WORSE)) {
       xpRates.keptLocal = true;
+      xpRates.why = 'worse';
       drop('AI order worse: the route\'s own kept');
-      final = own.slice(0, MAX_STEPS);
+    } else if (own.length && zoneCount.ai > zoneCount.own) {
+      xpRates.keptLocal = true;
+      xpRates.why = 'zones';
+      drop('AI order changed zones more often: the route\'s own kept');
     }
+    if (xpRates.keptLocal) final = own.slice(0, MAX_STEPS);
   }
   return {
     steps: final,
@@ -631,6 +681,7 @@ export function checkPlan(answer, plan) {
     advice: plainText(answer?.advice, ADVICE_MAX) || undefined,
     dropped: [...dropped].map(([why, n]) => ({ why, n })),
     xpRates,
+    zoneChanges: zoneCount,
   };
 }
 
@@ -655,14 +706,14 @@ export function buildRouteSystem(lang = 'en') {
 - "mostWorkElsewhere" (only when this continent has little left): the other continent where most of the player's quests are ("continent", how many "quests", how many "toHandIn"). You may say so in the advice; never invent stops there.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
-- "horizonMinutes": the minutes of play to plan (two hours); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives; "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, a flight's "flightYardsPerSecond" and "flightFixedMinutes", taken when a leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone).
+- "horizonMinutes": the minutes of play to plan (two hours); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives; "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around; a flight between two known flight points, taken when a leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone: its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
 The stops are already limited to about two hours of play: the quests worth the most experience per minute from here.
 
 ## Rules
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
 - A quest is picked up before its objective, and its objective is done before it is handed in.
 - Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason, unless they are "started": finish those where the route already is. Never leave out handing in a complete quest because of its level.
-- Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on to the next zone. Change it only for a stated reason (a long detour for little), in the advice.
+- Finish a zone's stops (pick-ups, objectives, hand-ins) before leaving it, and do not come back to a zone you left unless a follow-up there only opens later. Order the zones to keep travel short; among equal choices, lower-level zones first (the order of "zoneOutlook").
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
 - A stop with "forLater" or "workElsewhere" is picked up when passing its quest giver: never plan its objective or hand-in, and never make a detour for it (leave it out rather than go out of the way).
@@ -673,7 +724,7 @@ The stops are already limited to about two hours of play: the quests worth the m
 - Cross to the other continent only by the "crossings" given: a "cross" step with its id, put between the last stop on one continent and the first on the other, leaving from where the route stands. Its "minutes" count, and so does the way to where it leaves: cross only when the work on the other side is worth it, at most ${CROSS_MAX} times (there and back). The hearthstone, when it is bound on the other continent and ready, may take the place of one crossing.
 - Use the hearthstone only for a real long-distance skip (another zone, far beyond a short ride or flight) when "cooldownMin" is 0, and only when there is quest work to do at the bind point. Never use it just to go back and hand quests in: that is the player's choice.
 - Plan about two hours of play ("horizonMinutes"), at most ${MAX_STEPS} steps, for the most experience in that time: the current zone, then the hubs and chains the stops lead to. If it is time to move on to another zone after this, say which in the advice.
-- Your order is measured with "travel" and each stop's "minutes": an order that gives more than ${Math.round(AI_WORSE * 100)}% less experience per hour within "horizonMinutes" than "localOrder" is not used. Improve on it: fewer trips back and forth, a hub's quests done together.
+- Your order is measured with "travel" and each stop's "minutes": an order that gives more than ${Math.round(AI_WORSE * 100)}% less experience per hour within "horizonMinutes" than "localOrder" is not used, and neither is one that changes zones more often than "localOrder". Improve on it: fewer trips back and forth, a hub's quests done together.
 - Use the chains: a "predicted" pick-up comes right after the turn-in in its "opensAfter", at the same quest giver or close by. Never invent a follow-up that is not in the stops.
 - In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
 - For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights", boats and zeppelins only from "crossings". A portal only when you are sure it exists in the original game. No invented NPCs or places: when unsure, give the direction and what to look for.
@@ -693,11 +744,21 @@ Steps, in order:
 }
 
 // The message with the data.
+// The flights' minutes ("travel"."flightTimes") stay in what the AI is shown
+// up to this many (11 flight points each way, about 2 KB); more are only for
+// the check (checkPlan), which reads them from the plan itself.
+export const FLIGHT_TIMES_SHOWN = 110;
+
 export function buildRouteMessage(plan, character = {}) {
   const who = {
     name: character.name, level: character.level ?? plan.level, class: character.class, race: character.race, faction: character.faction,
   };
-  return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(plan)}`;
+  let shown = plan;
+  if (list(plan?.travel?.flightTimes).length > FLIGHT_TIMES_SHOWN) {
+    const { flightTimes, ...travel } = plan.travel;
+    shown = { ...plan, travel };
+  }
+  return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(shown)}`;
 }
 
 // The route's limits from config.json's "route": a saved value smaller than

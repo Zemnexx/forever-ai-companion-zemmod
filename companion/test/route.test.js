@@ -499,7 +499,8 @@ test('two hours: this continent only, the plan within the horizon, MAX_STOPS and
   // A turn-in for a quest not complete yet only with its objective.
   assert.equal(out.t2301, false);
   assert.equal(out.t2101, true);
-  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, \d+ farther away in Feralas, Desolace\.$/);
+  // With a zone change's cost and flights priced along bent paths, a quest close by can be left for the next route.
+  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, \d+ farther away in Feralas, Desolace(, \d+ nearby for the next route)?\.$/);
   assert.match(out.leftOut, /Not in this route: 7 quests in Eastern Kingdoms/);
   assert.equal(out.notInRoute, out.beyond, 'the AI gets the same line');
   assert.equal(out.first, 'turnin:t2001,objective:o2002,turnin:t2002,travel:Tanaris');
@@ -1401,19 +1402,20 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
     for _, s in ipairs(p.stops) do if s.id == "o5101" then stop = s end end
     RESULT = ns.Json.Encode({ zones = v.zones, ai = p.zoneOutlook, zoneOrder = stop.zoneOrder, diag = ns.Route:Diagnostics().outlook })`;
   const out = json(script);
-  // The zones in the plan's order, each with its experience per hour by the time model.
+  // The zones in the plan's order, each with its experience per hour by the time
+  // model (which counts Route.ZONE_CHANGE_MIN for each leg into another zone).
   assert.equal(out.zones, [
     'Zones ahead:',
-    '|cff66ccff>|r Thousand Needles (42-45) · 4 quests · about 3,600 XP, 9,207 XP/hour · lower content first',
-    '|cff66ccff>|r Tanaris (45-47) · 3 quests · about 2,700 XP, 6,495 XP/hour · higher content, after the lower',
+    '|cff66ccff>|r Thousand Needles (42-45) · 4 quests · about 3,600 XP, 8,484 XP/hour · lower content first',
+    '|cff66ccff>|r Tanaris (45-47) · 3 quests · about 2,700 XP, 6,012 XP/hour · higher content, after the lower',
   ].join('\n'));
   assert.deepEqual(out.ai[0], { zone: 'Thousand Needles', levels: '42-45', quests: 4, inLog: 4, toPickUp: 0, xp: 3600, yards: 6111, inRoute: true, order: 1, why: 'lower',
-    xpPerHour: 9207 });
+    xpPerHour: 8484 });
   assert.equal(out.zoneOrder, 2);
-  assert.deepEqual(out.diag, ['1. Thousand Needles 42-45, 4 quests, 3600 xp, 6111 yd, lower, in route, 9207 xp/h', '2. Tanaris 45-47, 3 quests, 2700 xp, 6805 yd, higher, in route, 6495 xp/h']);
+  assert.deepEqual(out.diag, ['1. Thousand Needles 42-45, 4 quests, 3600 xp, 6111 yd, lower, in route, 8484 xp/h', '2. Tanaris 45-47, 3 quests, 2700 xp, 6805 yd, higher, in route, 6012 xp/h']);
   const es = json(script, { LOCALE: 'esES' });
   assert.equal(es.zones.split('\n')[0], 'Zonas por delante:');
-  assert.equal(es.zones.split('\n')[1], '|cff66ccff>|r Thousand Needles (42-45) · 4 misiones · unos 3.600 PX, 9.207 PX/hora · contenido más bajo primero');
+  assert.equal(es.zones.split('\n')[1], '|cff66ccff>|r Thousand Needles (42-45) · 4 misiones · unos 3.600 PX, 8.484 PX/hora · contenido más bajo primero');
   // The quest database's own numbers for a zone (QuestHelp:ZoneOutlook).
   const db = json(`
     local o = ns.QuestHelp:ZoneOutlook(nil, { ["The Barrens"] = true, Ashenvale = true }, { cap = 2 })

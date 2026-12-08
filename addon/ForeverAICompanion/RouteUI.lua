@@ -86,6 +86,7 @@ function RouteUI:ViewData()
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
   left[#left + 1] = Route.AIWorseText(r)
+  left[#left + 1] = Route.AIZonesText(r)
   left[#left + 1] = Route.ChangedText(r)
   left[#left + 1] = Route.ChainDroppedText(r)
   left[#left + 1] = Route.ContinentElsewhereText(r)

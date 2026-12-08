@@ -28,6 +28,7 @@ Button.lua
 Notify.lua
 Probe.lua
 Plugins.lua
+FlightData.lua
 Route.lua
 RouteUI.lua
 Core.lua

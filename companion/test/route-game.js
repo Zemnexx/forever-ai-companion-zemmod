@@ -3,7 +3,8 @@
 // with positions in yards, a quest log, QuestieDB, flight points, the
 // hearthstone, the map waypoint and the invisible voice.
 export const ROUTE_FILES = ['Locale.lua', 'Json.lua', 'Collect.lua', 'QuestHelp.lua', 'Uplink.lua', 'Voice.lua', 'Live.lua',
-  'Chats.lua', 'Personas.lua', 'UI.lua', 'Button.lua', 'Notify.lua', 'Plugins.lua', 'Route.lua', 'RouteUI.lua', 'Core.lua'];
+  'Chats.lua', 'Personas.lua', 'UI.lua', 'Button.lua', 'Notify.lua', 'Plugins.lua', 'FlightData.lua', 'Route.lua', 'RouteUI.lua',
+  'Core.lua'];
 
 export const FAKE_UI = `
   local function noop() end
@@ -388,8 +389,12 @@ export const WORLD = `
 export const ROUTE_PRELUDE = FAKE_UI + DRIVE + WORLD;
 
 // Starts the addon, builds QuestHelp's index, and learns the flight points
-// (as a flight master's map would have shown them).
+// (as a flight master's map would have shown them). The game's flight network
+// (FlightData.lua) uses the game's ids, which the stand-in's flight points
+// (1-9) reuse for other places: a test gives its own network (FLIGHT_DATA, in
+// the same form), else every flight is the straight line x Route.FLIGHT_BEND.
 export const BOOT = `
+  ns.FlightData = FLIGHT_DATA
   ns.QuestHelp.START_DELAY = 0
   START()
   RUN_FRAMES(200)

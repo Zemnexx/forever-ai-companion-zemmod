@@ -495,7 +495,7 @@ test('the AI gets the zone outlook and keeps its order; a zone done out of order
   assert.deepEqual(dropped(left), {});
   const en = buildRouteSystem('en');
   assert.match(en, /"zoneOutlook": the zones of this continent in the order the addon plans them/);
-  assert.match(en, /Keep the zone order of "zoneOutlook": lower-level zones first, and finish a zone's stops before moving on/);
-  assert.match(en, /Change it only for a stated reason \(a long detour for little\)/);
+  assert.match(en, /Finish a zone's stops \(pick-ups, objectives, hand-ins\) before leaving it, and do not come back to a zone you left unless a follow-up there only opens later\./);
+  assert.match(en, /Order the zones to keep travel short; among equal choices, lower-level zones first/);
   assert.match(en, /Name the next zone in the advice from "zoneOutlook"/);
 });

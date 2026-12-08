@@ -485,8 +485,12 @@ test('an idle replan, five times over, gives the same steps and rate, with nothi
   }
 });
 
+// (The two swap tests below need the last plan full to the minute, as it was
+// made before a change of zone cost anything: ZONE_CHANGE_MIN is 0 there.
+// With it, the plan has room left and the fill takes either quest without a swap.)
 test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2 for Errand 2, at the same spot', () => {
   const out = json(`ns.Route.CROSSINGS = {}
+    ns.Route.ZONE_CHANGE_MIN = 0
     local old = PLAN(true)
     local swaps = {}
     local select = ns.Route.Select
@@ -508,7 +512,7 @@ test('the swap loop goes past a candidate that cannot make room for the next one
   // Stranglethorn is the best new work, but no quest of the last plan is
   // weak enough to make its 37 minutes of room; a quest by Camp Mojache,
   // worth less, can.
-  const out = json(LAST_PLAN + `
+  const out = json('ns.Route.ZONE_CHANGE_MIN = 0\n' + LAST_PLAN + `
     ns.Route.PLAN_MARGIN = 100
     for i = 1, 4 do XP[8100 + i] = XP[8100 + i] * 3; XP[8200 + i] = XP[8200 + i] * 3 end
     ADD_QUEST(8300, "Mojache Task", 1444, 0.5, 0.46, false, 47); XP[8300] = 2500

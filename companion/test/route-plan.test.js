@@ -298,15 +298,21 @@ test('the horizon: two poor quests near lose to six good ones a flight away; two
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ q = QIDS(r), fly = fly, minutes = r.minutes, stops = n, used = d.horizonUsed, perHour = d.xpPerHour,
       minutesDiag = d.minutes, outlook = d.outlook })`, {}, WORLD30 + HUBS);
-  // 45 minutes: room for one of the two; the hub a flight away is worth more.
-  const short = run('ns.Route.HORIZON_MINUTES = 45');
+  // 50 minutes: room for one of the two; the hub a flight away is worth more.
+  // (It was 45 before a flight was priced along a bent path and a zone change
+  // cost Route.ZONE_CHANGE_MIN: the hub now takes about 48 minutes.)
+  const short = run('ns.Route.HORIZON_MINUTES = 50');
   assert.deepEqual(short.q, [1101, 1102, 1103, 1104, 1105, 1106]);
   assert.equal(short.fly, true);
-  assert.ok(short.minutes <= 45.5, String(short.minutes));
+  assert.ok(short.minutes <= 50.5, String(short.minutes));
   assert.match(short.outlook.find((l) => /Ashenvale/.test(l)), /^-\. Ashenvale .*here, \d+ xp\/h$/);
-  // Two hours: both, the second hub across a flight, within the horizon.
+  // Two hours: both, the second hub across a flight, within the horizon. The
+  // whole hub and at least one of the poor quests: once the plan is past
+  // Route.DRY_SHARE, the fill takes only what is worth Route.FILL_SHARE of its
+  // rate, and with the longer flight the second poor quest can fall short of it.
   const full = run('');
-  assert.deepEqual([...full.q].sort(), [1001, 1002, 1101, 1102, 1103, 1104, 1105, 1106]);
+  for (const id of [1101, 1102, 1103, 1104, 1105, 1106]) assert.ok(full.q.includes(id), `${id} in ${full.q.join()}`);
+  assert.ok(full.q.includes(1001) || full.q.includes(1002), full.q.join());
   assert.equal(full.fly, true);
   assert.ok(full.minutes <= 120, String(full.minutes));
   assert.match(full.used, /^\d+ of 120 min, \d+ xp, speed 7 yd\/s \(riding 0\)$/);

@@ -20,7 +20,13 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 // 1,245 yd away in Thousand Needles (a thin zone); Zukk'ash Report and Far
 // Tweaking complete, handed in farther. A quest in the log on the other
 // continent needs the creatures Testing the Vessel needs.
+// The flight from Gadgetzan to Camp Mojache is given a path in the game's data
+// (FLIGHT_DATA, read by BOOT) as long as the straight line between them on the
+// stand-in's maps, as the game's own path is close to straight: without it the
+// flight is priced as the straight line x Route.FLIGHT_BEND, Feralas comes
+// within Route.LEVEL_PREFER of Desolace, and Desolace, lower, is taken first.
 const OWNER = `
+  FLIGHT_DATA = { build = "test", nodes = { [5] = { c = 1, f = 1 }, [9] = { c = 1, f = 1 } }, paths = { { 5, 9, 9635, 0 }, { 9, 5, 9635, 0 } } }
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
   LEVEL = 47
@@ -87,8 +93,9 @@ test('the owner\'s case: the quests in the log here, the hand-in close by and th
   assert.deepEqual(out.zones.slice(0, 3), [['Tanaris', true, 'here'], ['Thousand Needles', true, 'lower'], ['Feralas', true, 'higher']]);
   assert.equal(out.waiting, false);
   for (const id of ['o10', 'o5863', 'o2605', 't1187', 'o7003']) assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
-  // The hand-in close by comes first.
-  assert.equal(out.blocks.t1187, 1);
+  // The hand-in close by comes right after the work in Tanaris: one zone change,
+  // where handing it in first and coming back would make two.
+  assert.equal(out.blocks.t1187, Math.max(out.blocks.o10, out.blocks.o5863, out.blocks.o2605) + 1);
   assert.equal(out.near, true);
   // Not just pick-ups: the first steps are the work at hand.
   assert.ok(out.ids.slice(0, 4).every((id) => !id.startsWith('p')), out.ids.join());
