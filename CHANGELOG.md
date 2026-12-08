@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.16.0 (addon 1.23.0)
+
+### Changed
+
+- **Green quests stay out of the AI Quest Route unless they pay.** A green quest is 5 or more levels below you but not yet grey, the same colours the route view shows. Many give reduced experience, so the route no longer plans them by default, except in two cases:
+  - **You already have it.** A quest in your log stays, whatever its colour.
+  - **It's on the way and worth the time.** Its pick-up, objective, hand-in and every area of its targets are in the same zone as, and within 300 yards of, where you are or a stop the plan already takes for another quest. The minutes it adds must give at least the plan's own experience per minute, so taking it never lowers the plan's rate. A green taken this way never brings in another one. The AI is told to do it next to those stops and never make a detour for it.
+- **A new option, "Green quests"**, under the level limit, cycles from "only on the way" (the default) to "down to 5, 6, 7 or 8 below". Greens down to the chosen level are planned like any other quest; lower ones still only on the way. It applies from the next plan.
+- A green left out is counted in the view ("4 green, only taken on the way"). It no longer counts as work waiting in "Zones ahead" or "Not in this route", and no longer comes back as a quest giver close by.
+- `/ia datos`:
+  - `greenBelow`: the option's value.
+  - `greens`: how many greens were taken (you have it, by the option, on the way), how many were near but not worth the time, and how many were not near, with example ids.
+  - `greenCheck`: the game's and Questie's colours for quests 2 to 5 levels below you.
+
+The experience estimate is unchanged. At 6 below it gives 80%, as in the original game's formula. At 8 to 10 below, the game's own numbers on Forever (level 48: levels 40, 39 and 38 at about 50%) are higher than the original game's 40%, 20% and 10%. The route follows the game's numbers.
+
+Tested against a stand-in only. Not known yet:
+- whether Questie draws quests 3 and 4 levels below in yellow, like the client and the route, or in green (`greenCheck` will tell);
+- whether 300 yards is the right reach for "on the way";
+- how many greens get in during real play (`greens` will tell).
+
 ## 2.15.0 (addon 1.22.0)
 
 ### Changed

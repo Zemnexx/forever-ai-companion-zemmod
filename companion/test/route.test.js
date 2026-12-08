@@ -1472,7 +1472,7 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   const out = JSON.parse(greyRun('UnitQuestTrivialLevelRange = function() return 6 end', OFFERED + `
     local r = PLAN(true)
     local a = { o6001 = r.stops.o6001 ~= nil, t6002 = r.stops.t6002 ~= nil, p6000 = r.stops.p6000 ~= nil, p6003 = r.stops.p6003 ~= nil,
-      grey = r.excluded.grey, chat = offered(6000), chatGreen = offered(6003), outlook = inOutlook(6000), outlookGreen = inOutlook(6003),
+      grey = r.excluded.grey, greenLeft = r.excluded.green or 0, chat = offered(6000), chatGreen = offered(6003), outlook = inOutlook(6000), outlookGreen = inOutlook(6003),
       band = ns.Route.LevelBand(36), bandGreen = ns.Route.LevelBand(37), words = ns.Route.DifficultyText(-10, 36),
       wordsGreen = ns.Route.DifficultyText(-9, 37), xp = ns.Route.EstimateXp(36, 46) }
     local d = ns.Route:Diagnostics()
@@ -1490,7 +1490,12 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   assert.equal(out.outlook, false, 'and the zone outlook');
   assert.equal(out.band, 'grey');
   assert.equal(out.words, 'far below you: little experience');
-  assert.equal(out.p6003, true, 'one level above the grey level: green, in the plan');
+  // One level above the grey level: green, not grey. Nine below and with no
+  // place known for its work, "Green quests: only on the way" leaves it out
+  // as green (it was in the plan before that option).
+  assert.equal(out.p6003, false, 'one level above the grey level: green, left to the on-the-way rule');
+  assert.equal(out.greenLeft, 1, 'counted as green, not as grey');
+  assert.equal(out.grey, 6, 'the grey count as before the green option');
   assert.equal(out.chatGreen, true);
   assert.equal(out.outlookGreen, true);
   assert.equal(out.bandGreen, 'green');
@@ -1513,10 +1518,12 @@ test('grey: the trivial range (UnitQuestTrivialLevelRange, else GetQuestGreenRan
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, pickup = r.stops.p6000 ~= nil, chat = offered(6000), from = d.trivialFrom, range = d.trivialRange,
-      band = ns.Route.LevelBand(36), words = ns.Route.DifficultyText(-10, 36), xp = ns.Route.EstimateXp(36, 46), green = r.stops.p6003 ~= nil })`));
+      band = ns.Route.LevelBand(36), words = ns.Route.DifficultyText(-10, 36), xp = ns.Route.EstimateXp(36, 46), green = r.stops.p6003 ~= nil,
+      greenLeft = r.excluded.green or 0 })`));
   // 10 below, within a range of 8 or not, grey all the same; two levels past the range: 60%.
+  // (The green one at 37: left out as green, only on the way, since that option.)
   assert.deepEqual(none, { kept: false, pickup: false, chat: false, from: 'default', range: 8, band: 'grey', words: 'far below you: little experience',
-    xp: 1570, green: true });
+    xp: 1570, green: false, greenLeft: 1 });
 });
 
 test('grey: the game\'s own colour no longer decides; the diagnostics show it and Questie\'s at the grey level and one above', () => {
@@ -1528,7 +1535,8 @@ test('grey: the game\'s own colour no longer decides; the diagnostics show it an
   const out = JSON.parse(greyRun(game, `
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    local a = { green = r.stops.p6003 ~= nil, grey = r.stops.o6001 ~= nil, band = ns.Route.LevelBand(37), words = ns.Route.DifficultyText(-9, 37),
+    local a = { green = r.stops.p6003 ~= nil, greenLeft = r.excluded.green or 0, grey = r.stops.o6001 ~= nil, band = ns.Route.LevelBand(37),
+      words = ns.Route.DifficultyText(-9, 37),
       colour = ns.Route.LevelColor(37), greyLevel = d.greyLevel, check = d.greyCheck, gameColour = d.gameColour or false }
     -- Questie's QuestieLib, as Questie has it (a method: called with the module).
     local lib = {}
@@ -1545,8 +1553,9 @@ test('grey: the game\'s own colour no longer decides; the diagnostics show it an
     GetQuestDifficultyColor = nil
     a.neither = ns.Route:Diagnostics().greyCheck
     RESULT = ns.Json.Encode(a)`));
+  // (The green one at 37: left out as green, only on the way, since that option; not as grey.)
   assert.deepEqual(out, {
-    green: true, grey: false, band: 'green', words: '9 levels below you: easy', colour: '40bf40', greyLevel: 36, gameColour: false,
+    green: false, greenLeft: 1, grey: false, band: 'green', words: '9 levels below you: easy', colour: '40bf40', greyLevel: 36, gameColour: false,
     check: '36: game 0.50 0.50 0.50, questie none; 37: game 0.50 0.50 0.50, questie none',
     questie: '36: game 0.50 0.50 0.50, questie 0.75 0.75 0.75; 37: game 0.50 0.50 0.50, questie 0.25 0.75 0.25',
     neither: '36: game none, questie none; 37: game none, questie none',

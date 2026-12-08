@@ -197,12 +197,13 @@ const OWNER48 = `
 
 test('grey as the player sees it (level 48): a level 39 follow-up is predicted with "Grey quests" off and drawn green; a level 38 one is left out and listed', () => {
   const out = json(`
-    local predicted = {}
-    for _, s in ipairs(ns.Route:Build().stops) do if s.predicted then predicted[#predicted + 1] = s.id end end
+    local predicted, built = {}, {}
+    for _, s in ipairs(ns.Route:Build().stops) do if s.predicted then predicted[#predicted + 1] = s.id; built[s.id] = s end end
     table.sort(predicted)
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    local a = { predicted = predicted, after = r.stops.p95326 and r.stops.p95326.afterTurnin or false, xp = r.stops.p95326 and r.stops.p95326.xp or false,
+    local b = built.p95326
+    local a = { predicted = predicted, after = b and b.afterTurnin or false, xp = b and b.xp or false, inPlan = r.stops.p95326 ~= nil,
       small = r.stops.p95327 ~= nil, leftOut = d.chainLeftOut or false, green = ns.Route.LevelColor(39), grey = ns.Route.LevelColor(38),
       greyLevel = d.greyLevel, check = d.greyCheck }
     -- Questie not loaded at all.
@@ -212,6 +213,8 @@ test('grey as the player sees it (level 48): a level 39 follow-up is predicted w
   assert.deepEqual(out.predicted, ['p701', 'p702', 'p95326']);
   assert.equal(out.after, 't700', 'after the hand-in that opens it');
   assert.equal(out.xp, 1510, 'estimated: four levels past the trivial range of 5, half');
+  // Nine below with no place known for its work: "Green quests: only on the way" leaves it out of the plan.
+  assert.equal(out.inPlan, false);
   assert.equal(out.small, false);
   assert.deepEqual(out.leftOut, ['95327 Small Change (38) after 700: grey']);
   assert.equal(out.green, '40bf40', 'green, as Questie draws it, though the game\'s colour says grey');
@@ -282,6 +285,11 @@ test('the pool: the eighth best is in it from anywhere on the continent, the sam
 });
 
 // A near zone with two poor quests (7 levels below, far apart) and a hub a flight away with six good ones.
+// (The poor ones are green, 7 below: planned like any other quest with
+// "Green quests: down to 7 below", GREEN7, set after BOOT.)
+const GREEN7 = `
+  ns.Route:SetOption("greenBelow", 7)
+`;
 const HUBS = `
   OFFER(1001, "Poor One", 1440, 15, 85, 23)
   OFFER(1002, "Poor Two", 1440, 85, 15, 23)
@@ -289,7 +297,7 @@ const HUBS = `
 `;
 
 test('the horizon: two poor quests near lose to six good ones a flight away; two hours hold both hubs; MAX_STOPS holds', () => {
-  const run = (setup) => json(FLIGHTS + setup + `
+  const run = (setup) => json(FLIGHTS + GREEN7 + setup + `
     local r = PLAN(true)
     local fly = false
     for _, st in ipairs(r.steps) do if st.kind == "fly" and st.to == 5 then fly = true end end
@@ -345,7 +353,7 @@ test('value: a quest in the log and the same quest to pick up differ only by the
 });
 
 test('the AI\'s order in the game: AI_WORSE less experience per hour and the route\'s own stays, saying so; a fair one is used', () => {
-  const run = (locale) => json(FLIGHTS + `
+  const run = (locale) => json(FLIGHTS + GREEN7 + `
     local r = PLAN(true)
     local before = KINDS(r)
     r.ai = { state = "asking", id = "ai1" }

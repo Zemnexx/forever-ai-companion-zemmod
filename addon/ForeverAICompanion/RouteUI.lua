@@ -268,6 +268,11 @@ function RouteUI:BuildView()
   levelCap:SetPoint("TOPLEFT", 250, -49)
   levelCap:SetScript("OnClick", function() RouteUI:CycleLevelCap() end)
   K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
+  -- Green quests: a button that cycles only on the way, down to 5, 6, 7, 8 below (Route.GREEN_FLOORS).
+  local greenBelow = K.panelButton(opts, "", 210, 20)
+  greenBelow:SetPoint("TOPLEFT", 250, -73)
+  greenBelow:SetScript("OnClick", function() RouteUI:CycleGreenBelow() end)
+  K.tooltip(greenBelow, L.ROUTE_OPT_GREEN_TITLE, L.ROUTE_OPT_GREEN_TIP)
   local hints = option("hints", L.ROUTE_OPT_HINTS)
   hints:SetPoint("TOPLEFT", 0, -72)
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
@@ -296,7 +301,7 @@ function RouteUI:BuildView()
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
-    hints = hints, professions = professions,
+    greenBelow = greenBelow, hints = hints, professions = professions,
   }
   self.rows = {}
   self:PlaceSteps(notesToggle)
@@ -517,6 +522,7 @@ function RouteUI:RefreshView()
   p.hints:SetChecked(Route:Option("hints"))
   p.professions:SetChecked(Route:Option("professions"))
   p.levelCap:SetText(RouteUI.LevelCapText())
+  p.greenBelow:SetText(RouteUI.GreenBelowText())
   p.lock:SetChecked(trackerStore().locked and true or false)
   local width = (p.scroll.GetWidth and p.scroll:GetWidth()) or 400
   if not width or width < 100 then width = 400 end
@@ -597,6 +603,22 @@ function RouteUI:CycleLevelCap()
   Route:SetOption("levelCap", nextCap)
   self:Say(L.ROUTE_OPT_NEXT_PLAN)
   return nextCap
+end
+
+-- "Green quests: only on the way" / "...: down to 6 below".
+function RouteUI.GreenBelowText()
+  local n = tonumber(Route:Option("greenBelow")) or 0
+  return string.format(L.ROUTE_OPT_GREEN, n > 0 and string.format(L.ROUTE_GREEN_DOWN, n) or L.ROUTE_GREEN_WAY)
+end
+
+-- The next choice for green quests (Route.GREEN_FLOORS); it applies from the next plan.
+function RouteUI:CycleGreenBelow()
+  local floors, cur = Route.GREEN_FLOORS, tonumber(Route:Option("greenBelow")) or 0
+  local nextFloor = floors[1]
+  for i, f in ipairs(floors) do if f == cur then nextFloor = floors[i % #floors + 1] break end end
+  Route:SetOption("greenBelow", nextFloor)
+  self:Say(L.ROUTE_OPT_NEXT_PLAN)
+  return nextFloor
 end
 
 function RouteUI:ShowView()
