@@ -6,8 +6,9 @@
 -- analysis sends the parts of the character it needs:
 --   talents   the talent trees with descriptions
 --   gear      what is worn and owned, the talents taken, items seen in the game
---   rotation  the spellbook with tooltips, combat numbers, talents, gear effects,
---             and the buffs seen on the character with their spell ids
+--   rotation  the spellbook with tooltips (and their numbers as read here),
+--             combat numbers, talents, gear effects, the buffs seen on the
+--             character with their spell ids, and the game client's build
 --   discover  all of the above
 -- Rotations and interactions also carry what calibration measured of how
 -- this character's abilities scale (Calibrate.lua), once there is something.
@@ -51,6 +52,32 @@ function Advisor.Auras()
   return ok and type(section) == "table" and section or {}
 end
 
+-- The spellbook for a rotation: each ability with the numbers of its tooltip
+-- as the addon reads them ("parsed", Calibrate.Numbers), which the app checks
+-- the AI's model against, so the app never reads a tooltip its own way. The
+-- spellbook itself is not changed, and a failure only leaves numbers out.
+function Advisor.Spells()
+  local spells = ns.Scan.Spells()
+  if type(spells) ~= "table" then return spells end
+  local out = {}
+  for i, spell in ipairs(spells) do
+    local copy = {}
+    for k, v in pairs(spell) do copy[k] = v end
+    if spell.tip and not spell.passive then
+      local ok, parsed = pcall(ns.Calibrate.Numbers, spell.tip)
+      if ok and type(parsed) == "table" then copy.parsed = parsed end
+    end
+    out[i] = copy
+  end
+  return out
+end
+
+-- The game client's version and build, or nil; never stops a request.
+function Advisor.Client()
+  local ok, client = pcall(ns.Scan.Client)
+  return ok and type(client) == "table" and client or nil
+end
+
 -- What the slot searches at the auction house found (AuctionScan.lua), or
 -- nil; a failure there never stops a request.
 function Advisor.Finds()
@@ -73,8 +100,8 @@ local REQUESTS = {
     only = with("gear", "buffs", "pet"), timeout = WAIT,
     sections = function()
       return {
-        talents = ns.Scan.Talents(), spells = ns.Scan.Spells(), combat = ns.Scan.Combat(), scaling = Advisor.Scaling(),
-        auras = Advisor.Auras(),
+        talents = ns.Scan.Talents(), spells = Advisor.Spells(), combat = ns.Scan.Combat(), scaling = Advisor.Scaling(),
+        auras = Advisor.Auras(), client = Advisor.Client(),
       }
     end,
     needs = "spells",

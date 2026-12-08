@@ -6,6 +6,7 @@
 import { num, round, str, text, texts, list } from './json.js';
 import { abilityTable, fitActions, normalizeModel, simulate, statWeights, survival } from './sim/engine.js';
 import { accountTalents, shapeTalents } from './accounting.js';
+import { checkTooltips, shapeCheck } from './tooltips.js';
 
 const MAX_ROTATIONS = 4;
 // Candidates from the last analysis are shown even below the limit, up to this many more.
@@ -192,15 +193,20 @@ export function carryOver(model, kept) {
 // what kind of fight the model's own is (the other kind is simulated too).
 // kept: what the last analysis of this character kept (store.js): its
 // winning rotations are made sure of among the candidates (carryOver).
-export function runModel(rawModel, { iterations = 300, seed = 1, weights = true, tank = false, defense = null, goal = 'leveling', kept = null } = {}) {
+// tooltips: { spells: armory_spells, combat: armory_combat }: the model is
+// checked against the character's tooltips first (tooltips.js) and what
+// disagrees is corrected, so everything after runs on the tooltips' numbers.
+export function runModel(rawModel, { iterations = 300, seed = 1, weights = true, tank = false, defense = null, goal = 'leveling', kept = null, tooltips = null } = {}) {
   const { model, problems, fatal } = normalizeModel(rawModel);
   if (fatal) return { model, problems, fatal: true };
+  const checked = tooltips ? checkTooltips(model, tooltips) : null;
   const carried = kept ? carryOver(model, kept) : [];
   const metric = tank ? 'tps' : undefined;
   const opts = { iterations, seed, metric };
   const sim = simulate(model, opts);
   if (!sim.rotations.length) return { model, problems: [...problems, 'no rotation could be simulated'], fatal: true };
   const out = { model, problems, fatal: false, sim, opts, kind: fightKind(goal) };
+  if (checked) out.tooltips = checked;
   if (carried.length) out.carried = carried;
   // The same candidates in the other kind of fight: ranked only, no weights.
   const fight = otherFight(model.fight, { level: model.player.level, goal });
@@ -629,6 +635,9 @@ export function shapeRotation(raw, run, { spells = [], auras = [], talents = [],
   if (who) data.character = who;
   const continuity = continuityOf(run);
   if (continuity.length) data.continuity = continuity;
+  // What the check against the tooltips corrected, and what it could not compare.
+  const tooltipCheck = shapeCheck(run.tooltips);
+  if (tooltipCheck) data.tooltipCheck = tooltipCheck;
   return data;
 }
 
@@ -667,9 +676,10 @@ export function continuityOf(run) {
 // about each talent first (a talent's name says most of it), then by
 // trimming the other fight: its best candidate's breakdown, then the other
 // candidates (not those from the last analysis), then its best candidate's
-// steps; last, the compact form of the conditions the export carries (the
-// other fight's, then the primary fight's), which the words also say. data
-// is changed in place.
+// steps; then the compact form of the conditions the export carries (the
+// other fight's, then the primary fight's), which the words also say; last,
+// the lists of the check against the tooltips and of the changes since the
+// last analysis. data is changed in place.
 const SHORT_TALENT_TEXT = 50;
 function talentTexts(data, cut) {
   for (const entry of [...list(data.talents?.counted), ...list(data.talents?.left)]) {
@@ -697,6 +707,17 @@ export function fitRotation(data, maxBytes) {
     () => { if (best) best.steps = best.steps.slice(0, 6); },
     () => { for (const step of list(best?.steps)) { delete step.if; delete step.requires; } },
     () => { for (const step of list(data.rotations?.find((r) => r.best)?.steps)) { delete step.if; delete step.requires; } },
+    // Last, the lists of the check against the tooltips and of the changes since the last analysis.
+    () => {
+      const check = data.tooltipCheck;
+      if (check) {
+        const cut = check.corrected.length - Math.min(check.corrected.length, 4) + check.unchecked.length - Math.min(check.unchecked.length, 2);
+        check.corrected = check.corrected.slice(0, 4);
+        check.unchecked = check.unchecked.slice(0, 2);
+        if (cut > 0) check.more = (check.more || 0) + cut;
+      }
+      if (data.changes?.abilities) data.changes.abilities = data.changes.abilities.slice(0, 3);
+    },
   ];
   for (const step of steps) {
     step();

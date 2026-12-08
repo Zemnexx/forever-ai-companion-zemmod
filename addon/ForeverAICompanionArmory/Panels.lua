@@ -638,6 +638,22 @@ local function nameList(names)
   return string.format(L.CAL_MORE, table.concat(shown, ", "), #names - CAL_NAMES)
 end
 
+-- Measurements started over after a change in the game: the newest few.
+local CAL_RESTARTS = 3
+local function restarts(blocks)
+  local ok, list = pcall(ns.Calibrate.Restarts)
+  if not ok or type(list) ~= "table" then return end
+  for i = 1, math.min(#list, CAL_RESTARTS) do
+    local e = list[i]
+    local when = Util.ago(e.t, L)
+    if e.all then
+      add(blocks, { t = "p", text = string.format(L.CAL_RESTARTED_BUILD, tostring(e.from), tostring(e.to), when), color = "warn" })
+    elseif type(e.n) == "string" then
+      add(blocks, { t = "p", text = string.format(L.CAL_RESTARTED, e.n, when), color = "warn" })
+    end
+  end
+end
+
 -- One line per measured ability: "Judgement: +0.43 Holy damage per point of
 -- spell power (5 readings)". The others are named together.
 function Panels.Calibration()
@@ -673,6 +689,7 @@ function Panels.Calibration()
   add(blocks, { t = "h", text = L.CAL_HEADING })
   if #lines == 0 then
     add(blocks, { t = "p", text = L.CAL_NOTHING, color = "muted" })
+    restarts(blocks)
     return blocks
   end
   for i = 1, math.min(#lines, CAL_LINES) do add(blocks, { t = "note", text = lines[i] }) end
@@ -680,6 +697,7 @@ function Panels.Calibration()
   for i = CAL_LINES + 1, #lines do notYet[#notYet + 1] = lines[i]:match("^(.-):") end
   if #unclear > 0 then add(blocks, { t = "p", text = string.format(L.CAL_UNCLEAR, nameList(unclear)), color = "muted" }) end
   if #notYet > 0 then add(blocks, { t = "p", text = string.format(L.CAL_NOT_YET, nameList(notYet)), color = "muted" }) end
+  restarts(blocks)
   local cal = ns.Calibrate.Data()
   add(blocks, { t = "p", text = string.format(L.CAL_HINT, cal and #cal.readings or 0), color = "muted" })
   return blocks
@@ -737,6 +755,91 @@ end
 local function rotationName(r)
   if r.kept == true then return string.format(L.FROM_LAST, tostring(r.name)) end
   return r.name
+end
+
+-- The app's check of the AI's model against the tooltips (tooltips.js there).
+local CHECK_LINES = 6
+local CHECK_FIELDS = {
+  damage = "CHECK_DAMAGE", healing = "CHECK_HEALING", damageOverTime = "CHECK_DAMAGE_OVER_TIME",
+  damagePerTick = "CHECK_DAMAGE_PER_TICK", healingOverTime = "CHECK_HEALING_OVER_TIME", healingPerTick = "CHECK_HEALING_PER_TICK",
+  cost = "CHECK_COST", castTime = "CHECK_CAST", cooldown = "CHECK_COOLDOWN", ability = "CHECK_ABILITY",
+}
+local CHECK_REASONS = {
+  weapon = "CHECK_WHY_WEAPON", nospell = "CHECK_WHY_NOSPELL", rank = "CHECK_WHY_RANK", nonumber = "CHECK_WHY_NONUMBER",
+  ambiguous = "CHECK_WHY_AMBIGUOUS", duration = "CHECK_WHY_DURATION", stat = "CHECK_WHY_STAT", negative = "CHECK_WHY_NEGATIVE",
+  channel = "CHECK_WHY_CHANNEL", pertick = "CHECK_WHY_PERTICK", resource = "CHECK_WHY_RESOURCE",
+}
+
+local function fieldText(field)
+  local key = CHECK_FIELDS[field]
+  return key and L[key] or (Util.plain(tostring(field), 30) or "?")
+end
+
+-- A number or a range from the app ("154 to 166"), in seconds for times.
+local function checkValue(v, field)
+  local text
+  if type(v) == "table" then
+    local lo, hi = Util.num(v[1]), Util.num(v[2])
+    if not lo or not hi then return "?" end
+    text = string.format(L.CHECK_RANGE, Util.fmt(lo, 1), Util.fmt(hi, 1))
+  else
+    text = Util.fmt(Util.num(v), 1)
+  end
+  if field == "castTime" or field == "cooldown" then text = string.format(L.CHECK_SECONDS, text) end
+  return text
+end
+
+local function tooltipCheck(blocks, check)
+  local of = type(check) == "table" and Util.num(check.of)
+  if not of or of < 1 then return end
+  add(blocks, { t = "h", text = L.CHECK_HEADING })
+  add(blocks, { t = "p", text = string.format(L.CHECK_COUNT, Util.num(check.checked) or 0, of), color = "muted" })
+  local shown = 0
+  for _, c in ipairs(type(check.corrected) == "table" and check.corrected or {}) do
+    local name = type(c) == "table" and Util.plain(c.ability, 60)
+    if name and shown < CHECK_LINES then
+      shown = shown + 1
+      add(blocks, { t = "note", text = string.format(L.CHECK_CORRECTED, name, fieldText(c.field), checkValue(c.model, c.field), checkValue(c.game, c.field)) })
+    end
+  end
+  if shown > 0 then add(blocks, { t = "p", text = L.CHECK_USED, color = "muted" }) end
+  -- What could not be compared, named together with why.
+  local parts = {}
+  for _, u in ipairs(type(check.unchecked) == "table" and check.unchecked or {}) do
+    local name = type(u) == "table" and Util.plain(u.ability, 60)
+    if name then
+      local key = CHECK_REASONS[u.reason]
+      parts[#parts + 1] = string.format("%s (%s)", name, key and L[key] or L.CHECK_WHY_OTHER)
+    end
+  end
+  local more = (Util.num(check.more) or 0) + math.max(0, #parts - CHECK_LINES)
+  while #parts > CHECK_LINES do table.remove(parts) end
+  if #parts > 0 then
+    local text = table.concat(parts, ", ")
+    if more > 0 then text = string.format(L.CAL_MORE, text, more) end
+    add(blocks, { t = "p", text = string.format(L.CHECK_NOT, text), color = "muted" })
+  end
+end
+
+-- What no longer matches since the last analysis: the game client's build,
+-- and the abilities whose tooltip today disagrees with the last model.
+local function changes(blocks, ch)
+  if type(ch) ~= "table" then return end
+  local b = type(ch.build) == "table" and ch.build or nil
+  if b and b.from ~= nil and b.to ~= nil then
+    add(blocks, { t = "p", text = string.format(L.CHANGES_BUILD, Util.plain(tostring(b.from), 20) or "?", Util.plain(tostring(b.to), 20) or "?"), color = "warn" })
+  end
+  local lines = {}
+  for _, a in ipairs(type(ch.abilities) == "table" and ch.abilities or {}) do
+    local name = type(a) == "table" and Util.plain(a.name, 60)
+    if name and #lines < CHECK_LINES then
+      lines[#lines + 1] = string.format(L.CHANGES_LINE, name, fieldText(a.what), checkValue(a.last, a.what), checkValue(a.now, a.what))
+    end
+  end
+  if #lines == 0 then return end
+  add(blocks, { t = "h", text = L.CHANGES_HEADING })
+  for _, line in ipairs(lines) do add(blocks, { t = "note", text = line }) end
+  add(blocks, { t = "p", text = L.CHANGES_HINT, color = "muted" })
 end
 
 -- What the app said became of the last analysis's best rotations: plain
@@ -877,6 +980,7 @@ function Panels.Rotation()
   local otherBest = other and type(other.rotations) == "table" and other.rotations[1] or nil
   if data.summary and data.summary ~= "" then add(blocks, { t = "p", text = data.summary }) end
   continuity(blocks, data.continuity)
+  changes(blocks, data.changes)
   if other then
     fightHeading(blocks, primaryKind, data.fight or {})
     add(blocks, { t = "p", text = L.FIGHT_PRIMARY, color = "muted" })
@@ -981,6 +1085,7 @@ function Panels.Rotation()
 
   fightLine(blocks, data.fight)
   if other then fightLine(blocks, other) end
+  tooltipCheck(blocks, data.tooltipCheck)
   if data.modelIssues then add(blocks, { t = "p", text = string.format(L.MODEL_ISSUES, data.modelIssues), color = "warn" }) end
   talentsUsed(blocks, data.talents)
   notes(blocks, data.assumptions, L.ASSUMPTIONS)

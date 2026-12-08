@@ -947,6 +947,27 @@ function Scan.Combat()
   return n > 0 and c or nil
 end
 
+-- The game client: its version and build number, read once a session. The
+-- app tells a rotation analysis when the build changed since the last one,
+-- and calibration starts over on another build (Calibrate.Data).
+local clientCache
+function Scan.Client()
+  if clientCache == nil then
+    clientCache = false
+    local r = results(GetBuildInfo)
+    if r then
+      local version, build = r[1], r[2]
+      local c = {}
+      if type(version) == "string" and not Util.secret(version) and version ~= "" then c.version = version end
+      if not Util.secret(build) then
+        c.build = tonumber(build) or (type(build) == "string" and build ~= "" and build) or nil
+      end
+      if c.version or c.build then clientCache = c end
+    end
+  end
+  return clientCache or nil
+end
+
 -- Items seen ------------------------------------------------------------------------
 
 local QUALITY = { [0] = "poor", "common", "uncommon", "rare", "epic", "legendary" }
@@ -994,6 +1015,7 @@ end
 function Scan.Changed(what)
   if what == "talents" or not what then talentCache = nil end
   if what == "spells" or not what then spellCache = nil end
+  if what == "client" or not what then clientCache = nil end
 end
 
 -- Up to three abilities that have ranks, at the rank read for each, so the
@@ -1013,6 +1035,13 @@ function Scan.RanksLine(spells)
   return line
 end
 
+-- The game client's version and build, as calibration and the app get them.
+local function clientLine()
+  local c = Scan.Client()
+  if not c then return "not known (no GetBuildInfo)" end
+  return string.format("version %s, build %s", tostring(c.version), tostring(c.build))
+end
+
 -- What this client let the addon read, line by line (/armory debug).
 function Scan.Diagnose()
   Scan.Changed()
@@ -1026,6 +1055,7 @@ function Scan.Diagnose()
     "specializations: " .. tostring(Scan.how.specs),
     "spells: " .. tostring(Scan.how.spells),
     "combat: " .. tostring(Scan.how.combat),
+    "client: " .. clientLine(),
     "items seen: " .. tostring(Scan.how.seen),
     -- How the items were looked at this session, and why the last one was not kept.
     looked,

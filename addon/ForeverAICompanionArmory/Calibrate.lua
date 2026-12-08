@@ -38,6 +38,8 @@ local MAX_EFFECTS = 4
 -- What the rotation analysis gets: measured effects, and the length of a label.
 local MAX_SENT = 20
 local MAX_LABEL = 40
+-- Restarts after a change in the game kept for /armory debug and the Rotation tab.
+local MAX_RESTARTS = 6
 
 local SCHOOLS = { "holy", "fire", "nature", "frost", "shadow", "arcane" }
 local SCHOOL_WORDS = { holy = true, fire = true, nature = true, frost = true, shadow = true, arcane = true, physical = true }
@@ -135,6 +137,16 @@ local function labelOf(clause, start)
   return (whole:sub(-MAX_LABEL):gsub("^%S*%s+", ""))
 end
 
+-- Seconds in "over 9 sec" or "every 3 sec" (word: "over" or "every"), or nil.
+local function timeAfter(s, word)
+  local n, unit = s:match(word .. " ([%d%.]+) (%a+)")
+  n = tonumber(n)
+  if not n or not unit then return nil end
+  if unit:find("^sec") then return n end
+  if unit:find("^min") then return n * 60 end
+  return nil
+end
+
 -- A clause's effect numbers, one entry per number or range ("82 to 87").
 -- sentence: the part of its sentence before the clause.
 local function clauseNumbers(clause, sentence, out, previous)
@@ -162,9 +174,12 @@ local function clauseNumbers(clause, sentence, out, previous)
       local said = kindOf(before, true)
       local kind = (said == "absorb" and said) or kindOf(rest) or said or kindOf(sentence, true) or (previous and previous.k) or "other"
       local word = rest:match("^%s*(%a+)")
+      local lower = rest:lower()
       local effect = {
         lo = value, hi = hi or value, k = kind,
-        dot = (rest:lower():find("over [%d%.]+ [sm]") or rest:lower():find("every [%d%.]+ [sm]")) and true or nil,
+        dot = (lower:find("over [%d%.]+ [sm]") or lower:find("every [%d%.]+ [sm]")) and true or nil,
+        -- A total spread over that many seconds, or an amount every that many.
+        over = timeAfter(lower, "over"), every = timeAfter(lower, "every"),
         w = word and SCHOOL_WORDS[word:lower()] and word or nil,
         label = labelOf(clause, start),
       }
@@ -200,6 +215,75 @@ function Calibrate.Effects(tip)
   end
   local shape = table.concat(lines, " | "):gsub("%d[%d,%.]*", "#")
   return effects, shape
+end
+
+-- The numbers the app checks the AI's model against (tooltips.js there).
+-- They are read here and only here, with the reading calibration uses, so
+-- the addon and the app never disagree on what a number of a tooltip is.
+local RESOURCES = { mana = true, rage = true, energy = true, focus = true }
+local function seconds(n, unit)
+  n = tonumber(n)
+  if not n then return nil end
+  if unit == "sec" then return n end
+  if unit == "min" then return n * 60 end
+  if unit == "hr" then return n * 3600 end
+  return nil
+end
+
+-- One part of a line above the description ("147 Mana", "Instant",
+-- "10 sec cooldown"; the two sides of a line are two parts).
+local function headerPart(part, out)
+  local s = Util.trim(part):lower()
+  local n, word = s:match("^([%d,]+) (%a+)$")
+  if n and RESOURCES[word] and not out.cost then
+    out.cost, out.res = tonumber((n:gsub(",", ""))), word
+    return
+  end
+  n = s:match("^([%d%.]+)%% of base mana$")
+  if n and not out.costPct then
+    out.costPct, out.res = tonumber(n), "mana"
+    return
+  end
+  if s == "instant" or s == "instant cast" then
+    out.cast = out.cast or 0
+  elseif s == "channeled" then
+    out.channeled = true
+  elseif s == "next melee" then
+    out.nextMelee = true
+  else
+    local m, unit = s:match("^([%d%.]+) (%a+) cast$")
+    if m and not out.cast then out.cast = seconds(m, unit) end
+    m, unit = s:match("^([%d%.]+) (%a+) cooldown$")
+    if m and not out.cd then out.cd = seconds(m, unit) end
+  end
+end
+
+-- A spell's tooltip (as Scan.Spells has it) for the app: { fx = { { k, lo,
+-- hi (when not lo), over = seconds of a total spread over time, every =
+-- seconds between two amounts } }, cost, res ("mana", "rage", "energy",
+-- "focus"), costPct (of base mana), cast (seconds, 0 = instant), channeled,
+-- nextMelee, cd (seconds) }, each only when the tooltip says it; nil when it
+-- says none of them.
+function Calibrate.Numbers(tip)
+  if type(tip) ~= "string" then return nil end
+  -- What a next rank would do is not this rank's.
+  local cut = tip:lower():find(" | next rank", 1, true)
+  if cut then tip = tip:sub(1, cut - 1) end
+  local out = {}
+  for line in (tip .. " | "):gmatch("(.-) | ") do
+    line = Util.trim(line)
+    if line ~= "" and isHeader(line) then
+      for part in (line .. "  "):gmatch("(.-)  ") do
+        if Util.trim(part) ~= "" then headerPart(part, out) end
+      end
+    end
+  end
+  local fx = {}
+  for i, e in ipairs((Calibrate.Effects(tip))) do
+    fx[i] = { k = e.k, lo = e.lo, hi = e.hi ~= e.lo and e.hi or nil, over = e.over, every = e.every }
+  end
+  if #fx > 0 then out.fx = fx end
+  return next(out) and out or nil
 end
 
 -- The character -----------------------------------------------------------------------
@@ -268,11 +352,25 @@ end
 
 -- The saved data ----------------------------------------------------------------------
 
--- This character's calibration: { seq, readings = { { id, t, lv, tal, ap,
--- rap, hp, sp, sch } }, spells = { [name] = { g, id, rank, lv, e = effects,
--- vals = { [reading id] = "84,169.5" }, kept } }, last, at }. kept: what
--- an earlier group of the ability measured. The current group's verdicts are
--- worked out again when needed, not saved: that keeps the saved data small.
+-- Measurements started over: { n = ability, t } after its numbers changed
+-- at unchanged stats, or { all = true, t, from, to } after the game client's
+-- build changed. One entry per ability, the newest last, bounded.
+local function restarted(cal, entry)
+  cal.restarts = type(cal.restarts) == "table" and cal.restarts or {}
+  for i = #cal.restarts, 1, -1 do
+    local old = cal.restarts[i]
+    if (entry.n and old.n == entry.n) or (entry.all and old.all) then table.remove(cal.restarts, i) end
+  end
+  cal.restarts[#cal.restarts + 1] = entry
+  while #cal.restarts > MAX_RESTARTS do table.remove(cal.restarts, 1) end
+end
+
+-- This character's calibration: { seq, b = client build, readings = { { id,
+-- t, lv, tal, ap, rap, hp, sp, sch } }, spells = { [name] = { g, id, rank,
+-- lv, e = effects, vals = { [reading id] = "84,169.5" }, kept } }, last, at,
+-- restarts }. kept: what an earlier group of the ability measured. The
+-- current group's verdicts are worked out again when needed, not saved: that
+-- keeps the saved data small.
 function Calibrate.Data()
   local c = ns.Store and ns.Store:Char()
   if not c then return nil end
@@ -284,7 +382,28 @@ function Calibrate.Data()
     cal = { v = CALIB_VERSION, seq = 0, readings = {}, spells = {} }
     c.calib = cal
   end
+  -- Another build of the game client may have changed any ability: what was
+  -- measured on the last one is dropped, not mixed with what comes now. Data
+  -- saved before the build was kept only takes the build of today.
+  local client = safe(ns.Scan.Client)
+  local build = type(client) == "table" and client.build ~= nil and tostring(client.build) or nil
+  if build then
+    if cal.b and cal.b ~= build then
+      cal.readings, cal.spells, cal.last = {}, {}, nil
+      cal.seq = (cal.seq or 0) + 1
+      restarted(cal, { all = true, t = time(), from = cal.b, to = build })
+    end
+    cal.b = build
+  end
   return cal
+end
+
+-- The measurements started over, newest first.
+function Calibrate.Restarts()
+  local cal = Calibrate.Data()
+  local out = {}
+  for i = #(cal and type(cal.restarts) == "table" and cal.restarts or {}), 1, -1 do out[#out + 1] = cal.restarts[i] end
+  return out
 end
 
 local CONCLUSIVE = { scales = true, flat = true, ambiguous = true }
@@ -425,14 +544,33 @@ local function evict(cal, now)
   end
 end
 
+-- Whether two readings' numbers of one ability differ by more than the
+-- game's rounding of a tooltip (a whole point; the middle of a range moves
+-- by at most that).
+local function changed(before, now)
+  local a = unpackValues(before)
+  if #a ~= #now then return true end
+  for i, v in ipairs(now) do
+    if math.abs(v - a[i]) > 1 then return true end
+  end
+  return false
+end
+
 -- Takes a reading. `stats` are the stats read before the tooltips.
 local function record(cal, stats, spells)
   cal.seq = (cal.seq or 0) + 1
   local r = { id = cal.seq, t = time(), lv = stats.lv, tal = stats.tal, ap = stats.ap, rap = stats.rap, hp = stats.hp, sp = stats.sp, sch = stats.sch }
-  -- The same stats as an earlier reading (a buff back on): the newer one replaces it.
+  -- The same stats as an earlier reading (a buff back on): the newer one
+  -- replaces it. What each ability showed then is kept a moment, to compare.
+  local before = {}
   for i = #cal.readings, 1, -1 do
     local old = cal.readings[i]
-    if sameStats(old, r) then forget(cal, old.id) end
+    if sameStats(old, r) then
+      for name, entry in pairs(cal.spells) do
+        if entry.vals[old.id] and not before[name] then before[name] = { g = entry.g, vals = entry.vals[old.id] } end
+      end
+      forget(cal, old.id)
+    end
   end
   cal.readings[#cal.readings + 1] = r
 
@@ -467,6 +605,18 @@ local function record(cal, stats, spells)
           values[i] = (e.lo + e.hi) / 2
         end
         entry.e = meta
+        -- The same stats, the same rank, level, talents and wording, and other
+        -- numbers: something in the game changed the ability, and its earlier
+        -- readings no longer belong on one line with the new ones.
+        -- They are dropped, and so is what an older group measured. A buff
+        -- that changes the tooltip's numbers without changing the stats (a
+        -- damage bonus the tooltip shows) looks the same and restarts them
+        -- too: the safe side, since readings from both would not fit a line.
+        local was = before[spell.name]
+        if was and was.g == entry.g and changed(was.vals, values) then
+          entry.vals, entry.kept = {}, nil
+          restarted(cal, { n = spell.name, t = r.t })
+        end
         entry.vals[r.id] = packValues(values)
       end
     end
@@ -677,5 +827,13 @@ function Calibrate.Diagnose()
   if cal.at then line = line .. string.format(", last reading %ds ago", math.max(0, time() - cal.at)) end
   local s = Calibrate.skipped
   if s then line = line .. string.format("; last attempt skipped (%ds ago): %s", math.max(0, time() - s.t), s.why) end
+  if cal.b then line = line .. "; client build " .. tostring(cal.b) end
+  -- Measurements started over after a change in the game, newest first.
+  local restarts = {}
+  for _, e in ipairs(Calibrate.Restarts()) do
+    local what = e.all and string.format("all (build %s to %s)", tostring(e.from), tostring(e.to)) or tostring(e.n)
+    restarts[#restarts + 1] = string.format("%s %ds ago", what, math.max(0, time() - (tonumber(e.t) or 0)))
+  end
+  if #restarts > 0 then line = line .. "; restarted: " .. table.concat(restarts, ", ") end
   return line
 end

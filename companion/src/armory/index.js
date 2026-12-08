@@ -9,10 +9,13 @@
 //   gear      the AI researches upgrades and where they come from; item-ids.js
 //             checks their ids with Wowhead and looks up missing ones, and
 //             the addon checks every id against the game.
-//   rotation  the AI writes a combat model; sim/engine.js simulates the
-//             candidate rotations and measures stat weights. What the addon
-//             measured of how abilities scale (scaling.js) goes to the AI,
-//             and the model is compared with it afterwards.
+//   rotation  the AI writes a combat model; tooltips.js checks it against
+//             the character's tooltips and corrects what disagrees, and
+//             sim/engine.js simulates the candidate rotations and measures
+//             stat weights. What the addon measured of how abilities scale
+//             (scaling.js) goes to the AI, and the model is compared with it
+//             afterwards. Where today's tooltips no longer match the last
+//             analysis's model, the AI is told that too.
 //   discover  the AI looks for strong interactions; ideas with a model patch
 //             are measured against the stored baseline.
 //
@@ -31,6 +34,7 @@ import { shapeIdeas } from './discover.js';
 import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
 import { fillIds } from './item-ids.js';
 import { compareScaling, shapeScaling } from './scaling.js';
+import { changesSince, gameRecord, shapeChanges, spellsForPrompt } from './tooltips.js';
 import { openArmoryStore } from './store.js';
 import { sampleResult } from './sample.js';
 
@@ -237,24 +241,33 @@ const handlers = {
   async rotation({ ctx, profile, system, ai, store, charKey, kept, iterations, log }) {
     const scaling = shapeScaling(ctx.armory_scaling);
     const last = lastAnalysis(kept, profile);
+    // Where today's tooltips no longer match the last model, and whether the
+    // game client changed since: the AI takes those numbers from the tooltips.
+    const changes = last ? changesSince(last, ctx) : null;
     const data = {
       request: profile,
       ...pick(ctx, [...BASE, 'armory_combat', 'armory_spells', 'gear', 'buffs', 'pet']),
+      armory_spells: spellsForPrompt(ctx.armory_spells),
       armory_auras: aurasForPrompt(ctx.armory_auras) || undefined,
       armory_talents: takenTalents(ctx.armory_talents) || undefined,
       armory_scaling: scaling || undefined,
       armory_model: last?.model || undefined,
+      armory_changes: changes || undefined,
     };
     // The talents the character has: the answer has to account for each one.
     const talents = talentNames(ctx.armory_talents);
     const shape = { spells: ctx.armory_spells, auras: list(ctx.armory_auras), talents, character: ctx.character };
+    // The tooltips' numbers the model is checked and corrected against.
+    const tooltips = { spells: ctx.armory_spells, combat: ctx.armory_combat };
     // A tank's rotations are ranked by threat, and survival is estimated with
     // the defensive numbers the game gave (never the AI's).
     const tank = profile.role === 'tank';
     const verdict = await converse(ai, system('rotation', { hasModel: !!last }), data, (raw) => {
-      const run = runModel(withTargets(raw.model, profile), { iterations, tank, defense: tank ? ctx.armory_combat : null, goal: profile.goal, kept: last });
+      const run = runModel(withTargets(raw.model, profile), { iterations, tank, defense: tank ? ctx.armory_combat : null, goal: profile.goal, kept: last, tooltips });
       if (run.fatal) return { result: null, retry: run.problems.length ? run.problems : ['"model" is missing or empty'], fatal: 'armoryNoModel' };
       const result = shapeRotation(raw, run, shape);
+      const shownChanges = shapeChanges(changes);
+      if (shownChanges) result.changes = shownChanges;
       // The model's scaling next to what was measured (only reported, not changed).
       const compared = scaling ? compareScaling(run.model, scaling) : null;
       if (compared) result.scaling = compared;
@@ -264,7 +277,9 @@ const handlers = {
       const accounted = accountTalents(raw.talents, run.model, talents);
       const retry = run.problems.length >= 3 || accounted.problems.length ? [...accounted.problems, ...run.problems] : null;
       return {
-        result, keep: keepFromRun(run, { rawModel: raw.model }), score: 1000 - run.problems.length - accounted.missing.length,
+        // Kept with the model: the build, talents and spells it was checked against.
+        result, keep: { ...keepFromRun(run, { rawModel: raw.model }), game: gameRecord(ctx, run.tooltips) },
+        score: 1000 - run.problems.length - accounted.missing.length,
         retry,
       };
     }, { kind: 'rotation', log });
@@ -283,6 +298,7 @@ const handlers = {
     const data = {
       request: profile,
       ...pick(ctx, [...BASE, 'armory_combat', 'armory_talents', 'armory_spells', 'gear', 'buffs', 'pet', 'armory_seen']),
+      armory_spells: spellsForPrompt(ctx.armory_spells),
       inventory: equippable(ctx.inventory),
       bank: ctx.bank?.items ? { seenAt: ctx.bank.seenAt, items: equippable(ctx.bank.items) } : undefined,
       armory_model: base || undefined,

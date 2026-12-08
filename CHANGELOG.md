@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.17.0 (addon 1.23.0)
+
+The Armory's addon 0.10.0: rotation numbers follow the game's own tooltips, including hotfixes and patches.
+
+### Changed
+
+- **The AI's combat model is checked against your tooltips before it is simulated.** The Armory reads each ability's numbers from its tooltip: damage or healing, damage over time, cost, cast time and cooldown. It sends them with the rotation request. The app compares the AI's model with them at your stats now. Within a tooltip's rounding (1 point or 2%) nothing changes. Past that, where it is clear which number is meant, the model takes the game's number and keeps the AI's scaling, so the simulation, the stat weights and the model kept for next time all start from what the game shows. Weapon damage and abilities that can't be matched with confidence are left as the AI wrote them and listed with the reason. The Rotation tab shows what was corrected under "Checked against your tooltips".
+- **What changed in the game since your last analysis.** The Armory sends the game client's build. Before asking the AI, the app checks your last model against today's tooltips, for abilities of the same rank while your talents are the same. Differences go to the AI, which is told to take those numbers from the tooltips, and show on the Rotation tab with a change of client build. A model kept from before this version has no record to compare with, so the first analysis after updating shows no differences.
+- **The scaling measurements start over after a change in the game.** A new client build drops all readings. When an ability's tooltip numbers move while your stats are the same (a hotfix), that ability's earlier readings are dropped, so numbers from before and after are never fitted together. A buff the tooltip shows would do the same; that loses readings but never mixes them. `/armory debug` lists the client build and the restarts.
+
+Tested against a stand-in only. Not known yet:
+- whether the spellbook's tooltips give cost, cast time and cooldown as the reading expects (the tests use the real paladin tooltips from the live client);
+- whether Forever's tooltips already include talent percentages, cost reductions or haste;
+- how the "Checked against your tooltips" section reads for a real character.
+
+Some combat rules never appear in a tooltip: the attack table, armor, glancing blows and proc rates. Those stay the original game's values in the simulator.
+
 ## 2.16.0 (addon 1.23.0)
 
 ### Changed

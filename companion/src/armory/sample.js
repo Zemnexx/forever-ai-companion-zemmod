@@ -120,7 +120,8 @@ function sampleRotation({ ctx, profile, iterations }) {
   const tank = profile?.role === 'tank';
   const plain = sampleModel(ctx);
   const model = tank ? tankModel(plain, plain.player.level) : plain;
-  const run = runModel(model, { iterations, tank, defense: tank ? ctx.armory_combat : null, goal: profile?.goal });
+  // Checked against the tooltips like a real answer, so the check can be seen in test mode too.
+  const run = runModel(model, { iterations, tank, defense: tank ? ctx.armory_combat : null, goal: profile?.goal, tooltips: { spells: ctx.armory_spells, combat: ctx.armory_combat } });
   if (run.fatal) throw new Error(run.problems.join('; ') || 'the test model could not be simulated');
   const assumptions = ['The abilities are placeholders, not your spells.'];
   const name = model.abilities[0].name;
