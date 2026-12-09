@@ -310,7 +310,10 @@ test('the horizon: two poor quests near lose to six good ones a flight away; two
   // (It was 45 before a flight was priced along a bent path and a zone change
   // cost Route.ZONE_CHANGE_MIN: the hub now takes about 48 minutes.)
   const short = run('ns.Route.HORIZON_MINUTES = 50');
-  assert.deepEqual(short.q, [1101, 1102, 1103, 1104, 1105, 1106]);
+  // (In the order of the minutes from where the flight lands at Gadgetzan
+  // (50, 30): Job 2 at (50, 32) first. By the straight line from Ashenvale,
+  // Job 1 was first.)
+  assert.deepEqual(short.q, [1102, 1101, 1103, 1104, 1105, 1106]);
   assert.equal(short.fly, true);
   assert.ok(short.minutes <= 50.5, String(short.minutes));
   assert.match(short.outlook.find((l) => /Ashenvale/.test(l)), /^-\. Ashenvale .*here, \d+ xp\/h$/);

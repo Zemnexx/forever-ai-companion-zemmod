@@ -33,6 +33,8 @@ export const MAX_LEFT_OUT = 20;
 export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
 export const FLY_CUT = 1 / 3;          // without the addon's ground data: a leg into another zone needs a flight when one cuts the ground distance by a third
 export const CROSS_MAX = 2;            // crossings to the other continent in one route: there and back (as Route.CROSS_MAX)
+export const PASSING_YARDS = 400;      // a pick-up in passing goes next to a stop this close in its zone (as Route.PASSING_YARDS)
+export const PASSING_MAX = 4;          // ...that many at most in a route (as Route.PASSING_MAX)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
@@ -162,6 +164,101 @@ export function repairOrder(steps, stops) {
     }
   }
   return { steps: out, moved };
+}
+
+// Pick-ups in passing ("forLater", "workElsewhere") never lead an order (as
+// Route.RepairPassing in the addon): each moves right next to (before or
+// after) a stop of the order within "passingYards" of its giver and in the
+// same zone, or to the start when the place the plan was made ("at") is,
+// wherever it adds the fewest minutes; the nearest to such a stop first,
+// "passingMax" at most. One with no such stop leaves the order. Returns
+// { steps, moved, dropped (stop ids) }.
+const isPassing = (s) => !!s && s.kind === 'pickup' && !!(s.forLater || s.workElsewhere);
+export function repairPassing(steps, plan, stops, flights, tr, cross) {
+  const prereq = prerequisite(stops);
+  const needed = new Set();
+  for (const st of steps) {
+    const s = st?.stop && stops.get(st.stop);
+    const p = s && prereq(s);
+    if (p) needed.add(p);
+  }
+  const passing = [];
+  const prevOf = new Map();
+  const rest = [];
+  let last = 'start';
+  for (const st of steps) {
+    const s = st?.stop && stops.get(st.stop);
+    if (s && isPassing(s) && !needed.has(s.id)) {
+      passing.push(st);
+      prevOf.set(s.id, last);
+    } else {
+      rest.push(st);
+    }
+    if (s) last = s.id;
+  }
+  if (!passing.length) return { steps, moved: 0, dropped: [] };
+  const maxYards = Number(plan?.passingYards) > 0 ? Number(plan.passingYards) : PASSING_YARDS;
+  const maxCount = Number(plan?.passingMax) > 0 ? Number(plan.passingMax) : PASSING_MAX;
+  const at = plan?.at;
+  const near = (o, p) => {
+    if (!o || !p.zone || o.zone !== p.zone) return null;
+    const d = yards(o, p);
+    return d != null && Number.isFinite(d) && d <= maxYards ? d : null;
+  };
+  const leg = (a, b) => legMinutes(a, b, flights, tr, cross);
+  const cands = [];
+  const dropped = [];
+  for (const st of passing) {
+    const p = stops.get(st.stop);
+    let best = near(at, p);
+    for (const o of rest) {
+      const d = o.stop ? near(stops.get(o.stop), p) : null;
+      if (d != null && (best == null || d < best)) best = d;
+    }
+    if (best == null) dropped.push(p.id);
+    else cands.push({ st, p, d: best });
+  }
+  cands.sort((x, y) => x.d - y.d || (x.p.id < y.p.id ? -1 : x.p.id > y.p.id ? 1 : 0));
+  const out = [...rest];
+  const isAttached = new Set();
+  let n = 0;
+  for (const { st, p } of cands) {
+    let best = null;
+    if (n < maxCount) {
+      const need = prereq(p);
+      let lo = 0;
+      out.forEach((o, i) => { if (need && o.stop === need) lo = Math.max(lo, i + 1); });
+      const stopBefore = (k) => { for (let i = k - 1; i >= 0; i--) if (out[i].stop) return stops.get(out[i].stop); return at; };
+      const stopFrom = (k) => { for (let i = k; i < out.length; i++) if (out[i].stop) return stops.get(out[i].stop); return null; };
+      const tryAt = (k) => {
+        if (k < lo) return;
+        const prev = stopBefore(k);
+        const next = stopFrom(k);
+        let c = leg(prev, p);
+        if (next) c += leg(p, next) - leg(prev, next);
+        if (!best || c < best.c - 1e-9) best = { k, c };
+      };
+      if (near(at, p) != null) tryAt(0);
+      out.forEach((o, i) => {
+        if (o.stop && !isAttached.has(o.stop) && near(stops.get(o.stop), p) != null) { tryAt(i); tryAt(i + 1); }
+      });
+    }
+    if (best) {
+      out.splice(best.k, 0, st);
+      isAttached.add(p.id);
+      n++;
+    } else {
+      dropped.push(p.id);
+    }
+  }
+  let moved = 0;
+  let prev = 'start';
+  for (const st of out) {
+    if (!st.stop) continue;
+    if (isAttached.has(st.stop) && prevOf.get(st.stop) !== prev) moved++;
+    prev = st.stop;
+  }
+  return { steps: out, moved, dropped };
 }
 
 // The crossings the addon sent (zeppelins and boats to the other continent,
@@ -792,6 +889,10 @@ export function checkPlan(answer, plan) {
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
+  const passed = repairPassing(steps, plan, stops, flights, travelModel(plan), { crossings, hearth: null });
+  steps = passed.steps;
+  if (passed.moved) drop('passing pick-up moved next to its stop', passed.moved);
+  if (passed.dropped.length) drop('passing pick-up: no stop near, left out', passed.dropped.length);
   const flown = addMissingFlights(steps, plan, stops, flights, crossings);
   steps = flown.steps;
   if (flown.added) drop('flight added', flown.added);
@@ -891,7 +992,7 @@ The stops are already limited to about two hours of play: the quests worth the m
 - Finish a zone's stops (pick-ups, objectives, hand-ins) before leaving it, and do not come back to a zone you left unless a follow-up there only opens later. Order the zones to keep travel short; among equal choices, lower-level zones first (the order of "zoneOutlook").
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
-- A stop with "forLater" or "workElsewhere" is picked up when passing its quest giver: never plan its objective or hand-in, and never make a detour for it (leave it out rather than go out of the way).
+- A stop with "forLater" or "workElsewhere" is picked up when passing its quest giver: never plan its objective or hand-in, and never make a detour for it (leave it out rather than go out of the way). It never leads the route: the addon puts it right next to a stop of your order within "passingYards" of it in the same zone (or first, when it is that close to "at"), and leaves it out when there is none.
 - A quest with "greenOnWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it (leave it out rather than go out of the way).
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.

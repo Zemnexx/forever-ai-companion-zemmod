@@ -708,11 +708,14 @@ test('the app\'s groundYards on its own: a zone\'s factor, through the crossings
 test('a crossing seen on the ground is kept (not across a loading screen, a jump, a long gap or a taxi), once per place, and one far from the data\'s joins', () => {
   const out = json(`
     UnitOnTaxi = function() return ONTAXI end
+    -- (A crossing seen is kept once a reading SEEN_HOLD seconds later shows no jump.)
     local function cross(m1, x1, y1, m2, x2, y2)
       NOW = NOW + 1
       GO(m1, x1, y1)
       NOW = NOW + 1
       GO(m2, x2, y2)
+      NOW = NOW + ns.Route.SEEN_HOLD
+      ns.Route:WatchGround()
     end
     local before = YD(PL(3001, 90, 10), PL(3002, 10, 10))
     -- Alpha to Beta in the north (-6040 and -5960, 26800): 1,200 yd from the data's crossing.
@@ -762,7 +765,9 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
 
 test('a crossing seen is kept only with ground data loaded; /ia datos: the ground data, and "none loaded" without it', () => {
   const out = json(`
-    local function cross(m1, x1, y1, m2, x2, y2) NOW = NOW + 1; GO(m1, x1, y1); NOW = NOW + 1; GO(m2, x2, y2) end
+    local function cross(m1, x1, y1, m2, x2, y2)
+      NOW = NOW + 1; GO(m1, x1, y1); NOW = NOW + 1; GO(m2, x2, y2); NOW = NOW + ns.Route.SEEN_HOLD; ns.Route:WatchGround()
+    end
     ns.GroundData = nil
     cross(3001, 0.99, 0.2, 3002, 0.01, 0.2)
     local d = ns.Route:Diagnostics()
@@ -772,30 +777,34 @@ test('a crossing seen is kept only with ground data loaded; /ia datos: the groun
 
 // The experience really gained -------------------------------------------------------------------
 
-test('/ia datos: the experience really gained since the plan, across a level-up, a gap over 30 minutes left out, kept across a reload', () => {
+test('/ia datos: the experience really gained since the plan, across a level-up, an hour logged out left out, kept across a reload', () => {
   const xp = `
     XP, XPMAX = 1000, 10000
     UnitXP = function() return XP end
     UnitXPMax = function() return XPMAX end
   `;
   const first = json(xp + `
+    -- Played (fighting: never idle), counted every second as the game's ticks do.
+    FIGHTING = true
+    UnitAffectingCombat = function() return FIGHTING end
+    local function PLAY(seconds) for _ = 1, seconds do NOW = NOW + 1; ns.Route:TrackActive() end end
     local r = PLAN(true)
     local d0 = ns.Route:Diagnostics()
     -- A minute later, 2,000 more.
-    NOW = NOW + 60; XP = 3000; FIRE("PLAYER_XP_UPDATE")
+    PLAY(60); XP = 3000; FIRE("PLAYER_XP_UPDATE")
     -- Two more: level 26 (the 7,000 left of 25 and 500 into 26).
-    NOW = NOW + 120; LEVEL = 26; XP, XPMAX = 500, 12000; FIRE("PLAYER_XP_UPDATE")
-    -- An hour away (not played), then 1,000 more; a minute, 500 more.
+    PLAY(120); LEVEL = 26; XP, XPMAX = 500, 12000; FIRE("PLAYER_XP_UPDATE")
+    -- An hour logged out (no count), then 1,000 more; a minute, 500 more.
     NOW = NOW + 3600; XP = 1500; FIRE("PLAYER_XP_UPDATE")
-    NOW = NOW + 60; XP = 2000; FIRE("PLAYER_XP_UPDATE")
+    PLAY(60); XP = 2000; FIRE("PLAYER_XP_UPDATE")
     local x = r.xpReal
     RESULT = ns.Json.Encode({ d0 = d0.xpReal, xp = x.xp, sec = x.sec, at = x.at, text = ns.Route:Diagnostics().xpReal, plan = r.xpPerHour,
       saved = SERIALIZE(ForeverAICompanion_DB) })`, {}, ROW);
-  assert.match(first.d0, /^since \d\d:\d\d: 0 xp in 0 min \(plan [\d,]+\)$/);
+  assert.match(first.d0, /^since \d\d:\d\d: 0 xp in 0 min played, 0 min idle left out \(plan [\d,]+\)$/);
   assert.equal(first.xp, 2000 + 7500 + 1000 + 500);
   assert.equal(first.sec, 60 + 120 + 60);
   const plan = first.plan.toLocaleString('en-US');
-  assert.match(first.text, new RegExp(`^since \\d\\d:\\d\\d: 11,000 xp in 4 min, 165,000 xp/h \\(plan ${plan}\\)$`));
+  assert.match(first.text, new RegExp(`^since \\d\\d:\\d\\d: 11,000 xp in 4 min played, 0 min idle left out, 165,000 xp/h \\(plan ${plan}\\)$`));
   // After a reload (at once): the same, and it goes on from the last reading, the seconds since it played.
   const again = json(xp + `
     XP, XPMAX, LEVEL = 2600, 12000, 26

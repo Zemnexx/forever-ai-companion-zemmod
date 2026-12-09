@@ -752,9 +752,11 @@ end
 -- quest whose work is all on another continent than its quest giver, get a
 -- pick-up stop only when the player walks past the giver anyway: within
 -- PASSING_YARDS (measured) of the character or of a stop the route keeps,
--- PASSING_MAX such pick-ups in a route, the nearest first, after everything
--- else (Route.Select). Never an objective or hand-in planned for them, never
--- counted in a zone's worth, never in a group.
+-- in the same zone, PASSING_MAX such pick-ups in a route, the nearest
+-- first, after everything else (Route.Select). Never an objective or
+-- hand-in planned for them, never counted in a zone's worth, never in a
+-- group, and never leading an order: each goes in next to the stop it is
+-- near (attachPassing, for every order the route uses).
 Route.PASSING_YARDS = 400
 Route.PASSING_MAX = 4
 Route.LATER_LEVELS = 4        -- "for later": at most this many levels above (5 or more is red: not offered)
@@ -1381,6 +1383,7 @@ Route.SEEN_SAME = 100         -- yards: a crossing seen this close to one kept b
 Route.SEEN_NEW = 150          -- yards: farther than this from every crossing of the data between them, it joins the ground graph
 Route.SEEN_JUMP = 300         -- yards moved since the last reading: a hearthstone, boat, portal or death, not a crossing
 Route.SEEN_GAP = 5            -- seconds since the last reading: longer, not a crossing (a loading screen not seen)
+Route.SEEN_HOLD = 2           -- seconds a crossing seen waits for a reading with no jump before it is kept (a teleport's place and zone may change a moment apart)
 Route.seenVersion = 0         -- raised when a crossing seen joins: the ground graph is built again
 
 -- Yards between two world positions (as the app's mirror works them out).
@@ -1409,6 +1412,52 @@ local function seenList()
   return data and type(data.crossingsSeen) == "table" and data.crossingsSeen or {}
 end
 
+-- Why a crossing seen is not believable, or nil: a place on a map that
+-- belongs to another zone than the one it was read in (a teleport or a
+-- landing, where the zone's name and the place changed a moment apart: both
+-- places then lie in one zone), or its two places farther apart than
+-- SEEN_JUMP. A map whose zone can't be told is not held against it.
+local function seenProblem(e)
+  if type(e) ~= "table" or type(e.a) ~= "table" or type(e.b) ~= "table" then return "no places" end
+  local function other(p, z)
+    local zm = num(p.m) and zoneMapOf(p.m)
+    return zm ~= nil and num(z) ~= nil and zm ~= z
+  end
+  if other(e.a, e.za) or other(e.b, e.zb) then return "a place on a map of another zone" end
+  if num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) and hyp(e.a, e.b) > Route.SEEN_JUMP then
+    return string.format("%d yd apart", floor(hyp(e.a, e.b) + 0.5))
+  end
+  return nil
+end
+
+-- Drops the crossings seen that are not believable (seenProblem) from the
+-- character's saved data, at login and when the ground graph is built.
+-- Route.seenDropped: lines for the diagnostics. Returns how many went.
+Route.seenDropped = {}
+function Route.PruneSeen()
+  local data = charData()
+  local list = data and type(data.crossingsSeen) == "table" and data.crossingsSeen or nil
+  if not list then return 0 end
+  local keep, n = {}, 0
+  for _, e in ipairs(list) do
+    local why = seenProblem(e)
+    if why then
+      n = n + 1
+      if #Route.seenDropped < Route.SEEN_KEPT then
+        Route.seenDropped[#Route.seenDropped + 1] = string.format("%s -> %s: %s, dropped", tostring(type(e) == "table" and (e.na or e.za) or "?"),
+          tostring(type(e) == "table" and (e.nb or e.zb) or "?"), why)
+      end
+    else
+      keep[#keep + 1] = e
+    end
+  end
+  if n > 0 then
+    data.crossingsSeen = keep
+    Route.seenVersion = Route.seenVersion + 1
+  end
+  return n
+end
+
 -- The ground graph, built once per data table (again when a crossing seen
 -- joins, or a quest a crossing needs is done): every crossing point placed
 -- (nodes: { c, wx, wy, z }), the crossings between them (links: { node,
@@ -1420,11 +1469,17 @@ local groundCache
 function Route.Ground()
   local data = ns.GroundData
   if type(data) ~= "table" or type(data.crossings) ~= "table" then return nil end
-  local key = tostring(Route.seenVersion)
-  for _, t in ipairs(data.crossings) do
-    if type(t) == "table" and num(t.quest) then key = key .. (completed(t.quest) and "+" or "-") end
+  local function keyOf()
+    local key = tostring(Route.seenVersion)
+    for _, t in ipairs(data.crossings) do
+      if type(t) == "table" and num(t.quest) then key = key .. (completed(t.quest) and "+" or "-") end
+    end
+    return key
   end
+  local key = keyOf()
   if groundCache and groundCache.data == data and groundCache.key == key then return groundCache end
+  -- (Built again: the crossings seen that are not believable go first.)
+  if Route.PruneSeen() > 0 then key = keyOf() end
   local g = { data = data, key = key, nodes = {}, links = {}, byCont = {}, factors = {}, placed = 0, seenAdded = 0, rowsMade = 0 }
   for id, f in pairs(type(data.factors) == "table" and data.factors or {}) do
     if num(id) and num(f) and f > 0 then g.factors[id] = f end
@@ -3216,9 +3271,10 @@ function Route.Select(stops, here, opts)
   local passing = {}
   for _, s in ipairs(stops) do
     if passingOnly(s) and not s.greenWay and placed(s) and (not (cont and s.cont and s.cont ~= cont) or Route.Reaches(ctx, here, s)) then
-      local d, near = measured(here, s), nil
+      -- (In the same zone: the order puts it next to that stop, attachPassing.)
+      local d, near = here and s.zone and here.zone == s.zone and measured(here, s) or nil, nil
       for _, o in ipairs(stops) do
-        if keep[o.id] and not passingOnly(o) and o.q ~= s.q then
+        if keep[o.id] and not passingOnly(o) and o.q ~= s.q and s.zone and o.zone == s.zone then
           local od = measured(o, s)
           if od and (not d or od < d) then d, near = od, o end
         end
@@ -3683,19 +3739,138 @@ end
 
 local PRIORITY = { turnin = 1, pickup = 2, objective = 3 }
 
--- The local order: from `start`, always the nearest stop that can be done
--- next (its pickup, then its objective, already in the route); a turn-in
--- first when two are as near. Stops without a place go last.
+-- Pick-ups in passing (passingOnly: for later, work on another continent)
+-- never lead an order: the order of the other stops is made first, then
+-- each goes in right next to (before or after) a stop of that order whose
+-- place is within PASSING_YARDS (measured) of its giver and in the same
+-- zone, or right after the order's start (where the character stands for
+-- a re-sort) when that is, wherever it adds the fewest minutes; the
+-- nearest to such a stop first, PASSING_MAX at most. One with no such stop
+-- is left out of the order (a later plan may take it again). A pick-up
+-- another stop of the order needs (its objective planned) is not one.
+-- Returns the stops in passing and the others, in their order.
+local function splitPassing(stops, prereq)
+  local needed = {}
+  for _, s in ipairs(stops) do
+    for _, id in ipairs(prereq(s)) do needed[id] = true end
+  end
+  local passing, others = {}, {}
+  for _, s in ipairs(stops) do
+    if passingOnly(s) and not needed[s.id] then passing[#passing + 1] = s else others[#others + 1] = s end
+  end
+  return passing, others
+end
+
+-- seq: the order of the other stops; start: where it begins; prereq:
+-- prerequisites(). Marks each one put in with what it stands next to
+-- (s.anchor: a stop id, or "start"). Returns the new order and the pick-ups
+-- left out.
+local function attachPassing(seq, passing, start, ctx, prereq)
+  local out, dropped = {}, {}
+  for i, s in ipairs(seq) do out[i] = s end
+  if #passing == 0 then return out, dropped end
+  local isPassing = {}
+  for _, p in ipairs(passing) do isPassing[p] = true; p.anchor = nil end
+  local function near(o, p)
+    if not (o and p.zone and o.zone == p.zone) then return nil end
+    local d = measured(o, p)
+    if d and d <= Route.PASSING_YARDS then return d end
+  end
+  local cands = {}
+  for _, p in ipairs(passing) do
+    local best = near(start, p)
+    for _, o in ipairs(seq) do
+      local d = near(o, p)
+      if d and (not best or d < best) then best = d end
+    end
+    if best then cands[#cands + 1] = { p = p, d = best } else dropped[#dropped + 1] = p end
+  end
+  table.sort(cands, function(a, b) if a.d ~= b.d then return a.d < b.d end return a.p.id < b.p.id end)
+  local n = 0
+  for _, e in ipairs(cands) do
+    local p = e.p
+    local bestK, bestC, bestA
+    if n < Route.PASSING_MAX then
+      -- (After what it needs: a follow-up after the hand-in that opens it.)
+      local lo, need = 1, {}
+      for _, id in ipairs(prereq(p)) do need[id] = true end
+      for i, o in ipairs(out) do if need[o.id] then lo = math.max(lo, i + 1) end end
+      local function try(k, anchor)
+        if k < lo then return end
+        local prev = k > 1 and out[k - 1] or start
+        local nxt = out[k]
+        local c = legMinutes(ctx, prev, p)
+        if nxt then c = c + legMinutes(ctx, p, nxt) - legMinutes(ctx, prev, nxt) end
+        if not bestC or c < bestC - 1e-9 then bestK, bestC, bestA = k, c, anchor end
+      end
+      if near(start, p) then try(1, "start") end
+      for i, o in ipairs(out) do
+        if not isPassing[o] and near(o, p) then try(i, o.id); try(i + 1, o.id) end
+      end
+    end
+    if bestK then
+      table.insert(out, bestK, p)
+      p.anchor = bestA
+      n = n + 1
+    else
+      dropped[#dropped + 1] = p
+    end
+  end
+  return out, dropped
+end
+Route.AttachPassing = attachPassing
+
+-- The steps for stops in this order from `start`: the way to each (flights,
+-- crossings, the hearthstone once), then the stop; MAX_STEPS at most.
+local function stepsFor(seq, start, flights, ctx, hearthUsed)
+  local steps, state, cur = {}, { hearthUsed = hearthUsed or false }, start
+  for _, s in ipairs(seq) do
+    local way = {}
+    local usedBefore = state.hearthUsed
+    if placed(s) or (cur and s.zone) then movement(way, cur, s, flights, ctx, state) end
+    if #steps + #way + 1 > Route.MAX_STEPS then state.hearthUsed = usedBefore break end
+    for _, w in ipairs(way) do steps[#steps + 1] = w end
+    steps[#steps + 1] = { kind = s.kind, stop = s.id }
+    if placed(s) then cur = s else cur = landing(way, ctx) or cur end
+  end
+  return steps
+end
+
+-- The local order: from `start`, always the stop that can be done next
+-- (its pickup, then its objective, already in the route) the fewest
+-- minutes away by the time model (Route.LegMinutes: the ground through the
+-- crossings, a flight when it is quicker, ZONE_CHANGE_MIN into another
+-- zone); a turn-in first when two are as near. Stops without a place go
+-- last. Pick-ups in passing go in afterwards, next to a stop near them
+-- (attachPassing). Returns the steps and the pick-ups in passing left out.
 -- opts: { hearth (Route.Hearth: it may make a crossing, once), crossings,
 -- hearthUsed (already used in this route), speed }.
+local ORDER_FAR, ORDER_UNPLACED = 1e5, 1e6 -- minutes, for the order only: across the sea, no place
 function Route.LocalOrder(stops, start, flights, opts)
   opts = opts or {}
   local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings)
   local state = { hearthUsed = opts.hearthUsed or false }
   local prereq = prerequisites(stops, true)
-  local left, done, steps = {}, {}, {}
-  for i, s in ipairs(stops) do left[i] = s end
+  local passing, others = splitPassing(stops, prereq)
+  local left, done, steps, seq = {}, {}, {}, {}
+  for i, s in ipairs(others) do left[i] = s end
   local cur = start
+  -- A quest 2 or more levels above goes LATE_YARDS later: the minutes to
+  -- walk that much farther (x ROAD_FACTOR) at the character's speed.
+  local late = Route.LATE_YARDS * Route.ROAD_FACTOR / ctx.speed / 60
+  -- Minutes from where the order stands to stop s (for the order only).
+  local function away(s)
+    if not placed(s) then return ORDER_UNPLACED end
+    if not placed(cur) then return Route.UNPLACED_MIN end
+    if dist(cur, s) >= FAR then
+      -- Across the sea: the nearest to where the crossing (or the
+      -- hearthstone) lands, after everything on this side.
+      local _, how = Route.CrossMinutes(ctx, cur, s, state.hearthUsed)
+      local land = how == "hearth" and ctx.hearth or (type(how) == "table" and how.to) or nil
+      return ORDER_FAR + (land and legMinutes(ctx, land, s) or 0)
+    end
+    return legMinutes(ctx, cur, s)
+  end
   -- The group whose objective was just done: its next objective close by
   -- (PASS_YARDS) comes next, so the area is worked in one pass.
   local pass
@@ -3716,22 +3891,14 @@ function Route.LocalOrder(stops, start, flights, opts)
     local best, bestI, bestD
     for i, s in ipairs(left) do
       if allDone(prereq(s), done) and eligible(s) and (not block or not s.block or s.block == block) then
-        local d = placed(s) and dist(cur, s) or UNPLACED
-        -- Across the sea: the nearest to where the crossing (or the
-        -- hearthstone) lands, after everything on this side.
-        if d >= FAR and d < UNPLACED then
-          local _, how = Route.CrossMinutes(ctx, cur, s, state.hearthUsed)
-          local land = how == "hearth" and ctx.hearth or (type(how) == "table" and how.to) or nil
-          if land then d = FAR + dist(land, s) end
-        end
+        local d = away(s)
         -- A quest 2 or more levels above goes late in its block (the
         -- character may have levelled by then); handing in a complete one,
         -- or working one already started, is never held back.
-        -- (Nor a pick-up for later: it is taken when passing, its work is not planned.)
-        if (s.rel or 0) >= 2 and not s.complete and not s.started and not s.forLater and d < UNPLACED then d = d + Route.LATE_YARDS end
+        if (s.rel or 0) >= 2 and not s.complete and not s.started and not s.forLater and d < ORDER_FAR and placed(cur) then d = d + late end
         if pass and s.kind == "objective" and s.group == pass and (measured(cur, s) or UNPLACED) <= Route.PASS_YARDS then d = 0 end
-        local better = not best or d < bestD
-        if not better and d == bestD then
+        local better = not best or d < bestD - 1e-9
+        if not better and abs(d - bestD) <= 1e-9 then
           if PRIORITY[s.kind] ~= PRIORITY[best.kind] then better = PRIORITY[s.kind] < PRIORITY[best.kind]
           else better = (s.value or 0) > (best.value or 0) end
         end
@@ -3744,8 +3911,8 @@ function Route.LocalOrder(stops, start, flights, opts)
       -- Only waiting on a stop of a later block: take the nearest of any.
       for i, s in ipairs(left) do
         if allDone(prereq(s), done) and eligible(s) then
-          local d = placed(s) and dist(cur, s) or UNPLACED
-          if not best or d < bestD then best, bestI, bestD = s, i, d end
+          local d = away(s)
+          if not best or d < bestD - 1e-9 then best, bestI, bestD = s, i, d end
         end
       end
     end
@@ -3758,35 +3925,42 @@ function Route.LocalOrder(stops, start, flights, opts)
     table.remove(left, bestI)
     for _, w in ipairs(way) do steps[#steps + 1] = w end
     steps[#steps + 1] = { kind = best.kind, stop = best.id }
+    seq[#seq + 1] = best
     done[best.id] = true
     pass = best.kind == "objective" and best.group or nil
     -- (A stop with no place leaves the character where they were, as far as the order knows.)
     if placed(best) then cur = best else cur = landing(way, ctx) or cur end
   end
-  return steps
+  if #passing == 0 then return steps, {} end
+  local full, dropped = attachPassing(seq, passing, start, ctx, prereq)
+  if #full == #seq then return steps, dropped end
+  return stepsFor(full, start, flights, ctx, opts.hearthUsed), dropped
 end
 
 -- The last plan's order, for a plan that keeps it (the character still on
 -- its way): the stops of `stops` in the order of the last plan's steps still
 -- to do (oldSteps), each new stop put in where it adds the least travel,
 -- after what it needs and before what needs it; then the way between them,
--- as in the local order. nil when that order does not hold (a stop before
--- what it needs, a stop with no place before a placed one), and the local
--- order is used instead.
+-- as in the local order. Pick-ups in passing go in afterwards, next to a
+-- stop near them (attachPassing). nil when that order does not hold (a stop
+-- before what it needs, a stop with no place before a placed one), and the
+-- local order is used instead; else the steps and the pick-ups in passing
+-- left out.
 function Route.KeptOrder(stops, oldSteps, start, flights, opts)
   opts = opts or {}
   if type(oldSteps) ~= "table" then return nil end
+  local prereq = prerequisites(stops, true)
+  local passing, others = splitPassing(stops, prereq)
   local byId = {}
-  for _, s in ipairs(stops) do byId[s.id] = s end
+  for _, s in ipairs(others) do byId[s.id] = s end
   local seq, inSeq = {}, {}
   for _, st in ipairs(oldSteps) do
     local s = st.stop and not st.state and byId[st.stop]
     if s and not inSeq[s.id] then seq[#seq + 1] = s; inSeq[s.id] = true end
   end
   if #seq == 0 then return nil end
-  local prereq = prerequisites(stops, true)
   local new = {}
-  for _, s in ipairs(stops) do if not inSeq[s.id] then new[#new + 1] = s end end
+  for _, s in ipairs(others) do if not inSeq[s.id] then new[#new + 1] = s end end
   table.sort(new, function(a, b)
     if KIND_RANK[a.kind] ~= KIND_RANK[b.kind] then return (KIND_RANK[a.kind] or 9) < (KIND_RANK[b.kind] or 9) end
     return a.id < b.id
@@ -3823,17 +3997,8 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
     end
     done[s.id] = true
   end
-  local steps, state, cur = {}, { hearthUsed = opts.hearthUsed or false }, start
-  for _, s in ipairs(seq) do
-    local way = {}
-    local usedBefore = state.hearthUsed
-    if placed(s) or (cur and s.zone) then movement(way, cur, s, flights, ctx, state) end
-    if #steps + #way + 1 > Route.MAX_STEPS then state.hearthUsed = usedBefore break end
-    for _, w in ipairs(way) do steps[#steps + 1] = w end
-    steps[#steps + 1] = { kind = s.kind, stop = s.id }
-    if placed(s) then cur = s else cur = landing(way, ctx) or cur end
-  end
-  return steps
+  local full, dropped = attachPassing(seq, passing, start, ctx, prereq)
+  return stepsFor(full, start, flights, ctx, opts.hearthUsed), dropped
 end
 
 -- Puts the quest steps whose stop has no place after the last quest step
@@ -3889,6 +4054,69 @@ function Route.RepairOrder(steps, stops)
     end
   end
   return out, moved
+end
+
+-- Pick-ups in passing in an order of steps (the AI's): each moves right
+-- next to a stop near it, as attachPassing puts them, or out of the order
+-- when no stop is (start: where the order begins). Returns the steps, how
+-- many moved (another stop before them than in the order given), and the
+-- stops left out.
+function Route.RepairPassing(steps, stops, start, ctx)
+  local list = {}
+  for _, s in pairs(stops) do list[#list + 1] = s end
+  table.sort(list, function(a, b) return a.id < b.id end)
+  local prereq = prerequisites(list, true)
+  local needed = {}
+  for _, st in ipairs(steps) do
+    local s = st.stop and stops[st.stop]
+    if s then for _, id in ipairs(prereq(s)) do needed[id] = true end end
+  end
+  local passing, isPassing, stepOf, rest, seq, prevOf = {}, {}, {}, {}, {}, {}
+  local last = "start"
+  for _, st in ipairs(steps) do
+    local s = st.stop and stops[st.stop]
+    if s and passingOnly(s) and not needed[s.id] then
+      passing[#passing + 1] = s
+      isPassing[s], stepOf[s.id], prevOf[s.id] = true, st, last
+    else
+      rest[#rest + 1] = st
+      if s then seq[#seq + 1] = s end
+    end
+    if s then last = s.id end
+  end
+  if #passing == 0 then return steps, 0, {} end
+  local full, dropped = attachPassing(seq, passing, start, ctx, prereq)
+  local pos = {}
+  for k, s in ipairs(full) do pos[s.id] = k end
+  local atStart, before, after = {}, {}, {}
+  for k, s in ipairs(full) do
+    if isPassing[s] then
+      local a = s.anchor
+      if a == "start" then atStart[#atStart + 1] = s
+      elseif a and pos[a] then
+        local t = k < pos[a] and before or after
+        t[a] = t[a] or {}
+        table.insert(t[a], s)
+      end
+    end
+  end
+  local out = {}
+  local function put(list2) for _, p in ipairs(list2 or {}) do out[#out + 1] = stepOf[p.id] end end
+  put(atStart)
+  for _, st in ipairs(rest) do
+    if st.stop then put(before[st.stop]) end
+    out[#out + 1] = st
+    if st.stop then put(after[st.stop]) end
+  end
+  local moved, prev = 0, "start"
+  for _, st in ipairs(out) do
+    local s = st.stop and stops[st.stop]
+    if s then
+      if isPassing[s] and prevOf[s.id] ~= prev then moved = moved + 1 end
+      prev = s.id
+    end
+  end
+  return out, moved, dropped
 end
 
 -- A group's pick-ups before its first objective: a pick-up of a group that
@@ -4137,6 +4365,12 @@ function Route.CheckAnswer(data, r)
   if unplacedMoved > 0 then dropped["no place: moved last"] = unplacedMoved end
   steps, moved = Route.RepairOrder(steps, r.stops)
   if moved > 0 then dropped["order repaired"] = moved end
+  -- Pick-ups in passing never lead: next to a stop near them, from where the plan was made.
+  local passingMoved, passingOut
+  steps, passingMoved, passingOut = Route.RepairPassing(steps, r.stops, r.at,
+    Route.TimeContext(r.flights, r.speed, nil, r.crossings or {}))
+  if passingMoved > 0 then dropped["passing pick-up moved next to its stop"] = passingMoved end
+  if #passingOut > 0 then dropped["passing pick-up: no stop near, left out"] = #passingOut end
   local out, hearthUsed = {}, false
   for i, st in ipairs(steps) do
     local why = st.kind == "hearth" and Route.HearthProblem(steps, i, r, hearthUsed)
@@ -4157,7 +4391,7 @@ function Route.CheckAnswer(data, r)
   local kept = {}
   for id, why in pairs(leftOut) do kept[#kept + 1] = { stop = id, why = why } end
   table.sort(kept, function(a, b) return a.stop < b.stop end)
-  return out, dropped, kept
+  return out, dropped, kept, passingOut
 end
 
 -- Planning ------------------------------------------------------------------------------
@@ -4232,6 +4466,27 @@ function Route.KeepElsewhere(r, stops)
   local named = {}
   for i = 1, math.min(Route.ELSEWHERE_NAMED, #list) do named[i] = list[i] end
   r.handInElsewhere = { quests = named, n = #list }
+end
+
+-- Pick-ups in passing that no stop of the order is near any more (a
+-- re-sort from where the character stands, or the AI's order): left out of
+-- this route, a later plan may take them again. r.passingDropped = { n,
+-- titles (ELSEWHERE_NAMED at most) }.
+function Route.NotePassingDropped(r, s)
+  local e = r.passingDropped or { n = 0, titles = {} }
+  r.passingDropped = e
+  e.n = (num(e.n) or 0) + 1
+  e.titles = type(e.titles) == "table" and e.titles or {}
+  if #e.titles < Route.ELSEWHERE_NAMED then e.titles[#e.titles + 1] = s.title or ("#" .. tostring(s.q)) end
+end
+
+-- "No longer on the way, left for a later route: Dreadmaul Rock." or nil.
+function Route.PassingDroppedText(r)
+  local e = r and r.passingDropped
+  if type(e) ~= "table" or (num(e.n) or 0) == 0 or type(e.titles) ~= "table" then return nil end
+  local text = table.concat(e.titles, ", ")
+  if e.n > #e.titles then text = text .. " " .. string.format(L.ROUTE_AND_MORE, e.n - #e.titles) end
+  return string.format(L.ROUTE_PASSING_DROPPED, text)
 end
 
 -- "To hand in elsewhere: Zukk'ash Report in Orgrimmar." or nil.
@@ -4833,6 +5088,8 @@ end
 function Route:Plan(localOnly)
   if self.building then return false, L.ROUTE_BUSY end
   if not ns.db then return false, L.PLUGIN_NOT_READY end
+  -- (Asking for a plan is something done: the play time counts from here.)
+  self:MarkActive()
   self.building = true
   local startedAt = GetTime()
   local function step()
@@ -5120,6 +5377,7 @@ function Route:Payload(r)
       crossMax = Route.CROSS_MAX, zoneChangeMinutes = Route.ZONE_CHANGE_MIN, flightBend = Route.FLIGHT_BEND,
       noLinkFactor = Route.NO_LINK_FACTOR, flightTimes = Route.FlightTimes(r), ground = Route.GroundForApp(r) },
     maxSteps = Route.MAX_STEPS, textSteps = Route.TEXT_STEPS,
+    passingYards = Route.PASSING_YARDS, passingMax = Route.PASSING_MAX,
   }
 end
 
@@ -5164,7 +5422,7 @@ function Route:OnResult(res)
     return
   end
   local data = type(res.data) == "table" and res.data or {}
-  local steps, dropped, leftOut = Route.CheckAnswer(data, r)
+  local steps, dropped, leftOut, passingOut = Route.CheckAnswer(data, r)
   if #steps == 0 then
     r.ai = { state = "failed", error = L.ROUTE_EMPTY, failedAt = now(), seconds = seconds }
     self:Changed()
@@ -5224,6 +5482,11 @@ function Route:OnResult(res)
   end
   r.aiWorse = nil
   r.aiRates = { ai = aiRate, own = ownRate }
+  -- A pick-up in passing with no stop of the AI's order near it: out of the plan.
+  for _, s in ipairs(passingOut or {}) do
+    r.stops[s.id] = nil
+    Route.NotePassingDropped(r, s)
+  end
   r.steps = numberSteps(steps)
   r.source, r.model, r.aiAt = "ai", clean(res.model, 80), now()
   r.advice = clean(data.advice, self.ADVICE_MAX)
@@ -5361,6 +5624,7 @@ function Route:Check()
     local wasSkipped = st.state == "skipped" and st.stop ~= nil
     if (not st.state or wasSkipped) and self:StepDone(st, i == cur, log, r) then
       st.state, st.doneAt, st.skippedAt, st.skippedWith = "done", now(), nil, nil
+      st.doneAct, st.doneIdle = Route.PlayCounts()
       if wasSkipped then bringBack(r, st.stop) end
       doneNow[#doneNow + 1] = st
       if i ~= cur and st.stop and not wasSkipped then ahead = true end
@@ -5370,12 +5634,15 @@ function Route:Check()
         if before.stop then break end
         if not before.state then
           before.state, before.doneAt = "done", now()
+          before.doneAct, before.doneIdle = Route.PlayCounts()
           doneNow[#doneNow + 1] = before
         end
       end
     end
   end
   if #doneNow > 0 then
+    -- (Quest progress: play time counts again from now.)
+    self:MarkActive()
     -- A quest step done ahead of the current one (which is still to do): the
     -- player went another way, so the rest is ordered again from here.
     if ahead and cur and not r.steps[cur].state then self:Resort("out of order") end
@@ -5754,7 +6021,8 @@ function Route:AddLooked(r, rows)
         p.giver = row.giver
         local s = stop("pickup", id, row.name, row.level, p)
         s.xp, s.xpEst, s.rel = Route.EstimateXp(row.level, level), true, rel
-        if later then s.forLater = true end
+        -- (For later: in passing, next to where the character stands, as attachPassing puts one.)
+        if later then s.forLater, s.anchor = true, "start" end
         s.passing = true
         found[#found + 1] = { s = s, d = d }
       end
@@ -5791,9 +6059,10 @@ function Route:Tick()
     if onTaxi then self.taxi.on = true elseif self.taxi.on then self:TaxiLanded() end
   end
   if self.lookAt and t >= self.lookAt then self:StartLook() else self:CheckMoved(t) end
-  -- Zone changes on the ground (crossings seen), and the experience gained.
+  -- Zone changes on the ground (crossings seen), the play time and the experience gained.
   self:WatchGround(t)
-  self:TrackXp()
+  self:TrackActive(t)
+  self:TrackXp(true)
   for id, at in pairs(pendingRemoval) do
     if turnedIn[id] then pendingRemoval[id] = nil
     elseif t - at >= self.ABANDON_WAIT then
@@ -5885,7 +6154,8 @@ function Route:Resort(trigger)
     end
   end
   -- (The hearthstone as it is now: it may make a crossing, once in a route.)
-  local order = Route.LocalOrder(stops, here, flights, { hearth = Route.Hearth(), hearthUsed = hearthUsed,
+  -- (Pick-ups in passing next to a stop near them, or near where the character stands now.)
+  local order, passingOut = Route.LocalOrder(stops, here, flights, { hearth = Route.Hearth(), hearthUsed = hearthUsed,
     crossings = r.crossings or {}, speed = r.speed })
   local steps = {}
   for _, st in ipairs(history) do steps[#steps + 1] = st end
@@ -5907,12 +6177,14 @@ function Route:Resort(trigger)
     after[#after + 1] = key
   end
   -- Stops the new order had no room for (MAX_STEPS) wait for the next route.
-  local placedNow, lost = {}, {}
+  -- (A pick-up in passing no stop is near any more: noted as such.)
+  local placedNow, lost, passingGone = {}, {}, {}
   for _, key in ipairs(after) do placedNow[key] = true end
+  for _, s in ipairs(passingOut or {}) do passingGone[s.id] = true end
   for _, s in ipairs(stops) do
     if not placedNow[s.id] then
       r.stops[s.id] = nil
-      lost[s.q] = true
+      if passingGone[s.id] then Route.NotePassingDropped(r, s) else lost[s.q] = true end
     end
   end
   for _ in pairs(lost) do
@@ -7086,7 +7358,13 @@ end
 -- crossing between the two (Route:WatchGround, every second and at a zone
 -- change). Not on a taxi, not across a loading screen (Route:GroundReset),
 -- not after more than SEEN_JUMP yards or SEEN_GAP seconds since the last
--- reading (a hearthstone, boat, portal or death). Kept in the character's
+-- reading (a hearthstone, boat, portal or death). Each of the two places
+-- must be on a map of the zone it was read in (Route.Here reads the map
+-- and place, and the zone's name, apart: a teleport or a landing can show
+-- the new zone's name with the old place, or the other way round, for a
+-- moment). Then it waits (groundPending): kept once a reading at least
+-- SEEN_HOLD seconds later, within SEEN_GAP, shows no jump of more than
+-- SEEN_JUMP yards from it; dropped otherwise. Kept in the character's
 -- saved data (crossingsSeen: { za, na, zb, nb: the zones' map ids and names;
 -- c, a, b: the two places (m, x, y, wx, wy); at; n: times seen }), the last
 -- SEEN_KEPT, one per two zones within SEEN_SAME yards. Only with ground data
@@ -7094,20 +7372,37 @@ end
 function Route:WatchGround(t)
   if type(ns.GroundData) ~= "table" then return end
   t = t or GetTime()
-  if UnitOnTaxi and safe(UnitOnTaxi, "player") then self.groundLast = nil return end
+  if UnitOnTaxi and safe(UnitOnTaxi, "player") then self.groundLast, self.groundPending = nil, nil return end
   local here = Route.Here()
   local z = zoneIdOf(here)
-  if not (z and here.c and here.wx) then self.groundLast = nil return end
+  if not (z and here.c and here.wx) then self.groundLast, self.groundPending = nil, nil return end
+  -- Crossings seen waiting for a reading after them.
+  local waiting = {}
+  for _, p in ipairs(self.groundPending or {}) do
+    if here.c ~= p.b.c or hyp(p.b, here) > Route.SEEN_JUMP or t - p.t > Route.SEEN_GAP then
+      self.seenRefused = (self.seenRefused or 0) + 1
+    elseif t - p.t >= Route.SEEN_HOLD then
+      self:RecordCrossing(p.a, p.za, p.b, p.zb)
+    else
+      waiting[#waiting + 1] = p
+    end
+  end
+  self.groundPending = #waiting > 0 and waiting or nil
   local last = self.groundLast
   self.groundLast = { t = t, place = here, z = z }
   if not last or last.z == z then return end
   if t - last.t > Route.SEEN_GAP or last.place.c ~= here.c or hyp(last.place, here) > Route.SEEN_JUMP then return end
-  self:RecordCrossing(last.place, last.z, here, z)
+  if zoneMapOf(last.place.map) ~= last.z or zoneMapOf(here.map) ~= z then
+    self.seenRefused = (self.seenRefused or 0) + 1
+    return
+  end
+  self.groundPending = self.groundPending or {}
+  table.insert(self.groundPending, { a = last.place, za = last.z, b = here, zb = z, t = t })
 end
 
--- A loading screen: the next reading starts afresh.
+-- A loading screen: the next reading starts afresh (a crossing still waiting is dropped).
 function Route:GroundReset()
-  self.groundLast = nil
+  self.groundLast, self.groundPending = nil, nil
 end
 
 -- Keeps a crossing seen from place a (zone za) to place b (zone zb). Returns
@@ -7134,7 +7429,8 @@ function Route:RecordCrossing(a, za, b, zb)
 end
 
 -- "Badlands -> Riverglades: 35 yd from the data's", "...: 420 yd from the
--- data's, added" or "...: not in the data, added", one line per crossing seen.
+-- data's, added" or "...: not in the data, added", one line per crossing
+-- seen; then those dropped as not believable (Route.PruneSeen).
 function Route.CrossingsSeenLines()
   local g = Route.Ground()
   local out = {}
@@ -7149,35 +7445,140 @@ function Route.CrossingsSeenLines()
       out[#out + 1] = line
     end
   end
+  for _, line in ipairs(Route.seenDropped) do out[#out + 1] = line end
   return out
 end
 
--- The experience really gained since the plan was made (r.xpReal, kept
--- with the plan, so a reload keeps it: { since, xp gained, sec played, and
--- the last reading: at, cur, max, level }), read at PLAYER_XP_UPDATE and
--- every second (Route:TrackXp). A level gained counts the rest of the old
--- level and what is into the new one; a gap over PACE_GAP_MIN between two
--- readings (logged out) is not played time.
 local function xpNow()
   return num(safe(UnitXP, "player")), num(safe(UnitXPMax, "player")), num(safe(UnitLevel, "player"))
 end
 
+-- Play time -----------------------------------------------------------------------------
+-- Idle time is not play time: the pace and the experience per hour count
+-- only the seconds played. A count kept per character in its saved data
+-- (activity = { sec played, idle seconds, at: the last count }), so a
+-- reload keeps it; every second (Route:Tick) the seconds since the last
+-- count go to one or the other. Idle: the game marks the character AFK, or
+-- for more than IDLE_AFTER seconds the character has not moved more than
+-- IDLE_YARDS, fought, gained experience or made quest progress (an
+-- objective, a step checked off, a quest picked up or handed in, a plan
+-- asked for). From the moment one of those happens it counts again. When
+-- the detector trips, the seconds counted as played since the last of them
+-- (IDLE_AFTER at most) move to idle: the quiet before it was idle too. They
+-- never reach back past that last activity, and a step checked off or a
+-- plan made is one, so the counts stored then (the pace's doneAct, xpReal's
+-- start) never lose seconds from before them. On a taxi it is never idle.
+-- Seconds between two counts longer than ACTIVE_GAP (logged out) count as
+-- neither.
+Route.IDLE_AFTER = 120        -- seconds with nothing done: idle from then on (a short look at the map, the bags or the chat is still play)
+Route.IDLE_YARDS = 5          -- yards moved that count as moving (turning on the spot does not)
+Route.ACTIVE_GAP = 60         -- seconds between two counts: longer counts nothing (a loading screen or a reload is shorter)
+
+local function activity()
+  local data = charData()
+  if not data then return nil end
+  if type(data.activity) ~= "table" then data.activity = { sec = 0, idle = 0 } end
+  return data.activity
+end
+
+-- The seconds played and idle so far (the character's counts), or nil.
+function Route.PlayCounts()
+  local a = activity()
+  if not a then return nil end
+  return num(a.sec) or 0, num(a.idle) or 0
+end
+
+-- Something the character did: play time counts again from now.
+function Route:MarkActive()
+  self.activeAt = GetTime()
+  self.quietPlayed = 0
+end
+
+-- Every second (and with the experience): adds the seconds since the last
+-- count to the time played, or to the idle time.
+function Route:TrackActive(t)
+  local a = activity()
+  if not a then return end
+  t = t or GetTime()
+  local before = self.activeAt
+  local onTaxi = UnitOnTaxi and safe(UnitOnTaxi, "player") and true or false
+  local here = Route.Here()
+  if placed(here) then
+    local p = self.activePlace
+    if not p or dist(p, here) > Route.IDLE_YARDS then
+      if p then self.activeAt = t end
+      self.activePlace = here
+    end
+  end
+  local fighting = UnitAffectingCombat and safe(UnitAffectingCombat, "player") and true or false
+  local xp, _, level = xpNow()
+  if xp and num(self.activeXp) and (xp ~= self.activeXp or level ~= self.activeLevel) then self.activeAt = t end
+  self.activeXp, self.activeLevel = xp, level
+  local afk = UnitIsAFK and safe(UnitIsAFK, "player") and true or false
+  -- (Back from AFK: counts again from now.)
+  if self.wasAfk and not afk then self.activeAt = t end
+  self.wasAfk = afk
+  if onTaxi or fighting or not self.activeAt then self.activeAt = t end
+  -- (Something done this second: the quiet since the last activity starts again.)
+  local fresh = self.activeAt ~= before
+  if fresh then self.quietPlayed = 0 end
+  local idle = not onTaxi and (afk or t - self.activeAt > Route.IDLE_AFTER)
+  local tripped = idle and not self.idleNow
+  self.idleNow = idle
+  local wall = now()
+  local gap = wall - (num(a.at) or wall)
+  a.at = wall
+  if tripped then
+    -- The detector trips: the quiet seconds counted as played since the
+    -- last activity (IDLE_AFTER at most) were idle too.
+    local m = math.min(num(self.quietPlayed) or 0, Route.IDLE_AFTER, num(a.sec) or 0)
+    if m > 0 then a.sec, a.idle = a.sec - m, (num(a.idle) or 0) + m end
+    self.quietPlayed = 0
+  end
+  if gap <= 0 or gap > Route.ACTIVE_GAP then return end
+  if idle then
+    a.idle = (num(a.idle) or 0) + gap
+  else
+    a.sec = (num(a.sec) or 0) + gap
+    if not fresh then self.quietPlayed = (num(self.quietPlayed) or 0) + gap end
+  end
+end
+
+-- The experience really gained since the plan was made (r.xpReal, kept
+-- with the plan, so a reload keeps it: { since, xp gained, sec played,
+-- idle seconds left out, and the last reading: at, cur, max, level, act and
+-- idleAt (the play time counts then) }), read at PLAYER_XP_UPDATE and every
+-- second (Route:TrackXp). A level gained counts the rest of the old level
+-- and what is into the new one. Only the time played counts
+-- (Route:TrackActive): idle time and time logged out do not.
 function Route.XpStart()
   local t = now()
   local xp, max, level = xpNow()
-  return { since = t, xp = 0, sec = 0, at = t, cur = xp, max = max, level = level }
+  -- (From here the idle detector's move never takes seconds from before this start.)
+  Route:MarkActive()
+  local act, idle = Route.PlayCounts()
+  return { since = t, xp = 0, sec = 0, idle = 0, at = t, cur = xp, max = max, level = level, act = act, idleAt = idle }
 end
 
-function Route:TrackXp()
+-- tracked: the play time was counted this second already (Route:Tick).
+function Route:TrackXp(tracked)
+  if not tracked then self:TrackActive() end
   local r = self:Current()
   if not r then return end
   local x = r.xpReal
   -- (A plan made before this was kept: from now.)
   if type(x) ~= "table" then r.xpReal = Route.XpStart() return end
   local t = now()
-  local gap = t - (num(x.at) or t)
-  if gap > 0 and gap <= Route.PACE_GAP_MIN * 60 then x.sec = (num(x.sec) or 0) + gap end
   x.at = t
+  -- (A plan from before the play time was counted: from now on. Seconds the
+  -- idle detector moved from played to idle come off here too: they were
+  -- counted since the last activity, after this plan was made.)
+  local act, idle = Route.PlayCounts()
+  if act then
+    if num(x.act) then x.sec = math.max(0, (num(x.sec) or 0) + act - x.act) end
+    if num(x.idleAt) and idle >= x.idleAt then x.idle = (num(x.idle) or 0) + idle - x.idleAt end
+    x.act, x.idleAt = act, idle
+  end
   local xp, max, level = xpNow()
   if not (xp and max and level) then return end
   if num(x.cur) and num(x.max) and num(x.level) then
@@ -7189,15 +7590,15 @@ function Route:TrackXp()
   x.cur, x.max, x.level = xp, max, level
 end
 
--- "since 18:19: 9,850 xp in 21 min, 28,140 xp/h (plan 24,219)" (the rate
--- once a minute is played), or nil.
+-- "since 18:19: 9,850 xp in 21 min played, 12 min idle left out, 28,140
+-- xp/h (plan 24,219)" (the rate once a minute is played), or nil.
 function Route.XpRealText(r)
   local x = r and r.xpReal
   if type(x) ~= "table" or not num(x.since) then return nil end
   local xp, sec = num(x.xp) or 0, num(x.sec) or 0
   local rate = sec >= 60 and string.format(", %s xp/h", thousands(xp * 3600 / sec)) or ""
-  return string.format("since %s: %s xp in %d min%s (plan %s)", date("%H:%M", x.since), thousands(xp), floor(sec / 60 + 0.5), rate,
-    thousands(num(r.xpPerHour) or 0))
+  return string.format("since %s: %s xp in %d min played, %d min idle left out%s (plan %s)", date("%H:%M", x.since), thousands(xp),
+    floor(sec / 60 + 0.5), floor((num(x.idle) or 0) / 60 + 0.5), rate, thousands(num(r.xpPerHour) or 0))
 end
 
 -- The zones of an order of steps in turn, from where the plan started,
@@ -7259,12 +7660,17 @@ end
 
 -- The pace: the quest steps checked off since the plan was made, in the
 -- order they were, each against the one before: the real minutes between
--- the two (doneAt) and the model's; a gap over PACE_GAP_MIN is a break, not
--- timed. Returns the summary ("9 steps timed: real 51 min, model 37 min
--- (1.38x), 1 gap skipped") and the last PACE_KEPT steps, one line each,
--- with how the model takes the leg (paceModel), whether it changes zone, and
--- whether a flight was really flown in between ("o850 Kolkar Leaders: real
--- 4.0 min, model 3.1 min, ground, zone change").
+-- the two and the model's. Real: the time played between them (the play
+-- time counts stored when each was done, doneAct and doneIdle: idle time
+-- left out, Route:TrackActive); for a step done before those were kept, the
+-- clock (doneAt). A gap over PACE_GAP_MIN neither played nor idle (logged
+-- out; by the clock for the older steps) is a break, not timed. Returns the
+-- summary ("9 steps timed: real 51 min, model 37 min (1.38x), 1 gap
+-- skipped, 20 min idle left out") and the last PACE_KEPT steps, one line
+-- each, with how the model takes the leg (paceModel), whether it changes
+-- zone, whether a flight was really flown in between, and the idle time
+-- left out ("o850 Kolkar Leaders: real 4.0 min, model 3.1 min, ground,
+-- zone change, idle 20.0 min left out").
 function Route.Pace(r)
   local done = {}
   local planned = num(r.plannedAt) or 0
@@ -7277,26 +7683,66 @@ function Route.Pace(r)
     return a < b
   end)
   local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
-  local lines, n, real, model, gaps = {}, 0, 0, 0, 0
+  local lines, n, real, model, gaps, idleAll, byPlay = {}, 0, 0, 0, 0, 0, false
   for k = 2, #done do
     local i, j = done[k - 1], done[k]
-    local seconds = r.steps[j].doneAt - r.steps[i].doneAt
-    if seconds > Route.PACE_GAP_MIN * 60 then
+    local si, sj = r.steps[i], r.steps[j]
+    local clock = sj.doneAt - si.doneAt
+    local seconds, idle, untimed = clock, nil, clock
+    if num(si.doneAct) and num(sj.doneAct) and sj.doneAct >= si.doneAct then
+      seconds = sj.doneAct - si.doneAct
+      idle = math.max(0, (num(sj.doneIdle) or 0) - (num(si.doneIdle) or 0))
+      untimed = clock - seconds - idle
+    end
+    if untimed > Route.PACE_GAP_MIN * 60 then
       gaps = gaps + 1
     else
       local m, way = paceModel(r, ctx, i, j)
-      local s, from = r.stops[r.steps[j].stop], r.stops[r.steps[i].stop]
+      local s, from = r.stops[sj.stop], r.stops[si.stop]
       n, real, model = n + 1, real + seconds / 60, model + m
+      if idle then byPlay, idleAll = true, idleAll + idle end
       local zone = from.zone and s.zone and from.zone ~= s.zone
-      lines[#lines + 1] = string.format("%s %s: real %.1f min, model %.1f min, %s%s%s", s.id, tostring(s.title or "?"), seconds / 60, m,
-        way, zone and ", zone change" or "", flownBetween(r.steps[i].doneAt, r.steps[j].doneAt) and ", flight flown" or "")
+      lines[#lines + 1] = string.format("%s %s: real %.1f min, model %.1f min, %s%s%s%s", s.id, tostring(s.title or "?"), seconds / 60, m,
+        way, zone and ", zone change" or "", flownBetween(si.doneAt, sj.doneAt) and ", flight flown" or "",
+        (idle or 0) > 0 and string.format(", idle %.1f min left out", idle / 60) or "")
     end
   end
   while #lines > Route.PACE_KEPT do table.remove(lines, 1) end
   local skipped = string.format("%d gap%s skipped", gaps, gaps == 1 and "" or "s")
+  if byPlay then skipped = skipped .. string.format(", %d min idle left out", floor(idleAll / 60 + 0.5)) end
   if n == 0 then return "no steps timed yet, " .. skipped, lines end
   return string.format("%d step%s timed: real %d min, model %d min (%.2fx), %s", n, n == 1 and "" or "s", floor(real + 0.5),
     floor(model + 0.5), model > 0 and real / model or 0, skipped), lines
+end
+
+-- The next NEXT_STEPS steps still to do, one line each, for /ia datos:
+-- which stop pulls the route where. "5 pickup 3821 Dreadmaul Rock, Badlands,
+-- block 1, for later, next to t7728" (a pick-up in passing: what it stands
+-- next to, attachPassing; "the start" is where the order began), "6 fly 74
+-- > 21", "7 travel Badlands".
+Route.NEXT_STEPS = 10
+function Route.NextStepsLines(r)
+  local out = {}
+  for i, st in ipairs(type(r) == "table" and type(r.steps) == "table" and r.steps or {}) do
+    if not st.state then
+      local s = st.stop and r.stops[st.stop]
+      local line
+      if s then
+        line = string.format("%d %s %s %s, %s, block %s", i, tostring(st.kind), tostring(s.q), tostring(s.title or "?"), tostring(s.zone or "?"),
+          tostring(s.block or "-"))
+        if passingOnly(s) then
+          local anchor = s.anchor == "start" and "the start" or tostring(s.anchor or "?")
+          line = line .. string.format(", %s, next to %s", s.forLater and "for later" or "work elsewhere", anchor)
+        end
+      elseif st.kind == "fly" then line = string.format("%d fly %s > %s", i, tostring(st.from), tostring(st.to))
+      elseif st.kind == "travel" then line = string.format("%d travel %s", i, tostring(st.zone or "?"))
+      elseif st.kind == "cross" then line = string.format("%d cross %s", i, tostring(st.crossing))
+      else line = string.format("%d %s", i, tostring(st.kind)) end
+      out[#out + 1] = line
+      if #out >= Route.NEXT_STEPS then break end
+    end
+  end
+  return out
 end
 
 -- Diagnostics: for /ia datos (Collect:Snapshot) and /ia status.
@@ -7317,7 +7763,8 @@ function Route:Diagnostics()
   local seen = Route.CrossingsSeenLines()
   if #seen > 0 then d.crossingsSeen = seen end
   if not r then d.plan = "none" return d end
-  -- The experience really gained since the plan, against its own rate.
+  -- The experience really gained since the plan, against its own rate (read now).
+  self:TrackXp(true)
   d.xpReal = Route.XpRealText(r)
   -- The zones of the order in use, and the AI's against the route's own.
   d.zonePath, d.zoneChanges = Route.ZonePath(r)
@@ -7325,6 +7772,13 @@ function Route:Diagnostics()
   if type(z) == "table" then
     d.aiZoneChanges = string.format("AI %d, route's own %d%s", num(z.ai) or 0, num(z.own) or 0, z.refused and ": route's own used" or "")
   end
+  -- The next steps still to do: which stop pulls the route where.
+  local nextSteps = Route.NextStepsLines(r)
+  if #nextSteps > 0 then d.nextSteps = nextSteps end
+  -- The play time: seconds played and idle so far (Route:TrackActive).
+  local played, idle = Route.PlayCounts()
+  if played then d.playTime = string.format("%d min played, %d min idle%s", floor(played / 60 + 0.5), floor(idle / 60 + 0.5),
+    self.idleNow and ", idle now" or "") end
   -- The pace of the steps checked off against the model.
   d.pace, d.paceSteps = Route.Pace(r)
   if #d.paceSteps == 0 then d.paceSteps = nil end
@@ -7601,7 +8055,8 @@ if events then
   for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_LOG_UPDATE",
                        "PLAYER_LEVEL_UP", "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED_INDOORS",
                        "HEARTHSTONE_BOUND", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "USER_WAYPOINT_UPDATED",
-                       "PLAYER_XP_UPDATE", "LOADING_SCREEN_ENABLED", "PLAYER_ENTERING_WORLD" }) do
+                       "PLAYER_XP_UPDATE", "LOADING_SCREEN_ENABLED", "PLAYER_ENTERING_WORLD", "QUEST_WATCH_UPDATE",
+                       "UNIT_QUEST_LOG_CHANGED" }) do
     pcall(events.RegisterEvent, events, e)
   end
   local elapsed = 0
@@ -7617,11 +8072,14 @@ if events then
         if not ok then Route.lastError = tostring(err):sub(1, 120) end
       end)
       pcall(Route.UpdateWaypoint, Route)
+      -- (Crossings seen that are not believable: out of the saved data.)
+      pcall(Route.PruneSeen)
       return
     end
     if not ns.db then return end
     local ok, err = pcall(function()
       if event == "QUEST_TURNED_IN" then
+        Route:MarkActive()
         if num(arg1) then turnedIn[arg1] = true; pendingRemoval[arg1] = nil end
         Route:OnTurnedIn(arg1)
         Route:Check()
@@ -7630,7 +8088,11 @@ if events then
       elseif event == "PLAYER_LEVEL_UP" then
         Route:OnLogChanged(arg1)
       elseif event == "QUEST_ACCEPTED" or event == "QUEST_LOG_UPDATE" then
+        if event == "QUEST_ACCEPTED" then Route:MarkActive() end
         Route:OnLogChanged()
+      elseif event == "QUEST_WATCH_UPDATE" or (event == "UNIT_QUEST_LOG_CHANGED" and arg1 == "player") then
+        -- (Quest progress: play time counts again from now.)
+        Route:MarkActive()
       elseif event == "USER_WAYPOINT_UPDATED" then
         -- The game's waypoint changed: seen at once (the route's own clearing excepted).
         if not Route.clearing then Route:UpdateWaypoint() end

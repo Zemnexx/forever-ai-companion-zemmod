@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.17.0 (addon 1.23.0)
+## 2.17.0 (addon 1.23.1)
 
 The Armory's addon 0.10.0: rotation numbers follow the game's own tooltips, including hotfixes and patches.
 
@@ -16,6 +16,21 @@ Tested against a stand-in only. Not known yet:
 - how the "Checked against your tooltips" section reads for a real character.
 
 Some combat rules never appear in a tooltip: the attack table, armor, glancing blows and proc rates. Those stay the original game's values in the simulator.
+
+### Fixed (addon 1.23.1, from the next data out of the game)
+
+- **The route no longer pulls you out of a zone for a quest kept "for later".** In the game, the route kept sending the player from Searing Gorge to Kargath in the Badlands, with complete work waiting in Searing Gorge. The step was the pick-up of a quest 3 levels above the level limit, kept "for later" because the plan was made near its giver. After the player moved on, it still counted as a destination of its own. Every re-sort put it first again: the stop's place in the order, set when the plan was made, ranked it ahead of the Searing Gorge work.
+  - A pick-up in passing (for later, or with its work on another continent) now never leads the order. It goes right before or after a stop of the order within 400 yards in the same zone, wherever it adds the least. One with no such stop left is dropped and named in the notes ("No longer on the way, left for a later route"). This applies to the route's own order, the re-sort, a kept order and the AI's order, in the addon and in the app.
+  - The planner also keeps such a pick-up only when its anchor is in the same zone.
+- **The re-sort orders by the route's time estimate.** It used to take the nearest stop in a straight line. It now uses the same minutes as the planner: the way through the zone crossings, a flight when quicker, 2 minutes for a zone change. A stop in the next zone that is only a little nearer no longer wins, so the order stops bouncing between zones. The rule that puts quests 2 or more levels above late now counts in minutes at your speed.
+- **A false zone crossing is no longer recorded.** "Searing Gorge -> Stranglethorn Vale" was recorded, most likely at the hearthstone to Booty Bay. For a moment, the zone's name and the position came from different places. A crossing is now kept only when both points are on their own zone's map and the next reading, 2 seconds later, shows no jump. Saved crossings that fail these checks are removed, including that one.
+- **Idle time is left out of the measurements.** The player is often AFK between quests, and the timings counted that as play. You count as idle when the game marks you AFK, or after 2 minutes without moving, fighting, or gaining experience or quest progress; those 2 minutes are then counted as idle too. Flights always count as play. The step timings (`pace`) and your real experience per hour (`xpReal`) now use only the time played, and say how much idle time they left out.
+- `/ia datos`:
+  - `nextSteps`: the next 10 steps with their zone and place in the order, and for a pick-up in passing, the stop it goes with.
+  - `playTime`: time played and idle.
+  - Saved crossings that were dropped.
+
+Tested against a stand-in only. In a stand-in copy of the owner's case, the hand-in in the same zone now comes before the pick-up across the border. Not known yet: whether 2 minutes is the right wait before idle, and how the time spent collecting quest items compares with the route's estimate once idle time is left out.
 
 ## 2.16.0 (addon 1.23.0)
 
