@@ -82,6 +82,7 @@ function RouteUI:ViewData()
     return d
   end
   d.source = Route:SourceText(r)
+  d.steer = Route:SteerText(r)
   d.stale = Route:StaleText(r)
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
@@ -205,10 +206,46 @@ function RouteUI:BuildView()
   planLocal:SetScript("OnClick", function() RouteUI:Say(select(2, Route:Plan(true))) end)
   K.tooltip(planLocal, L.ROUTE_PLAN_LOCAL, L.ROUTE_PLAN_LOCAL_TIP)
 
+  -- Steering the route: one line of the player's own words for the AI,
+  -- under the title, always in view (Route:SetNotes). Saved per character
+  -- on Enter or when the box is left; it applies from the next plan. A hint
+  -- inside while it is empty, and a button that clears it.
+  local steerLabel = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  steerLabel:SetPoint("LEFT", v, "TOPLEFT", 16, -46)
+  steerLabel:SetText(L.ROUTE_STEER_LABEL)
+  local steerClear = K.linkButton(v, "x", 22, 20)
+  steerClear:SetPoint("TOPRIGHT", -12, -36)
+  K.tooltip(steerClear, L.ROUTE_STEER_CLEAR)
+  local steerBox = CreateFrame("EditBox", "ForeverAICompanionRouteSteer", v, "InputBoxTemplate")
+  steerBox:SetHeight(20)
+  steerBox:SetPoint("LEFT", steerLabel, "RIGHT", 12, 0)
+  steerBox:SetPoint("RIGHT", steerClear, "LEFT", -6, 0)
+  steerBox:SetAutoFocus(false)
+  steerBox:SetMaxLetters(Route.NOTES_MAX)
+  K.tooltip(steerBox, L.ROUTE_STEER_TITLE, L.ROUTE_STEER_TIP)
+  local steerHint = steerBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  steerHint:SetPoint("LEFT", steerBox, "LEFT", 2, 0)
+  steerHint:SetPoint("RIGHT", steerBox, "RIGHT", -4, 0)
+  steerHint:SetJustifyH("LEFT")
+  if steerHint.SetWordWrap then steerHint:SetWordWrap(false) end
+  steerHint:SetText(L.ROUTE_STEER_HINT)
+  steerBox:SetScript("OnEnterPressed", function(box) RouteUI:SaveSteer(box:GetText()); box:ClearFocus() end)
+  steerBox:SetScript("OnEscapePressed", function(box) box:SetText(Route:Notes() or ""); box:ClearFocus() end)
+  steerBox:SetScript("OnEditFocusLost", function(box) RouteUI:SaveSteer(box:GetText()) end)
+  steerBox:SetScript("OnEditFocusGained", function() steerHint:Hide() end)
+  steerBox:SetScript("OnTextChanged", function() RouteUI:UpdateSteerHint() end)
+  steerClear:SetScript("OnClick", function() steerBox:SetText(""); RouteUI:SaveSteer(""); steerBox:ClearFocus() end)
+
   local source = v:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  source:SetPoint("TOPLEFT", 16, -36)
+  source:SetPoint("TOPLEFT", 16, -62)
   source:SetPoint("RIGHT", -14, 0)
   source:SetJustifyH("LEFT")
+  -- What the steering does in this plan (Route:SteerText), when there is any.
+  local steered = v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  steered:SetPoint("TOPLEFT", source, "BOTTOMLEFT", 0, -4)
+  steered:SetPoint("RIGHT", -14, 0)
+  steered:SetJustifyH("LEFT")
+  steered:Hide()
   -- Out of date, or the route is done: shown with the notes folded too.
   local stale = v:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   stale:SetPoint("TOPLEFT", source, "BOTTOMLEFT", 0, -4)
@@ -299,6 +336,7 @@ function RouteUI:BuildView()
   self.view = v
   self.viewParts = {
     title = title, source = source, stale = stale, advice = advice, zones = zones, leftOut = leftOut, empty = empty,
+    steerLabel = steerLabel, steerBox = steerBox, steerHint = steerHint, steerClear = steerClear, steered = steered,
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
@@ -506,6 +544,21 @@ function RouteUI:RefreshView()
   local p = self.viewParts
   local d = self:ViewData()
   p.source:SetText(d.source or "")
+  -- The steering: the box shows the notes kept (not while the player types),
+  -- and its line goes under the source line, the rest under it.
+  local box = p.steerBox
+  local typing = box.HasFocus and box:HasFocus()
+  if not typing and box:GetText() ~= (Route:Notes() or "") then box:SetText(Route:Notes() or "") end
+  self:UpdateSteerHint()
+  p.steered:SetText(d.steer or "")
+  p.steered:SetShown(d.steer ~= nil)
+  local under = d.steer and p.steered or p.source
+  if p.staleUnder ~= under then
+    p.staleUnder = under
+    p.stale:ClearAllPoints()
+    p.stale:SetPoint("TOPLEFT", under, "BOTTOMLEFT", 0, -4)
+    p.stale:SetPoint("RIGHT", -14, 0)
+  end
   -- Out of date first (it already says to plan again), else "Route complete!".
   p.stale:SetText((d.stale and (STALE_COLOR .. d.stale .. "|r")) or (d.finished and ("|cffffffff" .. d.finished .. "|r")) or "")
   self:LayoutNotes(d)
@@ -588,6 +641,27 @@ function RouteUI:ShowOnMap(n)
   local state = Route:PointAt(n)
   self:Say(L[MAP_MESSAGES[state] or "ROUTE_MAP_NOT_SET"])
   return state
+end
+
+-- The steering's notes as the player typed them: kept cleaned
+-- (Route:SetNotes), shown so in the box; a change applies from the next plan.
+function RouteUI:SaveSteer(text)
+  local notes, changed = Route:SetNotes(text)
+  local p = self.viewParts
+  if p and p.steerBox and p.steerBox:GetText() ~= (notes or "") then p.steerBox:SetText(notes or "") end
+  if changed then self:Say(L.ROUTE_OPT_NEXT_PLAN) end
+  self:UpdateSteerHint()
+  self:RefreshView()
+  return notes, changed
+end
+
+-- The hint inside the box: only while it is empty and not being typed in.
+function RouteUI:UpdateSteerHint()
+  local p = self.viewParts
+  if not (p and p.steerBox and p.steerHint) then return end
+  local box = p.steerBox
+  local typing = box.HasFocus and box:HasFocus()
+  p.steerHint:SetShown((box:GetText() or "") == "" and not typing)
 end
 
 -- "Hardest quests: my level +2" / "...: any level".

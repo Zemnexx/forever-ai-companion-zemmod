@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.18.0 (addon 1.24.0)
+
+### Added
+
+- **Steer the route.** The AI Quest Route view has a new box under its title, "Steer the route" (Spanish: "Orientar la ruta"). You tell the route which zones to avoid or stay in, which quests to skip, how long you will play, or what to do first: "Avoid Blasted Lands, it's highly contested right now", "Stay in Searing Gorge", "I have 45 minutes". It is saved for your character and applies from the next plan until you change or clear it.
+  - **The AI turns your words into rules, and code applies them.** With your steering, the AI answers with a few rules besides its order: zones to avoid, zones to stay within, quests to skip, minutes to plan for. It also writes one sentence on how it applied them, shown in the view ("Steering: Avoiding Blasted Lands. The route can't see other players."). Zone names and quest ids are checked against the request, and anything else is dropped.
+  - **The rules hold everywhere.** Stops they exclude leave the AI's order and the route's own order alike, so the check that refuses a worse AI order compares like with like. Before, avoiding a zone would have made the AI's order look worse and brought the route's own order, with that zone, back. The rules also apply to later plans, re-sorts, quests picked up on the way, "Zones ahead" and "Not in this route", until the steering changes. "I have 45 minutes" plans 45 minutes instead of two hours.
+  - **What a route can't do is said, not pretended.** Steering about other players or the world is acknowledged in the AI's sentence as something a route can't act on.
+  - Quests left out by your steering are counted in the view ("4 by your steering"). A complete quest whose hand-in is excluded shows under "To hand in elsewhere".
+  - **New steering needs the AI once.** Until an AI answer has turned it into rules, the view says "Your steering needs the AI: the route below doesn't use it yet". That happens after an error, a timeout, Test mode, or a plan made without the AI. Rules made for the same words are reused and sent back to the AI, so the route doesn't change its mind between answers.
+  - `/ia datos`: `playerNotes`, `steer` (the rules in use, and anything dropped), `steerApplied` (how many stops they removed from the AI's order, the route's own order and the pool).
+
+Tested against a stand-in only. Not known yet:
+- whether the hint inside the empty box fits at the window's size in the game (it is cut with "..." when it doesn't);
+- how each AI phrases its rules for real steering.
+
+Quests in an avoided zone still count toward the 150 quests the route reads per continent, so strict steering can leave the pool smaller.
+
 ## 2.17.0 (addon 1.23.1)
 
 The Armory's addon 0.10.0: rotation numbers follow the game's own tooltips, including hotfixes and patches.

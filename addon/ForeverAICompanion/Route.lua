@@ -186,6 +186,154 @@ function Route:Current()
   return type(r) == "table" and type(r.steps) == "table" and r or nil
 end
 
+-- Steering the route ---------------------------------------------------------------
+-- The player's own words for the route ("Avoid Blasted Lands", "I have 45
+-- minutes"), per character (routeNotes), sent to the AI with every plan
+-- ("playerNotes"). The AI turns them into rules, the steer: { avoidZones,
+-- onlyZones (zone names), avoidQuests (quest ids), horizonMinutes, applied
+-- (its sentence on how it applied them), dropped (what the checks dropped) }.
+-- Code checks it (Route.ValidateSteer) and applies it everywhere
+-- (Route.SteerWhy): the pool, the route's own order, the AI's, the re-sort,
+-- "Zones ahead". Kept per character with the notes it was made for
+-- (routeSteer = { notes, steer }), so every plan with the same notes uses
+-- it; new notes wait for the AI's next answer.
+Route.NOTES_MAX = 250           -- characters of the notes
+Route.STEER_MIN_MINUTES = 15    -- the play time the notes may set: at least...
+Route.STEER_MAX_MINUTES = 240   -- ...and at most
+Route.STEER_LIST_MAX = 20       -- zones or quests in one of the steer's lists at most
+
+-- The notes as they are kept and sent: the game's escape sequences ("|c",
+-- "|r", links, textures) and control characters out, spaces collapsed,
+-- NOTES_MAX characters at most (never cutting a letter in two). nil when
+-- nothing is left.
+function Route.CleanNotes(text)
+  if type(text) ~= "string" then return nil end
+  local t = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|H.-|h(.-)|h", "%1"):gsub("|[TA].-|[ta]", "")
+  t = t:gsub("|n", " "):gsub("|", ""):gsub("%c", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  -- Characters, not bytes: a UTF-8 letter is one, whatever its length.
+  local count, cut = 0, nil
+  for pos in t:gmatch("()[^\128-\191]") do
+    count = count + 1
+    if count > Route.NOTES_MAX then cut = pos break end
+  end
+  if cut then t = t:sub(1, cut - 1):gsub(" $", "") end
+  if t == "" then return nil end
+  return t
+end
+
+-- The notes of this character, or nil.
+function Route:Notes()
+  local data = charData()
+  local n = data and data.routeNotes
+  return type(n) == "string" and n ~= "" and n or nil
+end
+
+-- Keeps the notes (cleaned; nil or empty removes them). Returns the notes
+-- kept and whether they changed. They apply from the next plan.
+function Route:SetNotes(text)
+  local data = charData()
+  if not data then return nil, false end
+  local n = Route.CleanNotes(text)
+  local changed = n ~= self:Notes()
+  data.routeNotes = n
+  if changed then self:Changed() end
+  return n, changed
+end
+
+-- The steer worked out for exactly these notes, or nil.
+function Route:SteerFor(notes)
+  local data = charData()
+  local e = data and data.routeSteer
+  if type(notes) ~= "string" or type(e) ~= "table" or e.notes ~= notes or type(e.steer) ~= "table" then return nil end
+  return e.steer
+end
+
+-- Checks the steer the AI sent against the request: zones of `zones` ({
+-- [lower-case name] = name }, case-insensitive, the request's spelling
+-- kept), quests of `quests` ({ [id] = true }), the minutes bounded
+-- (STEER_MIN_MINUTES to STEER_MAX_MINUTES). Anything else is dropped and
+-- listed (steer.dropped). nil when nothing of it holds.
+function Route.ValidateSteer(raw, zones, quests)
+  if type(raw) ~= "table" then return nil end
+  local out, dropped = {}, {}
+  local function zoneList(key)
+    local list, seen = {}, {}
+    local given = raw[key]
+    for _, z in ipairs(type(given) == "table" and given or {}) do
+      local name = type(z) == "string" and zones[(z:gsub("^%s+", ""):gsub("%s+$", "")):lower()] or nil
+      if name and not seen[name] and #list < Route.STEER_LIST_MAX then
+        seen[name] = true
+        list[#list + 1] = name
+      elseif not name then
+        dropped[#dropped + 1] = string.format("%s: %s", key, clean(tostring(z), 40) or "?")
+      end
+    end
+    if #list > 0 then out[key] = list end
+  end
+  zoneList("avoidZones")
+  zoneList("onlyZones")
+  local qs, seenQ = {}, {}
+  local given = raw.avoidQuests
+  for _, q in ipairs(type(given) == "table" and given or {}) do
+    local id = tonumber(q)
+    if id and quests[id] and not seenQ[id] and #qs < Route.STEER_LIST_MAX then
+      seenQ[id] = true
+      qs[#qs + 1] = id
+    elseif not (id and seenQ[id]) then
+      dropped[#dropped + 1] = string.format("avoidQuests: %s", clean(tostring(q), 20) or "?")
+    end
+  end
+  if #qs > 0 then table.sort(qs); out.avoidQuests = qs end
+  if raw.horizonMinutes ~= nil then
+    local m = tonumber(raw.horizonMinutes)
+    if m then
+      local b = math.max(Route.STEER_MIN_MINUTES, math.min(Route.STEER_MAX_MINUTES, floor(m + 0.5)))
+      if b ~= m then dropped[#dropped + 1] = string.format("horizonMinutes: %s, bounded to %d", tostring(m), b) end
+      out.horizonMinutes = b
+    else
+      dropped[#dropped + 1] = string.format("horizonMinutes: %s", clean(tostring(raw.horizonMinutes), 20) or "?")
+    end
+  end
+  out.applied = clean(raw.applied, 200)
+  if type(raw.dropped) == "table" then
+    -- (What the app's check dropped already.)
+    for _, d in ipairs(raw.dropped) do
+      local line = clean(d, 80)
+      if line then dropped[#dropped + 1] = line end
+    end
+  end
+  if #dropped > 0 then out.dropped = dropped end
+  if not (out.avoidZones or out.onlyZones or out.avoidQuests or out.horizonMinutes or out.applied) then return nil end
+  return out
+end
+
+-- Why the steer leaves place or stop p (of quest q, else p.q) out, or nil:
+-- "quest" (a quest it skips), "zone X" (a zone it avoids), "outside X, Y"
+-- (not in the zones it stays in). A place with no zone is not left out by zone.
+local steerSetsOf = setmetatable({}, { __mode = "k" })
+function Route.SteerWhy(steer, p, q)
+  if type(steer) ~= "table" or type(p) ~= "table" then return nil end
+  local sets = steerSetsOf[steer]
+  if not sets then
+    sets = { quests = {}, avoid = {} }
+    for _, id in ipairs(type(steer.avoidQuests) == "table" and steer.avoidQuests or {}) do if num(id) then sets.quests[id] = true end end
+    for _, z in ipairs(type(steer.avoidZones) == "table" and steer.avoidZones or {}) do if type(z) == "string" then sets.avoid[z:lower()] = true end end
+    if type(steer.onlyZones) == "table" and #steer.onlyZones > 0 then
+      sets.only = {}
+      for _, z in ipairs(steer.onlyZones) do if type(z) == "string" then sets.only[z:lower()] = true end end
+    end
+    steerSetsOf[steer] = sets
+  end
+  q = q or p.q
+  if num(q) and sets.quests[q] then return "quest" end
+  local z = type(p.zone) == "string" and p.zone:lower() or nil
+  if z then
+    if sets.avoid[z] then return "zone " .. p.zone end
+    if sets.only and not sets.only[z] then return "outside " .. table.concat(steer.onlyZones, ", ") end
+  end
+  return nil
+end
+
 -- Places ---------------------------------------------------------------------------
 -- A place: { map (uiMapID), x, y (0-100 on that map), zone (its zone's name),
 -- c, wx, wy (continent and yards in the world, when the game gives them) }.
@@ -4188,6 +4336,9 @@ end
 -- Checking an answer (again: the app checked it first) ------------------------------
 
 -- Zones the plan may send the player to: those it sent the AI.
+-- What the check calls a step the steering leaves out (Route:OnResult counts them).
+local STEERED_STOP, STEERED_WAY = "left out by the steering", "travel into what the steering leaves out"
+
 local function knownZones(r)
   local z = {}
   local function add(name) if type(name) == "string" then z[name:lower()] = name end end
@@ -4291,10 +4442,15 @@ end
 -- nor left out is added at the end in the local order (marked "added"),
 -- every quest's order is repaired and the hearthstone rules applied.
 -- Returns the steps and { reason = count } of what was dropped.
-function Route.CheckAnswer(data, r)
+-- removed: the stops the steering took out of this plan just now
+-- (Route.SteerPlan): the AI's steps for them are dropped as such, as are its
+-- stops, flights and travel into what the plan's steer (r.steer) leaves out.
+function Route.CheckAnswer(data, r, removed)
   local steps, dropped, seen = {}, {}, {}
   local function drop(why) dropped[why] = (dropped[why] or 0) + 1 end
   local zones = knownZones(r)
+  local steer = r.steer
+  local function steered(p) return steer and type(p) == "table" and Route.SteerWhy(steer, p) ~= nil end
   -- A reason and directions for the first TEXT_STEPS steps only (the view writes its own beyond).
   local function reason(s)
     if #steps >= Route.TEXT_STEPS then return nil end
@@ -4309,7 +4465,9 @@ function Route.CheckAnswer(data, r)
       drop("not a step")
     elseif s.stop ~= nil then
       local st = r.stops[tostring(s.stop)]
-      if not st then drop("unknown stop")
+      if not st and removed and removed[tostring(s.stop)] then drop(STEERED_STOP)
+      elseif not st then drop("unknown stop")
+      elseif steered(st) then drop(STEERED_STOP)
       elseif seen[st.id] then drop("duplicate")
       else
         seen[st.id] = true
@@ -4319,6 +4477,7 @@ function Route.CheckAnswer(data, r)
       local a, b = r.flights and r.flights[tonumber(s.from)], r.flights and r.flights[tonumber(s.to)]
       if not (a and b) then drop("unknown flight point")
       elseif a.id == b.id then drop("same flight point")
+      elseif steered(b) then drop(STEERED_WAY)
       else steps[#steps + 1] = { kind = "fly", from = a.id, to = b.id, why = reason(s), how = how(s) } end
     elseif s.kind == "hearth" then
       steps[#steps + 1] = { kind = "hearth", why = reason(s), how = how(s) }
@@ -4329,6 +4488,7 @@ function Route.CheckAnswer(data, r)
     elseif s.kind == "travel" then
       local zone = type(s.zone) == "string" and zones[s.zone:lower()]
       if not zone then drop("unknown zone")
+      elseif steered({ zone = zone }) then drop(STEERED_WAY)
       else
         local step = { kind = "travel", zone = zone, why = reason(s), how = how(s) }
         steps[#steps + 1] = step
@@ -4353,7 +4513,7 @@ function Route.CheckAnswer(data, r)
   table.sort(later)
   for _, id in ipairs(later) do order[#order + 1] = id end
   for _, id in ipairs(order) do
-    if r.stops[id] and not seen[id] and leftOut[id] == nil then
+    if r.stops[id] and not seen[id] and leftOut[id] == nil and not steered(r.stops[id]) then
       seen[id] = true
       steps[#steps + 1] = { kind = r.stops[id].kind, stop = id, added = true }
     end
@@ -4761,6 +4921,51 @@ function Route.GreensOf(built, stops, sel)
   return g, of
 end
 
+-- The stops the steer leaves out of the pool (Route.SteerWhy): a quest to
+-- pick up when any of its places is (its giver, a target area, its
+-- hand-in: needs); a quest in the log stop by stop (an objective there, a
+-- hand-in there). Returns the stops kept, those left out, and { [q] = why }.
+function Route.SteerStops(stops, needs, steer, logQuests)
+  local whyQ = {}
+  for _, s in ipairs(stops) do
+    if s.kind == "pickup" and not (logQuests and logQuests[s.q]) and whyQ[s.q] == nil then
+      local why = Route.SteerWhy(steer, s)
+      local n = needs and needs[s.q]
+      if not why and type(n) == "table" then
+        for _, a in ipairs(type(n.a) == "table" and n.a or {}) do why = why or Route.SteerWhy(steer, a, s.q) end
+        local fin = type(n.fin) == "table" and n.fin.at
+        if not why and type(fin) == "table" then why = Route.SteerWhy(steer, { zone = fin.zone }, s.q) end
+      end
+      whyQ[s.q] = why or false
+    end
+  end
+  local keep, out, outQ = {}, {}, {}
+  for _, s in ipairs(stops) do
+    local why = whyQ[s.q]
+    if why == nil then why = Route.SteerWhy(steer, s) end
+    if why then
+      out[#out + 1] = s
+      outQ[s.q] = outQ[s.q] or why
+    else
+      keep[#keep + 1] = s
+    end
+  end
+  return keep, out, outQ
+end
+
+-- The zones of the continents (their names, sorted): the names the AI may
+-- use in the steer (the request's "zoneNames").
+local function zoneNameList()
+  mapByName("")
+  local zoneType = Enum and Enum.UIMapType and Enum.UIMapType.Zone or 3
+  local out = {}
+  for name, m in pairs(mapsByName or {}) do
+    if m.mapType == zoneType then out[#out + 1] = name end
+  end
+  table.sort(out)
+  return out
+end
+
 -- A new plan from what Build found, in the local order. Kept per character.
 -- yield: called between pieces of work (the plan is worked out a little per frame).
 function Route:NewPlan(built, yield)
@@ -4782,6 +4987,14 @@ function Route:NewPlan(built, yield)
       if s and st.state == "skipped" and st.kind == "pickup" and num(s.q) then skipped[s.q] = true end
     end
   end
+  -- The steering: the steer known for these notes leaves its stops out of
+  -- the pool (Route.SteerStops) and sets the horizon. Notes it is not known
+  -- for yet go to the AI; its answer applies them (Route:OnResult).
+  local notes = self:Notes()
+  local steer = notes and self:SteerFor(notes) or nil
+  local steerOut, steerWhy = {}, {}
+  if steer then built.stops, steerOut, steerWhy = Route.SteerStops(built.stops, needs, steer, built.logQuests) end
+  local horizon = steer and num(steer.horizonMinutes) or Route.HORIZON_MINUTES
   -- First, the plan without any group: the quests to pick up it makes on
   -- their own worth keep their group whatever the distance, and its stops
   -- count as on the way for the others (Route.FindGroups).
@@ -4792,7 +5005,7 @@ function Route:NewPlan(built, yield)
     local work = Route.PlanWork(plain, needs)
     Route.SetMinutes(work, needs)
     local first = Route.Select(work, at, { flights = flights, level = built.level, yield = yield, speed = speed, prev = prev, hearth = hearth,
-      needs = needs })
+      needs = needs, horizon = horizon })
     for _, s in ipairs(first) do
       if s.kind == "pickup" then anyway[s.q] = true end
       if placed(s) then onWay[#onWay + 1] = s end
@@ -4827,13 +5040,13 @@ function Route:NewPlan(built, yield)
   -- Select marks the stops it keeps, so the plan used is the one chosen last.
   local function choose(withPrev)
     local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level, skipped = skipped,
-      prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs })
+      prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs, horizon = horizon })
     local orderOpts = { hearth = hearth, crossings = crossings, speed = speed }
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts)
     local byStop = {}
     for _, s in ipairs(k) do byStop[s.id] = s end
-    local rate = Route.XpPerHour(st, { stops = byStop, at = at, hearth = hearth, crossings = crossById }, ctx, Route.HORIZON_MINUTES)
+    local rate = Route.XpPerHour(st, { stops = byStop, at = at, hearth = hearth, crossings = crossById }, ctx, horizon)
     return k, b, i, st, rate
   end
   -- The last plan holds unless a fresh plan, chosen without it, is worth
@@ -4867,11 +5080,14 @@ function Route:NewPlan(built, yield)
   end
   local greens, greenOf = Route.GreensOf(built, stops, info.green)
   if greens.left > 0 then excluded.green = greens.left end
+  local nNotes = 0
+  for _ in pairs(steerWhy) do nNotes = nNotes + 1 end
+  if nNotes > 0 then excluded.notes = nNotes end
   -- The last build, for Route:RouteReason, the "nearby left out" diagnostics (in memory only).
   self.lastBuild = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
     cap = num(self:Option("levelCap")) or 0, skipped = skipped, minutes = info.minutes, green = greenOf,
-    greenBelow = greens.below }
+    greenBelow = greens.below, notes = steerWhy }
   for _, s in ipairs(kept) do self.lastBuild.kept[s.id] = true end
   for _, s in ipairs(offered) do self.lastBuild.offered[s.id] = true end
   local r = {
@@ -4885,8 +5101,11 @@ function Route:NewPlan(built, yield)
     greenBelow = greens.below, greens = greens,
     professionSkipped = built.professionSkipped,
     chainLeftOut = built.chainLeftOut,
-    horizon = Route.HORIZON_MINUTES, speed = speed, riding = riding,
+    horizon = horizon, speed = speed, riding = riding,
     xpReal = Route.XpStart(),
+    -- The steering this plan was made with (the notes, the steer when known).
+    notes = notes, steer = steer, zoneNames = notes and zoneNameList() or nil,
+    steerApplied = steer and { pool = #steerOut } or nil,
   }
   -- The quest log as it was for this plan (r.quests grows as quests are
   -- picked up): what the next plan calls "picked up by you".
@@ -4913,7 +5132,14 @@ function Route:NewPlan(built, yield)
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
     pairs = pairsFound, stats = built.needStats })
-  Route.KeepElsewhere(r, built.stops)
+  -- (A complete quest whose hand-in the steering leaves out: to hand in elsewhere.)
+  local all = built.stops
+  if #steerOut > 0 then
+    all = {}
+    for _, s in ipairs(built.stops) do all[#all + 1] = s end
+    for _, s in ipairs(steerOut) do all[#all + 1] = s end
+  end
+  Route.KeepElsewhere(r, all)
   r.nearbyLeftOut = self:NearbyLeftOut(r, built, at)
   local data = charData()
   if data then
@@ -4941,6 +5167,7 @@ function Route:RouteReason(r, id, rel)
   local lb = self.lastBuild
   if not lb then return "not in this plan (plan again to see why)" end
   local why = lb.excludedIds[id]
+  if lb.notes and lb.notes[id] then return "left out by your steering (" .. tostring(lb.notes[id]) .. ")" end
   if why == "hard" then return string.format("level limit (+%d, limit +%d)", rel or 0, lb.cap or 0) end
   if why == "failed" then return "failed" end
   if why then return why .. " (option off)" end
@@ -5022,6 +5249,7 @@ function Route:NearbyLeftOut(r, built, at)
     -- off, nor a green one the option leaves to the on-the-way rule.
     local expected = not (row.fail and NEARBY_NOT_EXPECTED[row.fail]) and not (row.grey and not greyOn)
       and not greenWay(num(row.level), level, greenBelow)
+      and not (r.steer and Route.SteerWhy(r.steer, namedPlace(row.at) or {}, id))
     if id and expected and not (r.stops["p" .. id] or r.stops["o" .. id] or r.stops["t" .. id]) then
       local p = namedPlace(row.at)
       local d = p and measured(at, p)
@@ -5378,7 +5606,16 @@ function Route:Payload(r)
       noLinkFactor = Route.NO_LINK_FACTOR, flightTimes = Route.FlightTimes(r), ground = Route.GroundForApp(r) },
     maxSteps = Route.MAX_STEPS, textSteps = Route.TEXT_STEPS,
     passingYards = Route.PASSING_YARDS, passingMax = Route.PASSING_MAX,
+    -- The steering (only with notes): the player's words, the rules known for them, the zones to name.
+    playerNotes = r.notes, steer = r.notes and Route.SteerForAI(r.steer) or nil, zoneNames = r.notes and r.zoneNames or nil,
   }
+end
+
+-- The steer as the request carries it: the rules and the AI's sentence.
+function Route.SteerForAI(steer)
+  if type(steer) ~= "table" then return nil end
+  return { avoidZones = steer.avoidZones, onlyZones = steer.onlyZones, avoidQuests = steer.avoidQuests,
+    horizonMinutes = steer.horizonMinutes, applied = steer.applied }
 end
 
 function Route:AskAI(r)
@@ -5405,6 +5642,121 @@ function Route:AskAI(r)
   return true
 end
 
+-- The zones the request named (its stops, flights, the character, the
+-- hearthstone, the zone outlook, "zoneNames") and its quests: what a steer
+-- may name (Route.ValidateSteer).
+function Route.RequestZones(r)
+  local z = knownZones(r)
+  local function add(name) if type(name) == "string" then z[name:lower()] = z[name:lower()] or name end end
+  for _, name in ipairs(type(r.zoneNames) == "table" and r.zoneNames or {}) do add(name) end
+  for _, e in ipairs(type(r.outlook) == "table" and r.outlook or {}) do if type(e) == "table" and not e.other then add(e.name) end end
+  return z
+end
+function Route.RequestQuests(r)
+  local q = {}
+  for _, s in pairs(r.stops or {}) do if num(s.q) then q[s.q] = true end end
+  return q
+end
+
+-- Applies a steer to a plan made before it was known (the AI's answer to
+-- new notes): the stops still to do that it leaves out leave the plan (a
+-- quest to pick up whole when any of its stops is out; one in the log stop
+-- by stop), the route's own order loses them (the way between the others
+-- worked out again, nothing else reordered), "Zones ahead" and "Not in
+-- this route" lose the zones it leaves out, a complete quest whose hand-in
+-- it leaves out goes to "To hand in elsewhere", and its play time becomes
+-- the plan's horizon. Returns the ids of the stops it removed.
+function Route.SteerPlan(r, steer)
+  r.steer = steer
+  local planLog = type(r.planLog) == "table" and r.planLog or {}
+  local hasState = {}
+  for _, st in ipairs(r.steps) do if st.stop and st.state then hasState[st.stop] = true end end
+  local whyQ = {}
+  for _, s in pairs(r.stops) do
+    if not planLog[s.q] and not whyQ[s.q] then whyQ[s.q] = Route.SteerWhy(steer, s) end
+  end
+  local removed, gone, outQ = {}, {}, {}
+  for id, s in pairs(r.stops) do
+    local why = (not planLog[s.q] and whyQ[s.q]) or Route.SteerWhy(steer, s)
+    if why and not hasState[id] then
+      removed[id] = true
+      gone[#gone + 1] = s
+      outQ[s.q] = outQ[s.q] or why
+    end
+  end
+  table.sort(gone, function(a, b) return a.id < b.id end)
+  for id in pairs(removed) do r.stops[id] = nil end
+  -- The route's own order without them: what was done stays, the rest in its order.
+  local history, seq, from, hearthUsed = {}, {}, r.at, false
+  for _, st in ipairs(r.steps) do
+    if st.state then
+      history[#history + 1] = st
+      local s = st.stop and r.stops[st.stop]
+      if s and placed(s) then from = s end
+      if st.kind == "hearth" and st.state == "done" then hearthUsed = true end
+    elseif st.stop and r.stops[st.stop] then
+      seq[#seq + 1] = r.stops[st.stop]
+    end
+  end
+  local flights = {}
+  for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
+  table.sort(flights, function(a, b) return (a.id or 0) < (b.id or 0) end)
+  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {})
+  local prereq = prerequisites(seq, true)
+  local passing, others = splitPassing(seq, prereq)
+  local full, passingOut = attachPassing(others, passing, from, ctx, prereq)
+  for _, s in ipairs(passingOut) do
+    r.stops[s.id] = nil
+    Route.NotePassingDropped(r, s)
+  end
+  for _, st in ipairs(stepsFor(full, from, flights, ctx, hearthUsed)) do history[#history + 1] = st end
+  local own = 0
+  for _, id in ipairs(r.localOrder or {}) do if removed[id] then own = own + 1 end end
+  local order = {}
+  for _, id in ipairs(r.localOrder or {}) do if r.stops[id] then order[#order + 1] = id end end
+  r.localOrder = order
+  r.steps = numberSteps(history)
+  -- The zones it leaves out: not ahead, not for a later route.
+  local function keepZone(name) return not (type(name) == "string" and Route.SteerWhy(steer, { zone = name })) end
+  if type(r.outlook) == "table" then
+    local list = {}
+    for _, z in ipairs(r.outlook) do if type(z) ~= "table" or z.other or keepZone(z.name) then list[#list + 1] = z end end
+    r.outlook = list
+  end
+  if type(r.beyond) == "table" and type(r.beyond.zones) == "table" then
+    local list = {}
+    for _, z in ipairs(r.beyond.zones) do if keepZone(z.name) then list[#list + 1] = z end end
+    r.beyond.zones = list
+  end
+  -- A complete quest whose hand-in it leaves out: to hand in elsewhere.
+  for _, s in ipairs(gone) do
+    if s.kind == "turnin" and s.complete then
+      local e = r.handInElsewhere or { quests = {}, n = 0 }
+      r.handInElsewhere = e
+      e.n = (e.n or 0) + 1
+      if #e.quests < Route.ELSEWHERE_NAMED then e.quests[#e.quests + 1] = { title = s.title or ("#" .. tostring(s.q)), zone = s.zone } end
+    end
+  end
+  local n = 0
+  for _ in pairs(outQ) do n = n + 1 end
+  r.excluded = type(r.excluded) == "table" and r.excluded or {}
+  if n > 0 then r.excluded.notes = (r.excluded.notes or 0) + n end
+  if Route.lastBuild then
+    Route.lastBuild.notes = Route.lastBuild.notes or {}
+    for q, why in pairs(outQ) do Route.lastBuild.notes[q] = why end
+  end
+  r.steerApplied = { pool = 0, own = own }
+  -- Its play time: the plan's horizon, and the plan's own numbers again.
+  if num(steer.horizonMinutes) then r.horizon = steer.horizonMinutes end
+  local byId = {}
+  for _, f in ipairs(flights) do byId[f.id] = f end
+  local tctx = Route.TimeContext(byId, r.speed, r.hearth, r.crossings or {})
+  local minutes, xp = Route.OrderMinutes(r.steps, r, tctx, r.horizon)
+  r.minutes, r.xp = floor(minutes + 0.5), floor(xp + 0.5)
+  r.xpPerHour = Route.XpPerHour(r.steps, r, tctx, r.horizon)
+  return removed
+end
+
 -- The app's answer (Plugins.lua hands it over, also after /reload).
 function Route:OnResult(res)
   local r = self:Current()
@@ -5422,7 +5774,24 @@ function Route:OnResult(res)
     return
   end
   local data = type(res.data) == "table" and res.data or {}
-  local steps, dropped, leftOut, passingOut = Route.CheckAnswer(data, r)
+  -- The steering: for notes no steer was known for, the AI's (checked
+  -- here too), kept for these notes and applied to this plan before the
+  -- check, so the AI's order and the route's own are compared without what
+  -- it leaves out (and the route's own, if it stays, is without it too).
+  local removed = {}
+  if r.notes and not r.steer then
+    local steer = Route.ValidateSteer(data.steer, Route.RequestZones(r), Route.RequestQuests(r))
+    if steer then
+      local saved = charData()
+      if saved then saved.routeSteer = { notes = r.notes, steer = steer } end
+      removed = Route.SteerPlan(r, steer)
+    end
+  end
+  local steps, dropped, leftOut, passingOut = Route.CheckAnswer(data, r, removed)
+  if r.steer then
+    r.steerApplied = r.steerApplied or { pool = 0, own = 0 }
+    r.steerApplied.ai = (dropped[STEERED_STOP] or 0)
+  end
   if #steps == 0 then
     r.ai = { state = "failed", error = L.ROUTE_EMPTY, failedAt = now(), seconds = seconds }
     self:Changed()
@@ -5576,6 +5945,8 @@ function Route:AddTurnIns(r, log)
   for id, q in pairs(log) do
     if q.complete and r.stops["o" .. id] and not r.stops["t" .. id] then
       local p = turninPlace(q, {}, nil)
+      -- (A hand-in the plan's steering leaves out: not in this route.)
+      if p and r.steer and Route.SteerWhy(r.steer, p, id) then p = nil end
       if p then
         local s = stop("turnin", id, q.title, q.level, p)
         r.stops[s.id] = s
@@ -6016,6 +6387,8 @@ function Route:AddLooked(r, rows)
         if Route.ForLaterLevel(row.level, level, cap) then later = true else why = "hard" end
       end
       local p = not why and namedPlace(row.at)
+      -- (What the plan's steering leaves out stays out.)
+      if p and r.steer and Route.SteerWhy(r.steer, p, id) then p = nil end
       local d = p and measured(here, p)
       if d and d <= self.LOOK_YARDS then
         p.giver = row.giver
@@ -6106,7 +6479,7 @@ end
 function Route:Resort(trigger)
   local r = self:Current()
   if not r or not self:Option("resort") then return false end
-  local history, stops, old, oldPrev = {}, {}, {}, {}
+  local history, stops, old, oldPrev, steeredOut = {}, {}, {}, {}, {}
   local before = {}
   local hearthUsed = false
   for i, st in ipairs(r.steps) do
@@ -6114,6 +6487,9 @@ function Route:Resort(trigger)
     oldPrev[key] = i > 1 and stepKey(r.steps[i - 1]) or ""
     if st.kind == "hearth" and st.state == "done" then hearthUsed = true end
     if st.state then history[#history + 1] = st
+    elseif st.stop and r.stops[st.stop] and r.steer and Route.SteerWhy(r.steer, r.stops[st.stop]) then
+      -- (Left out by the plan's steering: never ordered again.)
+      steeredOut[st.stop] = true
     elseif st.stop and r.stops[st.stop] then
       stops[#stops + 1] = r.stops[st.stop]
       old[st.stop] = st
@@ -6187,6 +6563,7 @@ function Route:Resort(trigger)
       if passingGone[s.id] then Route.NotePassingDropped(r, s) else lost[s.q] = true end
     end
   end
+  for id in pairs(steeredOut) do r.stops[id] = nil end
   for _ in pairs(lost) do
     r.beyond = r.beyond or { other = {}, zones = {}, later = 0 }
     r.beyond.later = (r.beyond.later or 0) + 1
@@ -6277,6 +6654,13 @@ function Route:AddQuest(r, q)
     outside = true
   end
   if #new == 0 then return false, outside and "elsewhere" or "none" end
+  -- (What the plan's steering leaves out stays out.)
+  if r.steer then
+    local kept = {}
+    for _, s in ipairs(new) do if not Route.SteerWhy(r.steer, s) then kept[#kept + 1] = s end end
+    if #kept == 0 then return false, "notes" end
+    new = kept
+  end
   if n + #new > self.MAX_STOPS then return false, "full" end
   for _, s in ipairs(new) do
     r.stops[s.id] = s
@@ -7085,8 +7469,8 @@ end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
   grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD", profession = "ROUTE_EX_PROFESSION",
-  green = "ROUTE_EX_GREEN" }
-local EXCLUDED_ORDER = { "hard", "profession", "group", "elite", "dungeon", "raid", "green", "grey", "failed" }
+  green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -7172,6 +7556,7 @@ function Route:StaleText(r)
     end
     if reason == "levelCap" then return string.format(L.ROUTE_STALE_ACCEPTED_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
     if reason == "failed" then return string.format(L.ROUTE_STALE_ACCEPTED_FAILED, title) end
+    if reason == "notes" then return string.format(L.ROUTE_STALE_ACCEPTED_NOTES, title, L.ROUTE_STEER_TITLE) end
     return string.format(L.ROUTE_STALE_ACCEPTED, title)
   end
   if s.why == "abandoned" then return string.format(L.ROUTE_STALE_ABANDONED, tostring(s.detail)) end
@@ -7222,6 +7607,45 @@ local function levelColours(levels, label)
     end
     parts[#parts + 1] = string.format("%d%s: game %s, questie %s", l, label and label(l) or "", game, questie)
   end
+  return table.concat(parts, "; ")
+end
+
+-- The steering, under the plan's source line: what the AI says it applied
+-- ("Steering: Avoiding Blasted Lands."), or that the notes wait for the AI
+-- or for the next plan; nil without notes.
+function Route:SteerText(r)
+  r = r or self:Current()
+  if not r then return nil end
+  local notes = self:Notes()
+  local changed = notes ~= r.notes
+  if type(r.steer) == "table" then
+    local line = string.format(L.ROUTE_STEERING, r.steer.applied or L.ROUTE_STEER_IN_USE)
+    if changed then line = line .. " " .. L.ROUTE_STEER_CHANGED end
+    return line
+  end
+  if changed then return notes and L.ROUTE_STEER_CHANGED or nil end
+  if not r.notes then return nil end
+  if r.ai and r.ai.state == "asking" then return L.ROUTE_STEER_ASKING end
+  -- (The AI answered without any rules for them.)
+  if r.ai and r.ai.state == "done" then return string.format(L.ROUTE_STEERING, L.ROUTE_STEER_NO_RULES) end
+  return L.ROUTE_STEER_NEEDS_AI
+end
+
+-- The steer in use, for the diagnostics: "avoid zones: Blasted Lands; avoid
+-- quests: 3821; 45 min; applied: ...; dropped: onlyZones: Atlantis".
+function Route.SteerDiagText(steer)
+  if type(steer) ~= "table" then return nil end
+  local parts = {}
+  if steer.avoidZones then parts[#parts + 1] = "avoid zones: " .. table.concat(steer.avoidZones, ", ") end
+  if steer.onlyZones then parts[#parts + 1] = "only zones: " .. table.concat(steer.onlyZones, ", ") end
+  if steer.avoidQuests then
+    local ids = {}
+    for i, q in ipairs(steer.avoidQuests) do ids[i] = tostring(q) end
+    parts[#parts + 1] = "avoid quests: " .. table.concat(ids, ", ")
+  end
+  if num(steer.horizonMinutes) then parts[#parts + 1] = string.format("%d min", steer.horizonMinutes) end
+  if steer.applied then parts[#parts + 1] = "applied: " .. steer.applied end
+  if type(steer.dropped) == "table" and #steer.dropped > 0 then parts[#parts + 1] = "dropped: " .. table.concat(steer.dropped, "; ") end
   return table.concat(parts, "; ")
 end
 
@@ -7808,6 +8232,15 @@ function Route:Diagnostics()
   if ns.QuestHelp and ns.QuestHelp.GreyLevel then
     d.greyLevel = ns.QuestHelp.GreyLevel()
     d.greyCheck = Route.GreyCheck(d.greyLevel)
+  end
+  -- The steering: the notes, the steer in use, and what it took out.
+  d.playerNotes = self:Notes()
+  if r.notes and r.notes ~= d.playerNotes then d.planNotes = r.notes end
+  d.steer = Route.SteerDiagText(r.steer)
+  local sa = r.steerApplied
+  if type(sa) == "table" then
+    d.steerApplied = string.format("%d stops out of the AI's order, %d out of the route's own, %d out of the pool", num(sa.ai) or 0, num(sa.own) or 0,
+      num(sa.pool) or 0)
   end
   -- Green quests (Route.GREEN_FLOORS): the option, the colours where green
   -- begins (2 to 5 levels below), and what the plan did with them.

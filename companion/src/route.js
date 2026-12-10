@@ -35,6 +35,9 @@ export const FLY_CUT = 1 / 3;          // without the addon's ground data: a leg
 export const CROSS_MAX = 2;            // crossings to the other continent in one route: there and back (as Route.CROSS_MAX)
 export const PASSING_YARDS = 400;      // a pick-up in passing goes next to a stop this close in its zone (as Route.PASSING_YARDS)
 export const PASSING_MAX = 4;          // ...that many at most in a route (as Route.PASSING_MAX)
+export const STEER_MIN_MINUTES = 15;   // the play time the player's steering may set: at least... (as Route.STEER_MIN_MINUTES)
+export const STEER_MAX_MINUTES = 240;  // ...and at most (as Route.STEER_MAX_MINUTES)
+export const STEER_LIST_MAX = 20;      // zones or quests in one of the steer's lists at most (as Route.STEER_LIST_MAX)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
@@ -259,6 +262,92 @@ export function repairPassing(steps, plan, stops, flights, tr, cross) {
     prev = st.stop;
   }
   return { steps: out, moved, dropped };
+}
+
+// The player's steering (as Route.ValidateSteer in the addon): the rules the
+// AI made of "playerNotes", checked against the request. Zone names must be
+// zones of the request (its stops, flights, the character, the hearthstone,
+// the zone outlook, "zoneNames": any case, its spelling kept), quest ids
+// quests of its stops, the minutes are bounded. The rules the addon already
+// had for these notes ("steer" in the request) come first. Returns { steer,
+// dropped (what did not hold) } or null: no notes, no steer.
+export function validateSteer(answer, plan, stops, zones) {
+  const notes = typeof plan?.playerNotes === 'string' && plan.playerNotes.trim() ? plan.playerNotes : null;
+  if (!notes) return null;
+  const raw = plan?.steer && typeof plan.steer === 'object' ? plan.steer : answer?.steer;
+  if (!raw || typeof raw !== 'object') return null;
+  const names = new Map(zones);
+  const add = (z) => { if (typeof z === 'string' && z) names.set(z.toLowerCase(), names.get(z.toLowerCase()) || z); };
+  for (const z of list(plan?.zoneNames)) add(z);
+  for (const z of list(plan?.zoneOutlook)) add(z?.zone);
+  const quests = new Set([...stops.values()].map((s) => Number(s.quest)).filter(Number.isFinite));
+  const dropped = [];
+  const steer = {};
+  for (const key of ['avoidZones', 'onlyZones']) {
+    const out = [];
+    for (const z of list(raw[key])) {
+      const name = typeof z === 'string' ? names.get(z.trim().toLowerCase()) : null;
+      if (name && !out.includes(name) && out.length < STEER_LIST_MAX) out.push(name);
+      else if (!name) dropped.push(`${key}: ${plainText(String(z), 40) || '?'}`);
+    }
+    if (out.length) steer[key] = out;
+  }
+  const qs = [];
+  for (const q of list(raw.avoidQuests)) {
+    const id = Number(q);
+    if (Number.isFinite(id) && quests.has(id) && !qs.includes(id) && qs.length < STEER_LIST_MAX) qs.push(id);
+    else if (!(Number.isFinite(id) && qs.includes(id))) dropped.push(`avoidQuests: ${plainText(String(q), 20) || '?'}`);
+  }
+  if (qs.length) steer.avoidQuests = qs.sort((a, b) => a - b);
+  if (raw.horizonMinutes != null) {
+    const m = Number(raw.horizonMinutes);
+    if (Number.isFinite(m)) {
+      const b = Math.max(STEER_MIN_MINUTES, Math.min(STEER_MAX_MINUTES, Math.floor(m + 0.5)));
+      if (b !== m) dropped.push(`horizonMinutes: ${m}, bounded to ${b}`);
+      steer.horizonMinutes = b;
+    } else {
+      dropped.push(`horizonMinutes: ${plainText(String(raw.horizonMinutes), 20) || '?'}`);
+    }
+  }
+  const applied = plainText(raw.applied, 200);
+  if (applied) steer.applied = applied;
+  if (!Object.keys(steer).length) return { steer: null, dropped };
+  return { steer, dropped };
+}
+
+// What a steer leaves out: a place in a zone it avoids, or outside the zones
+// it stays in, or a stop of a quest it skips (as Route.SteerWhy).
+export function steerExcludes(steer) {
+  if (!steer) return () => false;
+  const avoid = new Set((steer.avoidZones || []).map((z) => z.toLowerCase()));
+  const only = steer.onlyZones?.length ? new Set(steer.onlyZones.map((z) => z.toLowerCase())) : null;
+  const quests = new Set(steer.avoidQuests || []);
+  return (p) => {
+    if (!p) return false;
+    if (p.quest != null && quests.has(Number(p.quest))) return true;
+    const z = typeof p.zone === 'string' ? p.zone.toLowerCase() : null;
+    if (!z) return false;
+    return avoid.has(z) || (only !== null && !only.has(z));
+  };
+}
+
+// An order of steps without what a steer leaves out: its stops, and the
+// travel and flights into a zone it leaves out. Returns { steps, stops (how
+// many stops went) }.
+function steerOrder(steps, out, stops, flights) {
+  let n = 0;
+  const kept = [];
+  for (const st of steps) {
+    if (st?.stop) {
+      if (out(stops.get(st.stop))) { n++; continue; }
+    } else if (st?.kind === 'travel' && out({ zone: st.zone })) {
+      continue;
+    } else if (st?.kind === 'fly' && out({ zone: flights.get(Number(st.to))?.zone })) {
+      continue;
+    }
+    kept.push(st);
+  }
+  return { steps: kept, stops: n };
 }
 
 // The crossings the addon sent (zeppelins and boats to the other continent,
@@ -816,6 +905,10 @@ export function checkPlan(answer, plan) {
   for (const f of flights.values()) addZone(f.zone);
   addZone(plan?.at?.zone);
   addZone(plan?.hearth?.zone);
+  // The player's steering: its rules checked, and applied to every order below.
+  const steering = validateSteer(answer, plan, stops, zones);
+  const steer = steering?.steer || null;
+  const steered = steerExcludes(steer);
 
   const dropped = new Map();
   const drop = (why, n = 1) => dropped.set(why, (dropped.get(why) || 0) + n);
@@ -829,6 +922,7 @@ export function checkPlan(answer, plan) {
     if (s.stop !== undefined && s.stop !== null) {
       const st = stops.get(String(s.stop));
       if (!st) drop('unknown stop');
+      else if (steered(st)) drop('left out by the steering');
       else if (seen.has(st.id)) drop('duplicate');
       else {
         seen.add(st.id);
@@ -839,6 +933,7 @@ export function checkPlan(answer, plan) {
       const b = flights.get(Number(s.to));
       if (!a || !b) drop('unknown flight point');
       else if (a.id === b.id) drop('same flight point');
+      else if (steered({ zone: b.zone })) drop('travel into what the steering leaves out');
       else steps.push({ kind: 'fly', from: Number(a.id), to: Number(b.id), why: reason(s), how: how(s) });
     } else if (kind === 'hearth') {
       steps.push({ kind: 'hearth', why: reason(s), how: how(s) });
@@ -849,6 +944,7 @@ export function checkPlan(answer, plan) {
     } else if (kind === 'travel') {
       const zone = typeof s.zone === 'string' && zones.get(s.zone.toLowerCase());
       if (!zone) drop('unknown zone');
+      else if (steered({ zone })) drop('travel into what the steering leaves out');
       else steps.push({ kind: 'travel', zone, why: reason(s), how: how(s) });
     } else if (QUEST_KINDS.has(kind)) {
       drop('unknown stop');
@@ -869,7 +965,7 @@ export function checkPlan(answer, plan) {
   const order = [...list(plan?.localOrder).map((st) => st?.stop).filter(Boolean), ...stops.keys()];
   let forgotten = 0;
   for (const id of order) {
-    if (stops.has(id) && !seen.has(id) && !leftOut.some((x) => x.stop === id)) {
+    if (stops.has(id) && !seen.has(id) && !leftOut.some((x) => x.stop === id) && !steered(stops.get(id))) {
       seen.add(id);
       steps.push({ kind: stops.get(id).kind, stop: id, added: true });
       forgotten++;
@@ -924,6 +1020,7 @@ export function checkPlan(answer, plan) {
   // The AI's order against the addon's own, over the horizon.
   let xpRates;
   let zoneCount;
+  let ownCut = 0;
   if (plan?.travel && typeof plan.travel === 'object') {
     const own = [];
     for (const st of list(plan?.localOrder)) {
@@ -933,23 +1030,36 @@ export function checkPlan(answer, plan) {
       else if (st?.kind === 'cross' && crossings.has(st.crossing)) own.push({ kind: 'cross', crossing: st.crossing });
       else if (st?.kind === 'hearth' && plan?.hearth) own.push({ kind: 'hearth' });
     }
-    const ai = xpPerHour(final, plan, stops, flights, crossings);
-    const ownRate = xpPerHour(own, plan, stops, flights, crossings);
+    // Under the player's steering, like with like: the addon's own order
+    // without the stops (and the travel into the zones) the steer leaves
+    // out, kept in its order and priced by the same time model from where
+    // the character stands, over the play time the steer sets.
+    let ownSteered = own;
+    let rated = plan;
+    if (steer) {
+      const cut = steerOrder(own, steered, stops, flights);
+      ownSteered = cut.steps;
+      ownCut = cut.stops;
+      if (steer.horizonMinutes) rated = { ...plan, horizonMinutes: steer.horizonMinutes };
+    }
+    const ai = xpPerHour(final, rated, stops, flights, crossings);
+    const ownRate = xpPerHour(ownSteered, rated, stops, flights, crossings);
     xpRates = { ai, own: ownRate };
     // The zones: an order that changes zones more often than the addon's own
     // is not used either (a zone is finished before the route leaves it).
-    zoneCount = { ai: zoneChanges(final, plan, stops), own: zoneChanges(own, plan, stops) };
-    if (own.length && ai < ownRate * (1 - AI_WORSE)) {
+    zoneCount = { ai: zoneChanges(final, plan, stops), own: zoneChanges(ownSteered, plan, stops) };
+    if (ownSteered.length && ai < ownRate * (1 - AI_WORSE)) {
       xpRates.keptLocal = true;
       xpRates.why = 'worse';
       drop('AI order worse: the route\'s own kept');
-    } else if (own.length && zoneCount.ai > zoneCount.own) {
+    } else if (ownSteered.length && zoneCount.ai > zoneCount.own) {
       xpRates.keptLocal = true;
       xpRates.why = 'zones';
       drop('AI order changed zones more often: the route\'s own kept');
     }
-    if (xpRates.keptLocal) final = own.slice(0, MAX_STEPS);
+    if (xpRates.keptLocal) final = ownSteered.slice(0, MAX_STEPS);
   }
+  if (steering?.dropped.length) drop('steering rule dropped', steering.dropped.length);
   return {
     steps: final,
     leftOut: xpRates?.keptLocal ? [] : leftOut,
@@ -957,12 +1067,15 @@ export function checkPlan(answer, plan) {
     dropped: [...dropped].map(([why, n]) => ({ why, n })),
     xpRates,
     zoneChanges: zoneCount,
+    // The steering's rules as checked (the addon checks and keeps them), and what they took out.
+    steer: steer ? { ...steer, ...(steering.dropped.length ? { dropped: steering.dropped } : {}) } : undefined,
+    steerApplied: steer ? { ai: dropped.get('left out by the steering') || 0, own: ownCut } : undefined,
   };
 }
 
 const LANGUAGE = {
-  en: 'Write "why", "leftOut" reasons and "advice" in English. Use the quest, zone and flight point names exactly as they are in the data.',
-  es: 'Write "why", "leftOut" reasons and "advice" in Spanish (the player\'s game is in Spanish). Use the quest, zone and flight point names exactly as they are in the data (they are the Spanish names the player sees).',
+  en: 'Write "why", "leftOut" reasons, "advice" and the steer\'s "applied" in English. Use the quest, zone and flight point names exactly as they are in the data.',
+  es: 'Write "why", "leftOut" reasons, "advice" and the steer\'s "applied" in Spanish (the player\'s game is in Spanish). Use the quest, zone and flight point names exactly as they are in the data (they are the Spanish names the player sees).',
 };
 
 // The instructions for the AI.
@@ -980,6 +1093,9 @@ export function buildRouteSystem(lang = 'en') {
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
 - "mostWorkElsewhere" (only when this continent has little left): the other continent where most of the player's quests are ("continent", how many "quests", how many "toHandIn"). You may say so in the advice; never invent stops there.
+- "playerNotes" (only when the player wrote some): the player's steering of this route, in their own words. It is limited to zones, quests, play time and the order: which zones to avoid or stay in, which quests to skip, how long they will play, what to do first. Follow it as far as a route can. Anything else (other players, what happens in the world, anything that is not routing) is not something a route can do: say so in the steer's "applied".
+- "steer" (only with "playerNotes", when the addon already turned these same notes into rules): send it back unchanged.
+- "zoneNames" (only with "playerNotes"): the zones the steer may name.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
 - "horizonMinutes": the minutes of play to plan (two hours); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives; "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
@@ -1006,11 +1122,13 @@ The stops are already limited to about two hours of play: the quests worth the m
 - In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
 - For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights", boats and zeppelins only from "crossings". A portal only when you are sure it exists in the original game. No invented NPCs or places: when unsure, give the direction and what to look for.
 - Leave out stops that do not fit those two hours or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
+- With "playerNotes", answer with a "steer" too: "avoidZones" (zones to leave out) and "onlyZones" (only when the player asks to stay within some zones), with names exactly as "zoneNames" or the stops give them; "avoidQuests" (the ids of quests in the stops the player wants to skip); "horizonMinutes" (only when the player says how long they will play, ${STEER_MIN_MINUTES} to ${STEER_MAX_MINUTES}); and "applied": one short sentence saying how the notes were applied and what a route can't do (for example "Avoiding Blasted Lands. The route can't see other players."). Leave out any field the notes don't ask for. A wish about what to do first ("do Searing Gorge first") goes into your order of steps, not into "steer". Without "playerNotes", no "steer". The addon leaves every stop the steer excludes out of your order and out of its own, and plans "horizonMinutes" of play instead of two hours.
 - ${LANGUAGE[lang] || LANGUAGE.en}
 
 ## Answer
 Only one JSON object, no other text:
-{"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"..."}
+{"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"...","steer":{"avoidZones":["..."],"onlyZones":["..."],"avoidQuests":[0],"horizonMinutes":0,"applied":"..."}}
+("steer" only with "playerNotes", and only the fields the notes ask for.)
 Steps, in order:
 - {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"...","how":"..."}
 - {"kind":"fly","from":<flight point id>,"to":<flight point id>,"why":"...","how":"..."}
@@ -1041,6 +1159,8 @@ export function buildRouteMessage(plan, character = {}) {
     if (groundGraph(ground)) { delete travel.flyCut; delete travel.flyCutSameZone; }
     shown = { ...plan, travel };
   }
+  // (The player's own words: plain text, as long as the addon lets them be.)
+  if (typeof plan?.playerNotes === 'string') shown = { ...shown, playerNotes: plainText(plan.playerNotes, 300) || undefined };
   return `Character: ${JSON.stringify(who)}\n\nRoute data:\n${JSON.stringify(shown)}`;
 }
 

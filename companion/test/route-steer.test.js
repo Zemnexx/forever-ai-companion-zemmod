@@ -1,0 +1,339 @@
+// Steering the route (Route.lua, RouteUI.lua, route.js): the player's own
+// words for the AI ("playerNotes"), the rules the AI makes of them (the
+// steer), checked by code and applied everywhere: the pool, the route's own
+// order, the AI's, the re-sort, "Zones ahead", the horizon. Each zone map is
+// 4000 yd across: one map unit is 40 yd.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runLua } from './helpers.js';
+import { checkPlan, validateSteer, buildRouteSystem, buildRouteMessage, xpPerHour, AI_WORSE } from '../src/route.js';
+import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
+
+const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
+
+// Level 30 in Ashenvale (50, 50): three quests by the character, four
+// better ones (level 32) at the Crossroads in the Barrens (the owner's
+// Blasted Lands: the most experience, the zone they want to avoid), two
+// poorer ones (level 26) in Thousand Needles. Flight points known at
+// Splintertree, the Crossroads, Gadgetzan and Camp Taurajo.
+const WORLD = `
+  for k in pairs(QUESTS) do QUESTS[k] = nil end
+  LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
+  LEVEL = 30
+  MAP, POS, ZONE, SUBZONE = 1440, { 0.5, 0.5 }, "Ashenvale", ""
+  function OFFER(id, name, map, x, y, level)
+    local area = AREA_OF[map]
+    NPCS[40000 + id] = { name = "Giver " .. id, friendlyToFaction = "H", spawns = { [area] = { { x, y } } } }
+    NPCS[50000 + id] = { name = "Beast " .. id, spawns = { [area] = { { x + 3, y }, { x + 4, y } } } }
+    QUESTS[id] = QUEST_ROW(name, area, level or 30, 40000 + id, { objectives = { { { 50000 + id } } }, finishedBy = { { 40000 + id } } })
+  end
+  for i = 1, 3 do OFFER(2000 + i, "Ashen Job " .. i, 1440, 54, 50, 30) end
+  for i = 1, 4 do OFFER(2100 + i, "Barrens Job " .. i, 1413, 50, 34, 32) end
+  for i = 1, 2 do OFFER(2200 + i, "Needles Job " .. i, 1441, 50, 50, 26) end
+  -- The AI's answer to the plan: its own steps, without the stops whose id matches skip.
+  function ANSWER(r, id, steer, skip)
+    local steps = {}
+    for _, st in ipairs(r.steps) do
+      if st.stop and not (skip and st.stop:match(skip)) then steps[#steps + 1] = { kind = st.kind, stop = st.stop } end
+    end
+    r.ai = { state = "asking", id = id }
+    ns.Route:OnResult({ id = id, ok = true, model = "Test AI", data = { steps = steps, steer = steer } })
+  end
+  function HAS(r, pattern)
+    for id in pairs(r.stops) do if id:match(pattern) then return true end end
+    return false
+  end
+`;
+const FLIGHTS = `
+  ns.Core:CharData().flights[1414].known = { { id = 1 }, { id = 2 }, { id = 5 }, { id = 6 } }
+`;
+const AVOID = `{ avoidZones = { "the barrens" }, applied = "Avoiding The Barrens. The route can't see other players." }`;
+
+test('the field: Enter or leaving the box keeps the notes cleaned, per character; the clear button and an empty box remove them; a hint while empty', () => {
+  const run = (locale) => json(`
+    GameTooltip = { SetOwner = function() TIP = {} end, AddLine = function(_, s) TIP[#TIP + 1] = s end, Show = function() end, Hide = function() end }
+    ns.UI:Show()
+    ns.RouteUI:ShowView()
+    local p = ns.RouteUI.viewParts
+    local box = p.steerBox
+    local a = { label = p.steerLabel.text, hint = p.steerHint.text, hintShown = p.steerHint.shown, max = ns.Route.NOTES_MAX }
+    box.scripts.OnEnter(box)
+    a.tip = TIP
+    -- Typed with the game's colour codes, a line break, spaces: kept clean.
+    box:SetText("  Avoid |cffff0000Blasted|r Lands,\\n   it is   contested  ")
+    box.scripts.OnTextChanged(box)
+    a.hintTyping = p.steerHint.shown
+    box.scripts.OnEnterPressed(box)
+    a.kept, a.shown, a.saved = ns.Route:Notes(), box:GetText(), ns.Core:CharData().routeNotes
+    a.said = ns.RouteUI.message and ns.RouteUI.message.text or false
+    -- Leaving the box saves too.
+    box:SetText("Stay in Ashenvale")
+    box.scripts.OnEditFocusLost(box)
+    a.left = ns.Route:Notes()
+    -- 300 letters (accented: two bytes each) are cut to NOTES_MAX letters.
+    box:SetText(string.rep("é", 300))
+    box.scripts.OnEnterPressed(box)
+    local n = 0
+    for _ in ns.Route:Notes():gmatch("[^\\128-\\191]") do n = n + 1 end
+    a.letters = n
+    a.whole = ns.Route:Notes():sub(-2) == "é"
+    -- The clear button, and an emptied box.
+    p.steerClear.scripts.OnClick(p.steerClear)
+    a.cleared, a.clearedBox, a.hintBack = ns.Route:Notes() or false, box:GetText(), p.steerHint.shown
+    box:SetText("Avoid Tanaris"); box.scripts.OnEnterPressed(box)
+    box:SetText("   "); box.scripts.OnEnterPressed(box)
+    a.emptied = ns.Route:Notes() or false
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
+  const en = run('enUS');
+  assert.equal(en.label, 'Steer the route');
+  assert.equal(en.hint, 'Avoid a zone, stay in one, skip a quest, play time, what first');
+  assert.equal(en.hintShown, true);
+  assert.equal(en.hintTyping, false);
+  assert.equal(en.tip[0], 'Steer the route');
+  assert.match(en.tip[1], /^Tell the route which zones to avoid or stay in, .* It cannot see other players or what happens in the world\.$/);
+  assert.equal(en.kept, 'Avoid Blasted Lands, it is contested');
+  assert.equal(en.shown, en.kept);
+  assert.equal(en.saved, en.kept, 'kept with the character');
+  assert.equal(en.said, 'Changed: it applies when you plan again.');
+  assert.equal(en.left, 'Stay in Ashenvale');
+  assert.equal(en.letters, 250);
+  assert.equal(en.whole, true, 'never a letter cut in two');
+  assert.deepEqual([en.cleared, en.clearedBox, en.hintBack], [false, '', true]);
+  assert.equal(en.emptied, false);
+  const es = run('esES');
+  assert.equal(es.label, 'Orientar la ruta');
+  assert.equal(es.hint, 'Evitar una zona, quedarse en una, saltar una misión, tiempo de juego, qué primero');
+  assert.equal(es.tip[0], 'Orientar la ruta');
+});
+
+test('the request carries the notes (and the zones the steer may name), then the steer once the AI made one; without notes, none of it', () => {
+  const out = json(FLIGHTS + `
+    local r0 = PLAN(true)
+    local p0 = ns.Route:Payload(r0)
+    local a = { none = { p0.playerNotes or false, p0.steer or false, p0.zoneNames or false } }
+    ns.Route:SetNotes("Avoid the Barrens, it is contested")
+    local r = PLAN(true)
+    local p = ns.Route:Payload(r)
+    a.notes, a.steer, a.names = p.playerNotes, p.steer or false, p.zoneNames
+    a.view = ns.RouteUI:ViewData().steer
+    ANSWER(r, "ai1", ${AVOID}, "^%a21")
+    local r2 = PLAN(true)
+    local p2 = ns.Route:Payload(r2)
+    a.steer2 = p2.steer
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.deepEqual(out.none, [false, false, false]);
+  assert.equal(out.notes, 'Avoid the Barrens, it is contested');
+  assert.equal(out.steer, false, 'not known yet for these notes');
+  assert.ok(out.names.includes('The Barrens') && out.names.includes('Ashenvale'), out.names.join());
+  assert.equal(out.view, "Your steering needs the AI: the route below doesn't use it yet", 'a plan made here alone, without the AI');
+  assert.deepEqual(out.steer2, { avoidZones: ['The Barrens'], applied: "Avoiding The Barrens. The route can't see other players." });
+});
+
+test('the steer is checked: a zone or quest not in the request is dropped and counted, the minutes bounded; the app checks it the same way', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Avoid the Barrens and Atlantis, skip quest 2201, I have nine hours")
+    local r = PLAN(true)
+    local a = { payload = ns.Route:Payload(r) }
+    ANSWER(r, "ai1", { avoidZones = { "THE BARRENS", "Atlantis" }, onlyZones = { 42 }, avoidQuests = { 2201, "2202", 999 },
+      horizonMinutes = 540, applied = "Avoiding The Barrens, skipping one quest." }, "^%a21")
+    a.steer = r.steer
+    a.diag = ns.Route:Diagnostics().steer
+    a.horizon = r.horizon
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.deepEqual(out.steer.avoidZones, ['The Barrens'], 'the request\'s spelling');
+  assert.equal(out.steer.onlyZones, undefined);
+  assert.deepEqual(out.steer.avoidQuests, [2201, 2202]);
+  assert.equal(out.steer.horizonMinutes, 240);
+  assert.equal(out.horizon, 240);
+  assert.deepEqual(out.steer.dropped, ['avoidZones: Atlantis', 'onlyZones: 42', 'avoidQuests: 999', 'horizonMinutes: 540, bounded to 240']);
+  assert.match(out.diag, /^avoid zones: The Barrens; avoid quests: 2201, 2202; 240 min; applied: Avoiding The Barrens, skipping one quest\.; dropped: /);
+  // The app.
+  const plan = out.payload;
+  const stops = new Map(plan.stops.map((s) => [s.id, s]));
+  const zones = new Map(plan.stops.map((s) => [s.zone.toLowerCase(), s.zone]));
+  const v = validateSteer({ steer: { avoidZones: ['THE BARRENS', 'Atlantis'], avoidQuests: [2201, 999], horizonMinutes: 5 } }, plan, stops, zones);
+  assert.deepEqual(v.steer, { avoidZones: ['The Barrens'], avoidQuests: [2201], horizonMinutes: 15 });
+  assert.deepEqual(v.dropped, ['avoidZones: Atlantis', 'avoidQuests: 999', 'horizonMinutes: 5, bounded to 15']);
+  assert.equal(validateSteer({ steer: { avoidZones: ['The Barrens'] } }, { ...plan, playerNotes: undefined }, stops, zones), null, 'no notes, no steer');
+});
+
+test('the owner\'s case, "avoid Blasted Lands": the AI\'s order without that zone is compared with the route\'s own without it, not with the better unfiltered one', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Avoid the Barrens, it is contested")
+    local r = PLAN(true)
+    local a = { payload = ns.Route:Payload(r), rateBefore = r.xpPerHour }
+    -- The AI keeps the Barrens' stops in its order: they go too.
+    local steps = {}
+    for _, st in ipairs(r.steps) do if st.stop then steps[#steps + 1] = { kind = st.kind, stop = st.stop } end end
+    a.answer = steps
+    ANSWER(r, "ai1", ${AVOID})
+    a.kinds, a.source, a.rates, a.dropped, a.applied = KINDS(r), r.source, r.aiRates, r.dropped, r.steerApplied
+    a.barrens = HAS(r, "^%a21")
+    a.outlook = ns.Route:Diagnostics().outlook
+    a.view = ns.RouteUI:ViewData().steer
+    a.left = ns.RouteUI:ViewData().leftOut
+    a.reason = ns.Route:RouteReason(r, 2101, 2)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.source, 'ai', 'used: as good as the route\'s own without the Barrens');
+  assert.equal(out.barrens, false);
+  assert.doesNotMatch(out.kinds, /2\d*21\d\d|fly:1>2/);
+  assert.equal(out.rates.ai, out.rates.own);
+  assert.ok(out.rates.own < out.rateBefore * (1 - 0.2), `${out.rates.own} against ${out.rateBefore}: the unfiltered own would have refused it`);
+  assert.equal(out.dropped['addon: left out by the steering'], 12);
+  assert.deepEqual(out.applied, { pool: 0, own: 12, ai: 12 });
+  assert.ok(!out.outlook.some((l) => /Barrens/.test(l)), out.outlook.join('\n'));
+  assert.equal(out.view, "Steering: Avoiding The Barrens. The route can't see other players.");
+  assert.match(out.left, /Left out: 4 by your steering\./);
+  assert.equal(out.reason, 'left out by your steering (zone The Barrens)');
+  // The app, the same answer with the same steer: like with like.
+  const plan = out.payload;
+  const answer = { steps: out.answer, steer: { avoidZones: ['The Barrens'], applied: 'Avoiding The Barrens.' } };
+  const app = checkPlan(answer, plan);
+  assert.equal(app.xpRates.keptLocal, undefined);
+  assert.ok(!app.steps.some((st) => /^[pot]21/.test(st.stop || '')), JSON.stringify(app.steps));
+  assert.deepEqual(app.dropped.find((d) => d.why === 'left out by the steering'), { why: 'left out by the steering', n: 12 });
+  assert.deepEqual(app.steer, { avoidZones: ['The Barrens'], applied: 'Avoiding The Barrens.' });
+  assert.deepEqual(app.steerApplied, { ai: 12, own: 12 });
+  // Without the steer, the AI's order that leaves the Barrens out (saying
+  // so) is refused: the unfiltered own is far better, and it goes back there.
+  const noBarrens = {
+    steps: out.answer.filter((st) => !/^[pot]21/.test(st.stop)),
+    leftOut: out.answer.filter((st) => /^[pot]21/.test(st.stop)).map((st) => ({ stop: st.stop, why: 'contested' })),
+  };
+  const plain = checkPlan(noBarrens, { ...plan, playerNotes: undefined });
+  assert.equal(plain.xpRates.keptLocal, true);
+  assert.ok(plain.steps.some((st) => /^[pot]21/.test(st.stop || '')), 'falls back to the Barrens');
+  // With it, the AI's order without them is used.
+  const steered = checkPlan({ ...noBarrens, steer: answer.steer }, plan);
+  assert.equal(steered.xpRates.keptLocal, undefined);
+});
+
+test('an AI order that is refused falls back to the route\'s own order without what the steer leaves out (the addon and the app)', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Avoid the Barrens")
+    local r = PLAN(true)
+    local a = { payload = ns.Route:Payload(r) }
+    -- A poor order: only the Needles, far away, Ashenvale's quests left out.
+    local steps, leftOut = {}, {}
+    for _, id in ipairs({ "p2201", "o2201", "t2201", "p2202", "o2202", "t2202" }) do steps[#steps + 1] = { kind = r.stops[id].kind, stop = id } end
+    for _, id in ipairs({ "p2001", "o2001", "t2001", "p2002", "o2002", "t2002", "p2003", "o2003", "t2003" }) do leftOut[#leftOut + 1] = { stop = id, why = "x" } end
+    a.answer, a.leftOut = steps, leftOut
+    r.ai = { state = "asking", id = "ai1" }
+    ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = steps, leftOut = leftOut, steer = ${AVOID} } })
+    a.kinds, a.source, a.worse = KINDS(r), r.source, r.aiWorse or false
+    a.barrens = HAS(r, "^%a21")
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.source, 'local');
+  assert.ok(out.worse, 'refused: worse');
+  assert.equal(out.barrens, false, 'the route\'s own order, without the Barrens');
+  assert.match(out.kinds, /^pickup:p2001,.*turnin:t2003,.*pickup:p220/);
+  const app = checkPlan({ steps: out.answer, leftOut: out.leftOut, steer: { avoidZones: ['The Barrens'] } }, out.payload);
+  assert.equal(app.xpRates.keptLocal, true);
+  assert.ok(!app.steps.some((st) => /^[pot]21/.test(st.stop || '')), 'the app\'s fallback is the steered own order too');
+  assert.ok(!app.steps.some((st) => st.kind === 'fly' && st.to === 2), 'nor its flight to the Crossroads');
+});
+
+test('the steer holds for a plan again and a re-sort until the notes change; new notes wait for the AI; no answer: the view says so', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Avoid the Barrens")
+    local r = PLAN(true)
+    ANSWER(r, "ai1", ${AVOID}, "^%a21")
+    local a = {}
+    -- Plan again: the Barrens are not in the pool, the count shows, the zones ahead lose them.
+    local r2 = PLAN(true)
+    a.again = HAS(r2, "^%a21")
+    a.excluded = r2.excluded.notes
+    a.pool = r2.steerApplied.pool
+    a.outlook = ns.Route:Diagnostics().outlook
+    a.view = ns.RouteUI:ViewData().steer
+    -- A re-sort elsewhere: still without them.
+    GO(1413, 0.5, 0.36)
+    ns.Route:Resort("test")
+    a.resort = HAS(r2, "^%a21")
+    -- New notes: the next plan has no steer until the AI answers; it fails.
+    ns.Route:SetNotes("Stay in Ashenvale")
+    a.changed = ns.RouteUI:ViewData().steer
+    GO(1440, 0.5, 0.5)
+    local r3 = PLAN(true)
+    a.fresh = HAS(r3, "^%a21")
+    a.steer3 = r3.steer or false
+    r3.ai = { state = "asking", id = "ai3" }
+    a.asking = ns.RouteUI:ViewData().steer
+    ns.Route:OnResult({ id = "ai3", ok = false, text = "Error: timed out" })
+    a.failed = ns.RouteUI:ViewData().steer
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.again, false);
+  assert.equal(out.excluded, 4);
+  assert.equal(out.pool, 4);
+  assert.ok(!out.outlook.some((l) => /Barrens/.test(l)), out.outlook.join('\n'));
+  assert.equal(out.view, "Steering: Avoiding The Barrens. The route can't see other players.");
+  assert.equal(out.resort, false);
+  assert.equal(out.changed, "Steering: Avoiding The Barrens. The route can't see other players. Your steering changed: it applies from the next plan.");
+  assert.equal(out.fresh, true, 'the old steer is not used for other notes');
+  assert.equal(out.steer3, false);
+  assert.equal(out.asking, 'Your steering is with the AI: it applies when the answer comes.');
+  assert.equal(out.failed, "Your steering needs the AI: the route below doesn't use it yet");
+});
+
+test('onlyZones keeps the route in those zones; avoidQuests skips quests; horizonMinutes sets the plan\'s length', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Stay in Ashenvale")
+    local r = PLAN(true)
+    ANSWER(r, "ai1", { onlyZones = { "Ashenvale" }, applied = "Staying in Ashenvale." })
+    local a = { only = KINDS(r), zones = {} }
+    for _, s in pairs(r.stops) do a.zones[s.zone] = true end
+    ns.Route:SetNotes("Skip Ashen Job 2, I have 30 minutes")
+    r = PLAN(true)
+    ANSWER(r, "ai2", { avoidQuests = { 2002 }, horizonMinutes = 30, applied = "Skipping Ashen Job 2, 30 minutes." })
+    a.skipped = HAS(r, "^%a2002$")
+    a.horizon = r.horizon
+    local r2 = PLAN(true)
+    a.horizon2, a.minutes2, a.payloadHorizon = r2.horizon, r2.minutes, ns.Route:Payload(r2).horizonMinutes
+    a.skipped2 = HAS(r2, "^%a2002$")
+    a.reason = ns.Route:RouteReason(r2, 2002, 0)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.deepEqual(Object.keys(out.zones), ['Ashenvale']);
+  assert.doesNotMatch(out.only, /fly:/);
+  assert.equal(out.skipped, false);
+  assert.equal(out.horizon, 30);
+  assert.equal(out.horizon2, 30);
+  assert.equal(out.payloadHorizon, 30);
+  assert.ok(out.minutes2 <= 31, String(out.minutes2));
+  assert.equal(out.skipped2, false);
+  assert.equal(out.reason, 'left out by your steering (quest)');
+});
+
+test('a complete quest whose hand-in the steer leaves out is not handed in by this route: it shows under "To hand in elsewhere"', () => {
+  const out = json(FLIGHTS + `
+    ADD_QUEST(2900, "Crossroads Report", 1413, 0.5, 0.3, true, 30)
+    ns.Route:SetNotes("Avoid the Barrens")
+    local r = PLAN(true)
+    local a = { first = r.stops.t2900 ~= nil }
+    ANSWER(r, "ai1", ${AVOID})
+    a.handed = r.stops.t2900 ~= nil
+    a.elsewhere = ns.Route.ElsewhereText(r) or false
+    local r2 = PLAN(true)
+    a.again = r2.stops.t2900 ~= nil
+    a.elsewhere2 = ns.Route.ElsewhereText(r2) or false
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.first, true, 'before the steer was known');
+  assert.equal(out.handed, false);
+  assert.equal(out.elsewhere, 'To hand in elsewhere: Crossroads Report in The Barrens.');
+  assert.equal(out.again, false);
+  assert.equal(out.elsewhere2, 'To hand in elsewhere: Crossroads Report in The Barrens.');
+});
+
+test('the AI\'s instructions describe the notes, the steer and its answer; the message carries the notes as plain text', () => {
+  const sys = buildRouteSystem('en');
+  assert.match(sys, /- "playerNotes" \(only when the player wrote some\): the player's steering of this route, in their own words\. It is limited to zones, quests, play time and the order/);
+  assert.match(sys, /Anything else \(other players, what happens in the world, anything that is not routing\) is not something a route can do: say so in the steer's "applied"\./);
+  assert.match(sys, /- With "playerNotes", answer with a "steer" too: "avoidZones"/);
+  assert.match(sys, /"horizonMinutes" \(only when the player says how long they will play, 15 to 240\)/);
+  assert.match(sys, /"steer":\{"avoidZones":\["\.\.\."\],"onlyZones":\["\.\.\."\],"avoidQuests":\[0\],"horizonMinutes":0,"applied":"\.\.\."\}\}/);
+  assert.match(buildRouteSystem('es'), /"advice" and the steer's "applied" in Spanish/);
+  const msg = buildRouteMessage({ stops: [], playerNotes: 'Avoid\u0007 *Blasted* Lands' });
+  assert.match(msg, /"playerNotes":"Avoid Blasted Lands"/);
+  assert.equal(typeof xpPerHour, 'function');
+  assert.equal(AI_WORSE, 0.2);
+});
