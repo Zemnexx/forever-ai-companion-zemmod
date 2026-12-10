@@ -749,10 +749,11 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
   assert.equal(out.n, 3);
   assert.deepEqual(out.first, [3001, 'Alpha Vale', 3002, 'Beta Hills', 1, -6040, 26800, -5960, 26800, 2]);
   assert.equal(out.added, 2);
+  // (Each with its shape: the two maps read, the yards between its places, how often seen.)
   assert.deepEqual(out.lines, [
-    'Alpha Vale -> Beta Hills: 1200 yd from the data\'s, added (seen 2 times)',
-    'Alpha Vale -> Beta Hills: 0 yd from the data\'s',
-    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added',
+    'Alpha Vale -> Beta Hills: 1200 yd from the data\'s, added (maps 3001 > 3002, 80 yd apart, seen 2)',
+    'Alpha Vale -> Beta Hills: 0 yd from the data\'s (maps 3001 > 3002, 80 yd apart, seen 1)',
+    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added (maps 3002 > 3003, 80 yd apart, seen 1)',
   ]);
   assert.equal(out.data, 'test: 2 crossings (2 placed), 0 city gates, 2 zone factors, 2 seen added');
   // The leg in the north now goes by the crossing seen there: from (-6400, 26400) and to (-5600, 26400).

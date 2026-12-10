@@ -908,7 +908,14 @@ export function checkPlan(answer, plan) {
   // The player's steering: its rules checked, and applied to every order below.
   const steering = validateSteer(answer, plan, stops, zones);
   const steer = steering?.steer || null;
-  const steered = steerExcludes(steer);
+  // (A quest to pick up goes whole: any of its stops left out takes the others.)
+  const steerOut = steerExcludes(steer);
+  const wholeOut = new Set();
+  if (steer) {
+    const toPick = new Set([...stops.values()].filter((s) => s.kind === 'pickup').map((s) => s.quest));
+    for (const s of stops.values()) if (toPick.has(s.quest) && steerOut(s)) wholeOut.add(s.quest);
+  }
+  const steered = (p) => !!p && ((p.quest != null && wholeOut.has(p.quest)) || steerOut(p));
 
   const dropped = new Map();
   const drop = (why, n = 1) => dropped.set(why, (dropped.get(why) || 0) + n);

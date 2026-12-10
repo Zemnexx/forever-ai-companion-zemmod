@@ -240,11 +240,22 @@ function Route:SetNotes(text)
   return n, changed
 end
 
--- The steer worked out for exactly these notes, or nil.
+-- What the steer is kept by: the notes in lower case, the spaces collapsed,
+-- the punctuation at the end dropped ("Avoid Blasted Lands." and "avoid
+-- blasted lands" are the same notes). nil for no notes.
+function Route.NotesKey(notes)
+  if type(notes) ~= "string" then return nil end
+  local k = notes:lower():gsub("%s+", " "):gsub("^ ", ""):gsub("[%s%.!?,;:]+$", "")
+  if k == "" then return nil end
+  return k
+end
+
+-- The steer worked out for these notes (by Route.NotesKey), or nil.
 function Route:SteerFor(notes)
   local data = charData()
   local e = data and data.routeSteer
-  if type(notes) ~= "string" or type(e) ~= "table" or e.notes ~= notes or type(e.steer) ~= "table" then return nil end
+  local key = Route.NotesKey(notes)
+  if not key or type(e) ~= "table" or type(e.steer) ~= "table" or Route.NotesKey(e.notes) ~= key then return nil end
   return e.steer
 end
 
@@ -1532,6 +1543,7 @@ Route.SEEN_NEW = 150          -- yards: farther than this from every crossing of
 Route.SEEN_JUMP = 300         -- yards moved since the last reading: a hearthstone, boat, portal or death, not a crossing
 Route.SEEN_GAP = 5            -- seconds since the last reading: longer, not a crossing (a loading screen not seen)
 Route.SEEN_HOLD = 2           -- seconds a crossing seen waits for a reading with no jump before it is kept (a teleport's place and zone may change a moment apart)
+Route.SEEN_TWICE = 2          -- a crossing between zones the data does not join at all joins the graph once seen this often at one place (a real way is walked again; a glitch does not repeat there)
 Route.seenVersion = 0         -- raised when a crossing seen joins: the ground graph is built again
 
 -- Yards between two world positions (as the app's mirror works them out).
@@ -1563,8 +1575,10 @@ end
 -- Why a crossing seen is not believable, or nil: a place on a map that
 -- belongs to another zone than the one it was read in (a teleport or a
 -- landing, where the zone's name and the place changed a moment apart: both
--- places then lie in one zone), or its two places farther apart than
--- SEEN_JUMP. A map whose zone can't be told is not held against it.
+-- places then lie in one zone), a place outside its zone's map (the same,
+-- when the map read was not a zone's: a continent's), or its two places
+-- farther apart than SEEN_JUMP. A map whose zone can't be told is not held
+-- against it.
 local function seenProblem(e)
   if type(e) ~= "table" or type(e.a) ~= "table" or type(e.b) ~= "table" then return "no places" end
   local function other(p, z)
@@ -1572,6 +1586,15 @@ local function seenProblem(e)
     return zm ~= nil and num(z) ~= nil and zm ~= z
   end
   if other(e.a, e.za) or other(e.b, e.zb) then return "a place on a map of another zone" end
+  local function outside(p, z)
+    if not (num(z) and num(e.c) and num(p.wx) and num(p.wy) and C_Map and C_Map.GetMapPosFromWorldPos) then return false end
+    local v = vector(p.wx, p.wy)
+    if not v then return false end
+    local _, pos = safe(C_Map.GetMapPosFromWorldPos, e.c, v, z)
+    local x, y = xy(pos)
+    return x ~= nil and y ~= nil and (x < -0.01 or x > 1.01 or y < -0.01 or y > 1.01)
+  end
+  if outside(e.a, e.za) or outside(e.b, e.zb) then return "a place outside its zone's map" end
   if num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) and hyp(e.a, e.b) > Route.SEEN_JUMP then
     return string.format("%d yd apart", floor(hyp(e.a, e.b) + 0.5))
   end
@@ -1682,7 +1705,8 @@ function Route.Ground()
     if type(e) == "table" and num(e.za) and num(e.zb) and num(e.c) and type(e.a) == "table" and type(e.b) == "table"
       and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) then
       local d = Route.SeenDistance(g, e)
-      if not d or d > Route.SEEN_NEW then
+      -- (Between zones the data does not join at all: only once seen twice at the same place.)
+      if (d and d > Route.SEEN_NEW) or (not d and (num(e.n) or 1) >= Route.SEEN_TWICE) then
         local pa = { c = e.c, wx = e.a.wx, wy = e.a.wy, z = e.za }
         local pb = { c = e.c, wx = e.b.wx, wy = e.b.wy, z = e.zb }
         link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2)
@@ -2146,14 +2170,17 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
         if d < ground then ground, nearest = d, p end
       end
       z.travel = z.here and 0 or ground
+      -- (Of the known flight points in the zone, the one nearest its nearest place.)
+      local bestF, bestVia
       for _, f in ipairs(flightList) do
         if f.zone == z.name and not z.across then
-          z.flight = f.name
-          if nearest then
-            local viaFlight = takeoff + Route.ZONE_FLIGHT_YARDS + dist(f, nearest)
-            if viaFlight < z.travel then z.travel = viaFlight end
-          end
+          local via = nearest and (takeoff + Route.ZONE_FLIGHT_YARDS + dist(f, nearest)) or nil
+          if not bestF or (via and (not bestVia or via < bestVia)) then bestF, bestVia = f, via end
         end
+      end
+      if bestF then
+        z.flight = bestF.name
+        if bestVia and bestVia < z.travel then z.travel = bestVia end
       end
       if nearest and not z.here then
         local fo = Route.FlightOption(here, nearest, flightList, ctx)
@@ -2420,45 +2447,90 @@ function Route.FindGroups(stops, needs, here, opts)
   local groups = {}
   for _, root in ipairs(roots) do
     local list = comps[root]
-    if #list >= 2 then groups[#groups + 1] = Route.MakeGroup("G" .. (#groups + 1), list, share, find, root) end
+    if #list >= 2 then groups[#groups + 1] = Route.MakeGroup("G" .. (#groups + 1), list, share, find, root, needs) end
   end
   return groups, share, left, found
 end
 
--- One group from its members: the targets they share (three at most), and its
--- area: where the first quest in the log is done (the game's place), else
--- the first shared area.
-function Route.MakeGroup(id, list, share, find, root)
+-- The zone a group member's work is in: a quest to pick up, its largest
+-- target area's (else its giver's); one in the log, where its objective is
+-- (the game's place, else its targets').
+local function workZone(m, needs)
+  if not m.log then
+    local a = needs and needs[m.q] and needs[m.q].a and needs[m.q].a[1]
+    if type(a) == "table" and a.zone then return a.zone end
+  end
+  return m.stop and m.stop.zone or nil
+end
+Route.WorkZone = workZone
+
+-- One group from its members: the targets they share (three at most), and
+-- its area, where its members' work is: in the zone most of them work in
+-- (workZone; the first of those tied, in the members' order), the place of
+-- the first quest in the log done there (the game's place), else the first
+-- area they share there, else the first member's own target area there. A
+-- place in another zone (a share through an item many creatures drop, far
+-- away) never becomes the group's area.
+function Route.MakeGroup(id, list, share, find, root, needs)
   local g = { id = id, quests = {}, log = {}, pickups = {}, names = {} }
   local seenName = {}
+  local count, zones = {}, {}
+  for _, m in ipairs(list) do
+    local z = workZone(m, needs)
+    if z then
+      if not count[z] then count[z] = 0; zones[#zones + 1] = z end
+      count[z] = count[z] + 1
+    end
+  end
+  local zone
+  for _, z in ipairs(zones) do if not zone or count[z] > count[zone] then zone = z end end
+  local function here(p) return type(p) == "table" and (not zone or p.zone == zone) end
   for _, m in ipairs(list) do
     g.quests[#g.quests + 1] = m.q
     if m.log then g.log[#g.log + 1] = m.q else g.pickups[#g.pickups + 1] = m.q end
-    if m.log and not g.area and placed(m.stop) and not m.stop.fromTargets then g.area = placeOnly(m.stop) end
+    if m.log and not g.area and placed(m.stop) and not m.stop.fromTargets and here(m.stop) then g.area = placeOnly(m.stop) end
     for _, other in ipairs(sortedKeys(share[m.q])) do
       local sh = share[m.q][other]
       if find(other) == root then
         for _, n in ipairs(sh.names) do
           if not seenName[n] and #g.names < 3 then seenName[n] = true; g.names[#g.names + 1] = n end
         end
-        g.shareArea = g.shareArea or sh.area
+        if here(sh.area) then g.shareArea = g.shareArea or sh.area end
       end
     end
   end
   g.area = g.area or placeOnly(g.shareArea)
+  if not g.area and zone then
+    for _, m in ipairs(list) do
+      for _, p in ipairs(needs and needs[m.q] and needs[m.q].a or {}) do
+        if not g.area and placed(p) and p.zone == zone then g.area = placeOnly(p) end
+      end
+      if not g.area and not m.log and placed(m.stop) and m.stop.zone == zone then g.area = placeOnly(m.stop) end
+    end
+  end
   g.shareArea = nil
-  g.zone = g.area and g.area.zone or nil
+  g.zone = g.area and g.area.zone or zone
   return g
 end
 
--- The place of `n`'s areas nearest to `to` (its first without a measure).
-local function nearestArea(n, to)
+-- The place of `n`'s areas nearest to `to` (its first without a measure):
+-- among those in `zone` when it has any there (the group's), so a quest's
+-- work is never dragged into another zone; `to` only when it has no area.
+local function nearestArea(n, to, zone)
   local best, bestD
-  for _, p in ipairs(n and n.a or {}) do
-    local d = measured(p, to)
-    if d and (not bestD or d < bestD) then best, bestD = p, d end
+  local inZone = false
+  if zone then
+    for _, p in ipairs(n and n.a or {}) do if p.zone == zone then inZone = true break end end
   end
-  return best or (n and n.a[1]) or to
+  local first
+  for _, p in ipairs(n and n.a or {}) do
+    if not inZone or p.zone == zone then
+      first = first or p
+      local d = measured(p, to)
+      if d and (not bestD or d < bestD) then best, bestD = p, d end
+    end
+  end
+  return best or first or to
 end
 
 local function namesText(names)
@@ -2500,7 +2572,7 @@ function Route.ApplyGroups(stops, groups, needs, share)
     if g and s.kind == "pickup" then
       s.sharedWith = Route.SharedWith(s.q, share, function(other) return titles[other] and groupOf[other] == g end, titles)
       local n = needs[s.q]
-      local place = placeOnly(nearestArea(n, g.area)) or { zone = g.zone }
+      local place = placeOnly(nearestArea(n, g.area, g.zone)) or { zone = g.zone }
       local o = stop("objective", s.q, s.title, s.lvl, place)
       o.xp, o.xpEst, o.rel, o.group, o.forPickup = s.xp, s.xpEst, s.rel, g.id, true
       out[#out + 1] = o
@@ -3609,7 +3681,11 @@ function Route.KnownFlights(from)
             local info = safe(C_Map.GetMapInfoAtPosition, continent, x, y)
             zone = type(info) == "table" and info.name or nil
           end
-          zone = zone or n.name:match(",%s*([^,]+)$")
+          -- (At a border the map's lookup can name the zone next door: the
+          -- flight point's own name says its zone, "Kargath, Badlands".)
+          local named = n.name:match(",%s*([^,]+)$")
+          if zone and named and not n.name:find(zone, 1, true) and mapByName(named) then zone = named end
+          zone = zone or named
           local p = makePlace(continent, x * 100, y * 100, zone)
           -- On its zone's map rather than the continent's: for the waypoint and the place shown.
           local zoneMap = mapByName(zone)
@@ -4450,7 +4526,17 @@ function Route.CheckAnswer(data, r, removed)
   local function drop(why) dropped[why] = (dropped[why] or 0) + 1 end
   local zones = knownZones(r)
   local steer = r.steer
-  local function steered(p) return steer and type(p) == "table" and Route.SteerWhy(steer, p) ~= nil end
+  -- (A quest to pick up goes whole: any of its stops left out takes the others.)
+  local wholeOut = {}
+  if steer then
+    local toPick = {}
+    for _, s in pairs(r.stops) do if s.kind == "pickup" then toPick[s.q] = true end end
+    for _, s in pairs(r.stops) do if toPick[s.q] and Route.SteerWhy(steer, s) then wholeOut[s.q] = true end end
+  end
+  local function steered(p)
+    if not (steer and type(p) == "table") then return false end
+    return (p.q ~= nil and wholeOut[p.q]) or Route.SteerWhy(steer, p) ~= nil
+  end
   -- A reason and directions for the first TEXT_STEPS steps only (the view writes its own beyond).
   local function reason(s)
     if #steps >= Route.TEXT_STEPS then return nil end
@@ -4923,15 +5009,17 @@ end
 
 -- The stops the steer leaves out of the pool (Route.SteerWhy): a quest to
 -- pick up when any of its places is (its giver, a target area, its
--- hand-in: needs); a quest in the log stop by stop (an objective there, a
--- hand-in there). Returns the stops kept, those left out, and { [q] = why }.
+-- hand-in: needs), never only part of it; one picked up only in passing
+-- (passingOnly: its work is never planned) by its giver alone; a quest in
+-- the log stop by stop (an objective there, a hand-in there). Returns the
+-- stops kept, those left out, and { [q] = why }.
 function Route.SteerStops(stops, needs, steer, logQuests)
   local whyQ = {}
   for _, s in ipairs(stops) do
     if s.kind == "pickup" and not (logQuests and logQuests[s.q]) and whyQ[s.q] == nil then
       local why = Route.SteerWhy(steer, s)
       local n = needs and needs[s.q]
-      if not why and type(n) == "table" then
+      if not why and type(n) == "table" and not passingOnly(s) then
         for _, a in ipairs(type(n.a) == "table" and n.a or {}) do why = why or Route.SteerWhy(steer, a, s.q) end
         local fin = type(n.fin) == "table" and n.fin.at
         if not why and type(fin) == "table" then why = Route.SteerWhy(steer, { zone = fin.zone }, s.q) end
@@ -7617,7 +7705,8 @@ function Route:SteerText(r)
   r = r or self:Current()
   if not r then return nil end
   local notes = self:Notes()
-  local changed = notes ~= r.notes
+  -- (The same notes in other capitals or punctuation keep their steer.)
+  local changed = Route.NotesKey(notes) ~= Route.NotesKey(r.notes)
   if type(r.steer) == "table" then
     local line = string.format(L.ROUTE_STEERING, r.steer.applied or L.ROUTE_STEER_IN_USE)
     if changed then line = line .. " " .. L.ROUTE_STEER_CHANGED end
@@ -7862,10 +7951,13 @@ function Route.CrossingsSeenLines()
     if type(e) == "table" and type(e.a) == "table" and type(e.b) == "table" and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) then
       local line = string.format("%s -> %s: ", tostring(e.na or e.za), tostring(e.nb or e.zb))
       local d = g and Route.SeenDistance(g, e)
+      local n = num(e.n) or 1
       if not g then line = line .. "no ground data loaded"
-      elseif not d then line = line .. "not in the data, added"
+      elseif not d then line = line .. (n >= Route.SEEN_TWICE and "not in the data, added" or "not in the data, added once seen twice")
       else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and ", added" or "") end
-      if (num(e.n) or 1) > 1 then line = line .. string.format(" (seen %d times)", e.n) end
+      -- Its shape: the two maps read, the yards between its places, how often seen.
+      line = line .. string.format(" (maps %s > %s, %d yd apart, seen %d)", tostring(e.a.m or "?"), tostring(e.b.m or "?"),
+        floor(hyp(e.a, e.b) + 0.5), n)
       out[#out + 1] = line
     end
   end
