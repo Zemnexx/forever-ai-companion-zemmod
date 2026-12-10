@@ -1306,6 +1306,7 @@ Route.PREFIX_MAX = 8          -- quests of one area weighed together at most
 Route.SWAP_MAX = 5            -- quests of the last plan replaced at most by one new plan
 Route.SWAP_TRIES = 15         -- new candidates weighed at most for those swaps
 Route.PLAN_MARGIN = 0.25      -- a plan chosen afresh replaces the last plan's when this much better per hour
+Route.REFILL_MARGIN = 0.10    -- the same under a new steer (Route:RefillUnderSteer): lower, as it runs once per steering (no flip-flop) to fill the time the steer freed
 Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at most this many minutes farther
 Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute
 Route.DRY_SHARE = 0.5         -- a plan under this share of the horizon: the continent runs dry
@@ -1434,16 +1435,92 @@ end
 
 local FACTION_BIT = { Horde = 1, Alliance = 2 }
 
+-- Flight times learned from the flights flown -------------------------------------
+-- The tables are the client's; the server can fly a way they don't have
+-- (Undercity to Thorium Point: 370 s real, 530 s by the tables, in builds
+-- 71309 and 71346 alike). A flight whose real time differs from the
+-- tables' model by more than LEARN_SHARE and LEARN_SECONDS is learned: from
+-- then on the median of the last LEARN_KEPT real flights between those two
+-- flight points, in that direction, is that leg's time (one flight is
+-- enough: taxi times are exact; one the game routed through more points
+-- counts like any other). Per character (flightsLearned), LEARN_PAIRS pairs
+-- at most, the least recently flown dropped. Route.FlightMinutes uses it for
+-- the pair, and as one leg of a longer way (quickest).
+Route.LEARN_SHARE = 0.15
+Route.LEARN_SECONDS = 30
+Route.LEARN_KEPT = 3
+Route.LEARN_PAIRS = 40
+
+local function medianOf(list)
+  local t = {}
+  for i, v in ipairs(list) do t[i] = v end
+  table.sort(t)
+  local n = #t
+  if n == 0 then return nil end
+  if n % 2 == 1 then return t[(n + 1) / 2] end
+  return (t[n / 2] + t[n / 2 + 1]) / 2
+end
+
+-- The learned flights: { [from id] = { [to id] = seconds } }.
+function Route.LearnedFlights()
+  local data = charData()
+  local out = {}
+  for _, e in pairs(data and type(data.flightsLearned) == "table" and data.flightsLearned or {}) do
+    local sec = type(e) == "table" and num(e.from) and num(e.to) and type(e.real) == "table" and medianOf(e.real)
+    if sec and sec > 0 then
+      out[e.from] = out[e.from] or {}
+      out[e.from][e.to] = sec
+    end
+  end
+  return out
+end
+
+-- Learns from a flight flown (Route:TaxiLanded: { fromId, toId, from, to,
+-- real, predicted (the tables' model, nothing learned), at }).
+function Route.LearnFlight(e)
+  local data = charData()
+  if not data or type(e) ~= "table" then return end
+  if not (num(e.fromId) and num(e.toId) and e.fromId ~= e.toId and num(e.real) and e.real > 0) then return end
+  data.flightsLearned = type(data.flightsLearned) == "table" and data.flightsLearned or {}
+  local list = data.flightsLearned
+  local key = e.fromId .. ">" .. e.toId
+  local l = list[key]
+  if not l then
+    local p = num(e.predicted)
+    local off = p and math.abs(e.real - p)
+    if p and not (off > Route.LEARN_SECONDS and off > Route.LEARN_SHARE * p) then return end
+    l = { from = e.fromId, to = e.toId, real = {} }
+    list[key] = l
+  end
+  l.real = type(l.real) == "table" and l.real or {}
+  table.insert(l.real, e.real)
+  while #l.real > Route.LEARN_KEPT do table.remove(l.real, 1) end
+  l.fromName, l.toName, l.at, l.model = e.from or l.fromName, e.to or l.toName, num(e.at) or now(), num(e.predicted) or l.model
+  -- LEARN_PAIRS at most: the least recently flown go.
+  local keys = {}
+  for k in pairs(list) do keys[#keys + 1] = k end
+  while #keys > Route.LEARN_PAIRS do
+    local oldest, oldestI
+    for i, k in ipairs(keys) do
+      local at = type(list[k]) == "table" and num(list[k].at) or 0
+      if not oldest or at < oldest then oldest, oldestI = at, i end
+    end
+    list[keys[oldestI]] = nil
+    table.remove(keys, oldestI)
+  end
+end
+
 -- What Route.FlightMinutes works from: the flight points known (the saved
--- lists and `flights`), the character's faction, and the ways worked out
+-- lists and `flights`), the character's faction, the flight times learned
+-- (none with `tablesOnly`: the tables' model alone), and the ways worked out
 -- (by the flight point they start from).
-function Route.FlightContext(flights)
+function Route.FlightContext(flights, tablesOnly)
   local known = Route.KnownFlightIds()
   for _, f in pairs(type(flights) == "table" and flights or {}) do
     if type(f) == "table" and num(f.id) then known[f.id] = true end
   end
   local faction = UnitFactionGroup and safe(UnitFactionGroup, "player")
-  return { known = known, side = FACTION_BIT[faction], from = {} }
+  return { known = known, side = FACTION_BIT[faction], from = {}, learned = not tablesOnly and Route.LearnedFlights() or {} }
 end
 
 -- A flight point of this faction (any faction's when unknown).
@@ -1457,8 +1534,11 @@ end
 -- going on only through the flight points ok(id) allows (the destination
 -- itself need not be one). A leg flown on from a flight point that isn't the
 -- start takes FLIGHT_CHAIN_SAVING less (the flight doesn't land there).
-local function quickest(net, from, ok)
-  local sec, done = { [from] = 0 }, {}
+-- learned: { [from] = { [to] = seconds } }, legs of their own (Route.LearnedFlights),
+-- chained like the others. Returns the seconds and { [id] = true } for
+-- those whose quickest way takes a learned leg.
+local function quickest(net, from, ok, learned)
+  local sec, done, via = { [from] = 0 }, {}, {}
   while true do
     local cur, best
     for id, s in pairs(sec) do
@@ -1468,13 +1548,20 @@ local function quickest(net, from, ok)
     done[cur] = true
     if cur == from or ok(cur) then
       local share = cur == from and 1 or (1 - Route.FLIGHT_CHAIN_SAVING)
-      for _, e in ipairs(net.adj[cur] or {}) do
-        local s = best + (e[2] / Route.FLIGHT_YPS + e[3]) * share
-        if not sec[e[1]] or s < sec[e[1]] - 1e-9 then sec[e[1]] = s end
+      local function reach(to, s, isLearned)
+        if not sec[to] or s < sec[to] - 1e-9 then sec[to] = s; via[to] = isLearned or via[cur] or nil end
+      end
+      for _, e in ipairs(net.adj[cur] or {}) do reach(e[1], best + (e[2] / Route.FLIGHT_YPS + e[3]) * share, false) end
+      local legs = learned and learned[cur]
+      if legs then
+        local ids = {}
+        for to in pairs(legs) do ids[#ids + 1] = to end
+        table.sort(ids)
+        for _, to in ipairs(ids) do reach(to, best + legs[to] * share, true) end
       end
     end
   end
-  return sec
+  return sec, via
 end
 
 -- Minutes of the flight from flight point a to flight point b (places with
@@ -1487,15 +1574,21 @@ function Route.FlightMinutes(a, b, fctx)
   fctx = fctx or Route.FlightContext()
   local net = flightNetwork()
   local ia, ib = num(a.id), num(b.id)
+  local learned = fctx.learned or {}
   if net and ia and ib and net.nodes[ia] and net.nodes[ib] then
     if ia == ib then return 0, "path" end
     local c = fctx.from[ia]
     if not c then c = {}; fctx.from[ia] = c end
-    c.known = c.known or quickest(net, ia, function(id) return fctx.known[id] == true end)
-    if c.known[ib] then return c.known[ib] / 60, "path" end
-    c.assumed = c.assumed or quickest(net, ia, function(id) return fctx.known[id] == true or ofSide(net.nodes[id], fctx.side) end)
-    if c.assumed[ib] then return c.assumed[ib] / 60, "assumed" end
+    if not c.known then c.known, c.knownVia = quickest(net, ia, function(id) return fctx.known[id] == true end, learned) end
+    if c.known[ib] then return c.known[ib] / 60, c.knownVia[ib] and "learned" or "path" end
+    if not c.assumed then
+      c.assumed, c.assumedVia = quickest(net, ia, function(id) return fctx.known[id] == true or ofSide(net.nodes[id], fctx.side) end, learned)
+    end
+    if c.assumed[ib] then return c.assumed[ib] / 60, c.assumedVia[ib] and "learned" or "assumed" end
   end
+  -- (Not in the tables: a learned time all the same.)
+  local l = ia and ib and learned[ia] and learned[ia][ib]
+  if l then return l / 60, "learned" end
   if not (placed(a) and placed(b)) then return nil end
   local d = dist(a, b)
   if d >= FAR then return nil end
@@ -5054,11 +5147,30 @@ local function zoneNameList()
   return out
 end
 
+-- A copy of what Build found, its stops as Build made them (a plan marks
+-- the stops it uses): for a plan made again from it (Route:RefillUnderSteer).
+local function copyBuilt(built)
+  local c = {}
+  for k, v in pairs(built) do c[k] = v end
+  c.stops = {}
+  for i, s in ipairs(built.stops or {}) do
+    local t = {}
+    for k, v in pairs(s) do t[k] = v end
+    c.stops[i] = t
+  end
+  return c
+end
+
 -- A new plan from what Build found, in the local order. Kept per character.
 -- yield: called between pieces of work (the plan is worked out a little per frame).
-function Route:NewPlan(built, yield)
+-- opts (Route:RefillUnderSteer): { at = where to plan from (else where the
+-- character stands), fresh = without the last plan's quests, notes and
+-- steer = the steering to use (else the character's), dryRun = only
+-- worked out: returned with its lastBuild, nothing kept or changed }.
+function Route:NewPlan(built, yield, opts)
   yield = yield or function() end
-  local at = Route.Here()
+  opts = opts or {}
+  local at = opts.at or Route.Here()
   local flights = Route.KnownFlights(at)
   local needs = built.needs or {}
   local speed, riding = Route.Speed()
@@ -5066,7 +5178,7 @@ function Route:NewPlan(built, yield)
   local crossings = Route.Crossings()
   local data0 = charData()
   local old = data0 and data0.route
-  local prev = Route.PrevOf(old, at)
+  local prev = not opts.fresh and Route.PrevOf(old, at) or nil
   -- Quests whose pick-up the player skipped in the plan before: not forced in by NEAR_PICKUP.
   local skipped = {}
   if type(old) == "table" and type(old.steps) == "table" and type(old.stops) == "table" then
@@ -5078,8 +5190,10 @@ function Route:NewPlan(built, yield)
   -- The steering: the steer known for these notes leaves its stops out of
   -- the pool (Route.SteerStops) and sets the horizon. Notes it is not known
   -- for yet go to the AI; its answer applies them (Route:OnResult).
-  local notes = self:Notes()
-  local steer = notes and self:SteerFor(notes) or nil
+  local notes = opts.notes or self:Notes()
+  local steer = opts.steer or (notes and self:SteerFor(notes)) or nil
+  -- (New notes: what Build found is kept, to plan again under the steer the AI's answer brings.)
+  if notes and not steer and not opts.dryRun then self.lastBuilt = { built = copyBuilt(built) } else self.lastBuilt = nil end
   local steerOut, steerWhy = {}, {}
   if steer then built.stops, steerOut, steerWhy = Route.SteerStops(built.stops, needs, steer, built.logQuests) end
   local horizon = steer and num(steer.horizonMinutes) or Route.HORIZON_MINUTES
@@ -5172,12 +5286,13 @@ function Route:NewPlan(built, yield)
   for _ in pairs(steerWhy) do nNotes = nNotes + 1 end
   if nNotes > 0 then excluded.notes = nNotes end
   -- The last build, for Route:RouteReason, the "nearby left out" diagnostics (in memory only).
-  self.lastBuild = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
+  local lb = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
     cap = num(self:Option("levelCap")) or 0, skipped = skipped, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy }
-  for _, s in ipairs(kept) do self.lastBuild.kept[s.id] = true end
-  for _, s in ipairs(offered) do self.lastBuild.offered[s.id] = true end
+  for _, s in ipairs(kept) do lb.kept[s.id] = true end
+  for _, s in ipairs(offered) do lb.offered[s.id] = true end
+  if not opts.dryRun then self.lastBuild = lb end
   local r = {
     beyond = Route.BeyondSummary(beyond),
     outlook = info.outlook,
@@ -5229,6 +5344,8 @@ function Route:NewPlan(built, yield)
   end
   Route.KeepElsewhere(r, all)
   r.nearbyLeftOut = self:NearbyLeftOut(r, built, at)
+  if opts.dryRun then return r, lb end
+  if self.lastBuilt then self.lastBuilt.plannedAt = r.plannedAt end
   local data = charData()
   if data then
     local old2 = data.route
@@ -5238,6 +5355,94 @@ function Route:NewPlan(built, yield)
   self:Check()
   self:UpdateWaypoint()
   return r
+end
+
+-- The first plan for new notes is made before their steer is known: when
+-- the AI's answer brings it, the steer takes its stops out of that plan
+-- (Route.SteerPlan) but nothing fills the time they leave. So a fresh plan
+-- is made under the steer, from what that plan's Build found and from where
+-- it was made, a little per frame; when it gives more than REFILL_MARGIN more
+-- experience per hour than the order in use (the AI's, or the route's own
+-- it fell back to, both without what the steer leaves out), it replaces
+-- it, and the notes say so (r.refilled). Both are rated over the whole
+-- horizon (Route.HorizonRate: the experience finished within it per hour of
+-- it), so the time the steer freed and nothing fills counts as lost. Not
+-- when a plan was made since, or a step was checked off meanwhile. Returns
+-- whether it started.
+function Route:RefillUnderSteer(r)
+  local saved = self.lastBuilt
+  self.lastBuilt = nil
+  if not (saved and saved.built and saved.plannedAt == r.plannedAt and type(r.steer) == "table") then return false end
+  local done0 = 0
+  for _, st in ipairs(r.steps) do if st.state then done0 = done0 + 1 end end
+  local startedAt = debugprofilestop and debugprofilestop() or GetTime() * 1000
+  local function step()
+    local t = debugprofilestop and debugprofilestop() or GetTime() * 1000
+    if t > (self.refillDeadline or 0) then coroutine.yield() end
+  end
+  local co = coroutine.create(function()
+    return self:NewPlan(saved.built, step, { at = r.at, fresh = true, notes = r.notes, steer = r.steer, dryRun = true })
+  end)
+  self.refilling = true
+  self.refillDriver = self.refillDriver or CreateFrame("Frame")
+  self.refillDriver:SetScript("OnUpdate", function(f)
+    if InCombatLockdown and InCombatLockdown() then return end
+    self.refillDeadline = (debugprofilestop and debugprofilestop() or GetTime() * 1000) + 2
+    local ok, fresh, lb = coroutine.resume(co)
+    if coroutine.status(co) ~= "dead" then return end
+    f:SetScript("OnUpdate", nil)
+    self.refilling = false
+    if not ok then self.lastError = tostring(fresh) return end
+    local cur = self:Current()
+    if type(fresh) ~= "table" or cur ~= r then return end
+    local done = 0
+    for _, st in ipairs(r.steps) do if st.state then done = done + 1 end end
+    if done ~= done0 then return end
+    local keptRate = Route.HorizonRate(r)
+    local freshRate = Route.HorizonRate(fresh)
+    local check = { fresh = freshRate, kept = keptRate, source = r.source,
+      ms = floor((debugprofilestop and debugprofilestop() or GetTime() * 1000) - startedAt + 0.5) }
+    if freshRate <= keptRate * (1 + Route.REFILL_MARGIN) then
+      r.refillCheck = check
+      self:Changed()
+      return
+    end
+    -- The fresh plan replaces it: what the AI's answer was, the experience
+    -- since the plan and the waypoint stay.
+    check.used = true
+    fresh.refillCheck, fresh.refilled = check, { fresh = check.fresh, kept = check.kept }
+    fresh.ai, fresh.model, fresh.aiAt, fresh.aiRates, fresh.dropped = r.ai, r.model, r.aiAt, r.aiRates, r.dropped
+    fresh.xpReal, fresh.waypoint, fresh.frames, fresh.planSeconds = r.xpReal, r.waypoint, r.frames, r.planSeconds
+    fresh.plannedAt = r.plannedAt
+    if type(fresh.steerApplied) == "table" and type(r.steerApplied) == "table" then
+      fresh.steerApplied.ai, fresh.steerApplied.own = r.steerApplied.ai, r.steerApplied.own
+    end
+    local data = charData()
+    if data then data.route = fresh end
+    self.lastBuild = lb
+    self:Check()
+    self:UpdateWaypoint()
+    self:Changed()
+  end)
+  return true
+end
+
+-- A plan's experience per hour over its whole horizon: the experience of
+-- the quests it finishes within the horizon over the horizon's hours (an
+-- order that takes less time than the horizon counts the rest as nothing).
+function Route.HorizonRate(r)
+  local horizon = num(r.horizon) or Route.HORIZON_MINUTES
+  local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
+  local _, _, inside = Route.OrderMinutes(r.steps, r, ctx, horizon)
+  return floor((inside or 0) / horizon * 60 + 0.5)
+end
+
+-- "A fresh plan under your steering replaced the route: about 21,000
+-- XP/hour against 14,400." or nil.
+function Route.RefilledText(r)
+  local e = r and r.refilled
+  if type(e) ~= "table" or not num(e.fresh) or not num(e.kept) then return nil end
+  return string.format(L.ROUTE_STEER_REFILLED, Route.Thousands(e.fresh), Route.Thousands(e.kept))
 end
 
 -- Nearby left out ---------------------------------------------------------------------
@@ -5406,6 +5611,8 @@ function Route:Plan(localOnly)
   if not ns.db then return false, L.PLUGIN_NOT_READY end
   -- (Asking for a plan is something done: the play time counts from here.)
   self:MarkActive()
+  -- (A new plan supersedes a fresh one still being made under the steer.)
+  if self.refilling and self.refillDriver then self.refillDriver:SetScript("OnUpdate", nil); self.refilling = false end
   self.building = true
   local startedAt = GetTime()
   local function step()
@@ -5866,13 +6073,14 @@ function Route:OnResult(res)
   -- here too), kept for these notes and applied to this plan before the
   -- check, so the AI's order and the route's own are compared without what
   -- it leaves out (and the route's own, if it stays, is without it too).
-  local removed = {}
+  local removed, newSteer = {}, false
   if r.notes and not r.steer then
     local steer = Route.ValidateSteer(data.steer, Route.RequestZones(r), Route.RequestQuests(r))
     if steer then
       local saved = charData()
       if saved then saved.routeSteer = { notes = r.notes, steer = steer } end
       removed = Route.SteerPlan(r, steer)
+      newSteer = true
     end
   end
   local steps, dropped, leftOut, passingOut = Route.CheckAnswer(data, r, removed)
@@ -5882,6 +6090,7 @@ function Route:OnResult(res)
   end
   if #steps == 0 then
     r.ai = { state = "failed", error = L.ROUTE_EMPTY, failedAt = now(), seconds = seconds }
+    if newSteer then self:RefillUnderSteer(r) end
     self:Changed()
     return
   end
@@ -5934,6 +6143,8 @@ function Route:OnResult(res)
     r.dropped = all
     r.model, r.aiAt = clean(res.model, 80), now()
     r.ai = { state = "done", seconds = seconds }
+    -- (A new steer: a fresh plan under it may fill the time it freed.)
+    if newSteer then self:RefillUnderSteer(r) end
     self:Changed()
     return
   end
@@ -5951,6 +6162,7 @@ function Route:OnResult(res)
   r.dropped = all
   r.ai = { state = "done", seconds = seconds }
   self:Check()
+  if newSteer then self:RefillUnderSteer(r) end
   self:Changed()
 end
 
@@ -7818,16 +8030,42 @@ function Route:TaxiLanded()
   local e = { real = floor(GetTime() - t.t + 0.5), at = now(), from = from and from.name or nil, to = to and to.name or nil,
     fromId = from and from.id or nil, toId = to and to.id or nil }
   if from and to and from.id ~= to.id then
-    local m, how = Route.FlightMinutes(from, to)
+    -- (By the tables alone: what the flight is compared with, and learned from.)
+    local m, how = Route.FlightMinutes(from, to, Route.FlightContext(nil, true))
     if m then e.predicted, e.how = floor(m * 60 + 0.5), how end
   end
+  Route.LearnFlight(e)
   data.flightsFlown = type(data.flightsFlown) == "table" and data.flightsFlown or {}
   table.insert(data.flightsFlown, e)
   while #data.flightsFlown > Route.FLIGHTS_KEPT do table.remove(data.flightsFlown, 1) end
 end
 
 -- "Kargath -> Stonard: 290 s real, 281 s path", one line per flight kept.
+-- The flight times learned, for the diagnostics: "Undercity -> Thorium
+-- Point: 6.2 min learned (370 s, 1 flight), model 8.8 min".
+function Route.FlightsLearnedLines()
+  local data = charData()
+  local out = {}
+  local function short(name) return type(name) == "string" and (name:match("^([^,]+)") or name) or "?" end
+  local keys = {}
+  for k in pairs(data and type(data.flightsLearned) == "table" and data.flightsLearned or {}) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local plain = Route.FlightContext(nil, true)
+  for _, k in ipairs(keys) do
+    local e = data.flightsLearned[k]
+    local sec = type(e) == "table" and type(e.real) == "table" and medianOf(e.real)
+    if sec then
+      local m = Route.FlightMinutes({ id = e.from }, { id = e.to }, plain)
+      out[#out + 1] = string.format("%s -> %s: %.1f min learned (%s s, %d flight%s), model %s", short(e.fromName or tostring(e.from)),
+        short(e.toName or tostring(e.to)), sec / 60, table.concat(e.real, ", "), #e.real, #e.real == 1 and "" or "s",
+        m and string.format("%.1f min", m) or "unknown")
+    end
+  end
+  return out
+end
+
 function Route.FlightsFlownLines()
+  local learned = Route.LearnedFlights()
   local data = charData()
   local list = data and type(data.flightsFlown) == "table" and data.flightsFlown or {}
   local out = {}
@@ -7836,6 +8074,7 @@ function Route.FlightsFlownLines()
     if type(e) == "table" then
       local line = string.format("%s -> %s: %d s real", short(e.from), short(e.to), num(e.real) or 0)
       if num(e.predicted) then line = line .. string.format(", %d s %s", e.predicted, tostring(e.how or "?")) end
+      if num(e.fromId) and num(e.toId) and learned[e.fromId] and learned[e.fromId][e.toId] then line = line .. ", learned" end
       out[#out + 1] = line
     end
   end
@@ -8274,6 +8513,8 @@ function Route:Diagnostics()
   d.flightData = Route.FlightDataText()
   local flown = Route.FlightsFlownLines()
   if #flown > 0 then d.flightsFlown = flown end
+  local learnedLines = Route.FlightsLearnedLines()
+  if #learnedLines > 0 then d.flightsLearned = learnedLines end
   -- The ground data the model prices legs by, and the crossings seen in the game against it.
   d.groundData = Route.GroundDataText()
   local seen = Route.CrossingsSeenLines()
@@ -8329,6 +8570,12 @@ function Route:Diagnostics()
   d.playerNotes = self:Notes()
   if r.notes and r.notes ~= d.playerNotes then d.planNotes = r.notes end
   d.steer = Route.SteerDiagText(r.steer)
+  -- The fresh plan made under a new steer (Route:RefillUnderSteer).
+  local rc = r.refillCheck
+  if type(rc) == "table" then
+    d.steerRefill = string.format("fresh plan %s xp/h against %s (%s): %s, %d ms", thousands(num(rc.fresh) or 0), thousands(num(rc.kept) or 0),
+      tostring(rc.source or "?"), rc.used and "used" or "kept the order", num(rc.ms) or 0)
+  end
   local sa = r.steerApplied
   if type(sa) == "table" then
     d.steerApplied = string.format("%d stops out of the AI's order, %d out of the route's own, %d out of the pool", num(sa.ai) or 0, num(sa.own) or 0,

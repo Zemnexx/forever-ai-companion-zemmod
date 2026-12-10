@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.18.0 (addon 1.24.0)
+## 2.18.0 (addon 1.24.1)
 
 ### Added
 
@@ -17,6 +17,21 @@ Tested against a stand-in only. Not known yet:
 - how each AI phrases its rules for real steering.
 
 Quests in an avoided zone still count toward the 150 quests the route reads per continent, so strict steering can leave the pool smaller.
+
+### Fixed (addon 1.24.1, from the first data out of 1.24.0)
+
+In the game, steering worked: "Avoid Blasted Lands" left Blasted Lands out of the AI's order and took 10 stops out of the route's own. The route north from Hammerfall into the Hinterlands was right.
+
+- **The time new steering frees is filled again.** The first plan with new steering is made before the AI has turned it into rules. When the rules arrived, the stops they excluded were taken out, and the time they left stayed empty: 96 of 120 minutes used in the owner's plan. The route now makes a fresh plan under the rules once, when they first arrive, and uses it when it gives at least 10% more experience over the whole planned time. The notes say so with both rates.
+- **A group's area lies where its quests are worked.** Five Revantusk Village quests in the Hinterlands were grouped under an area in Blasted Lands. They shared targets (Giant Egg, wildkin) with Clamlette Surprise and Testing the Vessel, and the group took its area from one of those. A group's area now comes from the zone most of its quests are worked in, and each quest's work stays in that zone.
+- **Steering drops a quest to pick up whole.** When the rules exclude any stop of a quest to pick up (its giver, its work or its hand-in), the whole quest leaves the route, in the AI's order and the app's check as well. Before, a pick-up could stay while its work was removed.
+- **Steering is recognised regardless of capitals.** Fixing "blasted lands" to "Blasted Lands" asked the AI again. The rules are now kept for the words regardless of capitals, spacing and a closing full stop.
+- **Flight times learned from your flights.** The game's tables have no Undercity to Thorium Point path, in the build the route's data comes from or in the client's current one (1.60.1.71346), yet the flight took 370 seconds, where the route thought 530. When a real flight differs from the estimate by more than 15% and 30 seconds, the route keeps that flight's real time, the middle of the last three, and uses it from then on, in longer flights too. `/ia datos`: `flightsLearned`.
+- **Zones ahead names the right flight point.** For a stop near Thorium Point it said to fly to Kargath. It took the last flight point whose zone matched, and Kargath's map position falls inside Searing Gorge's map. It now takes the flight point that gives the shortest way, and a flight point's zone follows its name ("Kargath, Badlands").
+- **A false crossing can no longer join the route's map.** "Searing Gorge -> Stranglethorn Vale" survived 1.23.1's cleanup: its places were on maps whose zone could not be told. A saved place outside its zone's map is now dropped, and a crossing between zones the map data does not join counts only once it has been seen twice at the same place. The `crossingsSeen` lines show each crossing's maps, the yards between its places and how often it was seen.
+- **Only the addon's own files go into the app.** The app took every file in the addon folders and installed it in the game. It now takes only `.lua`, `.toc` and `.xml` files, so a stray file can't reach the game.
+
+Tested against a stand-in only. Not known yet: whether the fresh plan under new steering is quick enough in the game (about a second in the tests, spread over frames), and which other flights differ from the game's tables.
 
 ## 2.17.0 (addon 1.23.1)
 

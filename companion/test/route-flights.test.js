@@ -517,7 +517,8 @@ test('/ia datos: the flight data, the flights flown against the model (by the ev
   assert.equal(out.flown.length, 2);
   // 8,000 yd at 30 yd/s: 267 s by the model, the flight master's fixed minute left out.
   assert.equal(out.flown[0], 'Splintertree Post -> Crossroads: 290 s real, 267 s path');
-  assert.match(out.flown[1], /^Crossroads -> Splintertree Post: 20\d s real, 267 s path$/);
+  // (65 s quicker than the model, more than 15% and 30 s: that pair is learned from then on.)
+  assert.match(out.flown[1], /^Crossroads -> Splintertree Post: 20\d s real, 267 s path, learned$/);
   // Twelve more (taking off and landing at the same place, so no prediction): the 3rd to the 12th kept.
   assert.deepEqual(out.kept, [10, 3, 12]);
   assert.equal(out.none, 'none loaded, 3 known flight points');
