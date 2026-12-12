@@ -11,8 +11,8 @@ Standing rules from the owner of this fork. They apply to every session on this 
 ## Branches
 
 - **`armory-addon`** is the one working branch. It holds everything: the core app and main addon, the Armory (the plugin API in the main addon, `companion/src/armory` in the app, and the copy of the Armory addon the app carries), and new features of the main addon and the app such as the AI Quest Route. All work goes here, and test builds are made from it. The Armory addon itself lives in its own repository (`Zemnexx/forever-ai-companion-armory`, branch `work-branch`).
-- **`main`** is kept for the core addon and app as they are there: no Armory and no quest route (the owner's decision of 2026-12-06). It is only updated when the owner asks, and nothing is merged into it from `armory-addon` unless the owner says so.
-- **When `main` changes** (the owner or someone else pushes to it), `main` is merged into `armory-addon` so the working branch never misses a core change.
+- **`main`** carries the whole fork, the Armory and the quest route included (the owner's decision of 2026-12-12, now that the fork is maintained separately; it replaces the core-only `main` of 2026-12-06). It is the branch visitors see, README included. It is only updated when the owner asks, by fast-forwarding it to `armory-addon`; nothing else is pushed to it.
+- **If `main` ever gets a commit of its own** (the owner, or someone else, pushes to it directly), merge `main` into `armory-addon` before the next fast-forward, so the working branch never misses it and `main` can still be fast-forwarded.
 - **No side branches left standing.** A feature may be built on a short-lived branch, but it is merged into `armory-addon` and the branch deleted when the owner accepts it.
 - **One working session.** This repository and the Armory's are worked on from a single session, so a change in one is known when the other is touched. A session that finds a branch it does not know asks the owner before building on it or deleting it.
 
