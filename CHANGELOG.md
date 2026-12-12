@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.20.0 (addon 1.26.0)
+
+### Changed
+
+- **The AI Quest Route skips repeatable quests.** A quest you can do again, daily and weekly ones included, is never planned: not picked up, its work not planned while it is in your log, not counted in "Zones ahead" or "Not in this route", not taken on the way, and not offered to the AI. A complete one is still handed in, like every other kind.
+  - **How a quest is known to be repeatable:**
+    - the game's own check;
+    - the quest log's daily or weekly mark;
+    - what a quest giver's window says about the quests it offers, remembered for your account;
+    - Questie and its quest database.
+  - The left-out line counts them ("2 repeatable"), and a step's reason says "repeatable: the route doesn't plan quests you can do again". Picking one up gives a note that the route leaves it to you.
+  - `/ia datos`: a `repeatable` line lists the repeatable quests found and which check said so, so it shows which ones work on Forever.
+
+Tested against a stand-in only. Not known yet: which of these checks Forever's client and its Questie answer. Questie's own check is called by the name it had in the original game's Questie, guarded, and its quest database's repeatable flag already kept such quests out of the quests to pick up.
+
 ## 2.19.0 (addon 1.25.0)
 
 ### Changed

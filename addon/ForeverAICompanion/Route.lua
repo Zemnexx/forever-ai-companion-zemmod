@@ -9,8 +9,9 @@
 --      from anywhere on it) are "pickup" stops with their objective and
 --      hand-in, and so are the follow-ups a hand-in would open (predicted,
 --      QuestHelp:Opens). Only quests that can be done alone are planned:
---      raid and pvp quests never, elite, group and dungeon quests only on
---      the way (Route.ELITE_EASY_BELOW); grey quests only with the option.
+--      raid, pvp and repeatable quests never, elite, group and dungeon
+--      quests only on the way (Route.ELITE_EASY_BELOW); grey quests only
+--      with the option.
 --      What is left out is counted.
 --   1a. Two hours (Route.Select): a model of the minutes each quest takes
 --      (travel and work) fills HORIZON_MINUTES with the most experience,
@@ -82,7 +83,8 @@ Route.GREEN_FLOORS = { 0, 5, 6, 7, 8 }
 Route.ON_WAY_YARDS = 300
 
 -- Quests that can't be done alone (QuestHelp.Kind). The route plans
--- quests that can: raid and pvp quests never; elite and group quests only
+-- quests that can: raid and pvp quests never, nor repeatable ones (daily
+-- and weekly included: QuestHelp.Repeatable); elite and group quests only
 -- when easy, and dungeon quests, only on the way (Route.Select's on-the-way
 -- pass): every stop of the quest (pick-up, each objective area, hand-in)
 -- in the same zone as, and within ON_WAY_YARDS (measured) of, the character
@@ -612,7 +614,8 @@ end
 Route.GreenWay = greenWay
 
 -- The quests in the log: questID -> { id, title, level, header, complete,
--- failed, group, index }, and the ids in log order.
+-- failed, group, frequency (Enum.QuestFrequency, for a repeatable quest:
+-- QuestHelp.Repeatable), index }, and the ids in log order.
 function Route.Log()
   local byId, order = {}, {}
   local header
@@ -629,7 +632,7 @@ function Route.Log()
         elseif not info.isHidden and num(info.questID) then
           local id = info.questID
           local q = { id = id, title = info.title, level = num(info.level), header = header, index = i,
-            group = num(info.suggestedGroup) }
+            group = num(info.suggestedGroup), frequency = num(info.frequency) }
           if C_QuestLog.IsComplete then q.complete = safe(C_QuestLog.IsComplete, id) and true or false end
           if info.isComplete == true or info.isComplete == 1 then q.complete = true end
           if C_QuestLog.IsFailed and safe(C_QuestLog.IsFailed, id) then q.failed = true end
@@ -722,9 +725,9 @@ end
 
 -- A quest of a kind (QuestHelp.Kind) at quest level qlevel, the character
 -- at plevel: its on-the-way rule ("elite" for an easy elite or group quest,
--- "dungeon"), or nil and why it is left out (the kind: raid and pvp
--- always, elite and group when not easy, then also true). A normal quest:
--- nil, nil.
+-- "dungeon"), or nil and why it is left out (the kind: raid, pvp and
+-- repeatable always, elite and group when not easy, then also true). A
+-- normal quest: nil, nil.
 local function kindRule(kind, qlevel, plevel)
   if not kind then return nil, nil end
   if kind == "dungeon" then return "dungeon", nil end
@@ -1104,7 +1107,7 @@ function Route:Build(yield)
   for _, id in ipairs(order) do
     local q = log[id]
     logQuests[id] = true
-    local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group) or nil
+    local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group, q.frequency) or nil
     -- (A complete quest is handed in whatever its colour and its kind.)
     local grey = not q.complete and isGrey(q.level, level)
     local rel = q.level and q.level > 0 and q.level - level or 0
@@ -5613,12 +5616,12 @@ Route.NEARBY_MAX = 8          -- ...and that many at most, the nearest first
 local NEARBY_NOT_EXPECTED = { minLevel = true, maxLevel = true, race = true, class = true, red = true }
 
 -- Why a quest of a kind (QuestHelp.Kind) is not in the route, in `texts`
--- (L; ns.Locales.en for the diagnostics): raid and pvp quests are never
--- planned, elite and group quests only when easy and on the way (notEasy:
+-- (L; ns.Locales.en for the diagnostics): raid, pvp and repeatable quests
+-- are never planned, elite and group quests only when easy and on the way (notEasy:
 -- the levels above the character of one that is not easy, below it < 0),
 -- dungeon quests only on the way. nil for a normal quest.
 local KIND_WHY = { elite = "ROUTE_WHY_ELITE", group = "ROUTE_WHY_GROUP", dungeon = "ROUTE_WHY_DUNGEON", raid = "ROUTE_WHY_RAID",
-  pvp = "ROUTE_WHY_PVP" }
+  pvp = "ROUTE_WHY_PVP", repeatable = "ROUTE_WHY_REPEATABLE" }
 function Route.KindReason(kind, notEasy, texts)
   texts = texts or L
   local key = KIND_WHY[kind]
@@ -7087,8 +7090,9 @@ function Route:Resort(trigger)
 end
 
 -- Why the route's options leave a quest of the log out, or nil: "failed",
--- its kind ("group", "elite", "dungeon", "raid", "pvp": a plan takes an
--- elite, group or dungeon quest only on the way, a raid or pvp quest never),
+-- its kind ("group", "elite", "dungeon", "raid", "pvp", "repeatable": a
+-- plan takes an elite, group or dungeon quest only on the way, a raid, pvp
+-- or repeatable quest never),
 -- "grey" with grey quests off, "levelCap" above the level limit, as at
 -- planning (a complete quest is handed in whatever its kind and colour).
 -- toPickUp: q is a quest to pick up, not one in the log: then also "green",
@@ -7098,7 +7102,7 @@ function Route:OptionsLeaveOut(q, level, toPickUp)
   if q.failed then return "failed" end
   level = num(level) or num(safe(UnitLevel, "player")) or 1
   local opts = { grey = self:Option("grey") }
-  local kind = not q.complete and ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
+  local kind = not q.complete and ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group, q.frequency) or nil
   if kind then return kind end
   local grey = not q.complete and isGrey(q.level, level)
   local why = leftOutWhy(nil, grey, opts)
@@ -7974,9 +7978,9 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  pvp = "ROUTE_EX_PVP", grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD", profession = "ROUTE_EX_PROFESSION",
-  green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "green", "grey", "failed" }
+  pvp = "ROUTE_EX_PVP", repeatable = "ROUTE_EX_REPEATABLE", grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
+  profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -8057,6 +8061,7 @@ function Route:StaleText(r)
     local title = tostring(s.detail)
     local reason = s.reason
     if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
+    if reason == "repeatable" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEATABLE, title) end
     if KIND_WHY[reason] then
       -- (An elite or group quest: not easy, or not on the way.)
       local level = num(safe(UnitLevel, "player")) or r.level
@@ -8764,6 +8769,10 @@ function Route:Diagnostics()
   d.groundData = Route.GroundDataText()
   local seen = Route.CrossingsSeenLines()
   if #seen > 0 then d.crossingsSeen = seen end
+  -- Repeatable quests (never planned): those found and which source said so
+  -- (QuestHelp.Repeatable), to see which works on this client; with or
+  -- without a plan.
+  d.repeatable = ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or nil
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)
