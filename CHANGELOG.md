@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.20.0 (addon 1.26.0)
+## 2.20.0 (addon 1.26.1)
 
 ### Changed
 
@@ -14,6 +14,18 @@
   - `/ia datos`: a `repeatable` line lists the repeatable quests found and which check said so, so it shows which ones work on Forever.
 
 Tested against a stand-in only. Not known yet: which of these checks Forever's client and its Questie answer. Questie's own check is called by the name it had in the original game's Questie, guarded, and its quest database's repeatable flag already kept such quests out of the quests to pick up.
+
+### Fixed (addon 1.26.1, from the first data out of 1.26.0)
+
+In the game, the route kept sending the player from Un'Goro Crater across the sea to Blasted Lands, Searing Gorge and the Burning Steppes, while Dustwallow Marsh paid more.
+
+- **A quest the game says gives no experience counts 0.** Two complete repeats of the Blasted Lands Bloodmage quests (Rage of Ages, Salt of the Scorpok) give nothing, and the game says so. The route read that 0 as "no number" and put its own estimate in, about 4,700 XP each. That made the trip across the sea look worth it, and the Searing Gorge and Burning Steppes quests then came along. The game's 0 is now used everywhere: the plan's worth, the fill, Zones ahead and the value of a crossing. A quest worth nothing is only handed in when it is on the way. At the level cap, where the game gives every quest 0, the estimate is still used.
+- **Repeatable quests: only repeats are skipped (the owner's decision).** A repeatable quest never done before is planned like any other, for its full experience: here A Boar's Vitality, The Basilisk's Bite and Vulture's Vigor, 4,700 XP each. A repeat is skipped. That is a quest in your log the game gives no experience for, or a quest to pick up that the game flags as completed or the addon saw you hand in. Daily and weekly quests are always skipped. The left-out line counts "repeatable, done before", "daily" and "weekly" apart, and `/ia datos` marks each repeatable quest as a first time, a repeat, daily or weekly.
+- **A profession is not a zone.** The quest log files profession quests under a heading such as "Blacksmithing", and the route took it for a zone. It made "travel Blacksmithing" steps, went back and forth between "Blacksmithing" and Tanaris, and listed Blacksmithing in Zones ahead. A name that is no map's zone is now never a zone. A profession quest whose work is crafting or gathering items (The Mithril Kid, Smelt On Smelt Off, Clamlette Surprise) is left to you like the fishing one. Its hand-in comes in once it is complete, where the game or Questie places it.
+- **An error that stopped the addon ("C stack overflow").** Setting the map waypoint makes the game report a waypoint change at once. The route answered by setting the waypoint again, and again, until the game ran out of room. The route now ignores the change reports its own setting causes. `/ia datos`: `lastErrorWhile` says what was running when an error is caught.
+- **A crossing walked only one way counts only that way.** "Tanaris -> Un'Goro Crater", 910 yards from the known crossing, was probably a jump down the crater's cliff. A crossing the route learns from your walking now joins its map in the direction you went, and both ways once you have also walked it back. The crossings from Mapzeroth's data stay both ways. The `crossingsSeen` lines say "one way" or "both ways".
+
+Tested against a stand-in only. In a stand-in copy of the owner's case, the two complete repeats no longer pull a crossing; with the three first-time quests the trip is worth it, and the repeats are handed in on the way.
 
 ## 2.19.0 (addon 1.25.0)
 

@@ -152,7 +152,7 @@ test('a crossing seen between zones the data does not join joins the graph only 
   assert.equal(out.once[0], 0, 'seen once: not in the graph');
   assert.deepEqual(out.once[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added once seen twice (maps 3003 > 3007, 20 yd apart, seen 1)']);
   assert.equal(out.twice[0], 1);
-  assert.deepEqual(out.twice[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added (maps 3003 > 3007, 20 yd apart, seen 2)']);
+  assert.deepEqual(out.twice[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added, one way (maps 3003 > 3007, 20 yd apart, seen 2)']);
   assert.equal(out.dropped, 1);
   assert.equal(out.left, 1);
   assert.equal(out.lines[1], 'Gamma Wastes -> Epsilon Fen: a place outside its zone\'s map, dropped');

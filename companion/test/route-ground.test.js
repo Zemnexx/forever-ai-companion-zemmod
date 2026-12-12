@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runLua, luaSyntaxError } from './helpers.js';
 import { ADDON_SRC } from '../src/config.js';
-import { checkPlan, legMinutes, groundYards, travelModel, buildRouteMessage, buildRouteSystem, addMissingFlights } from '../src/route.js';
+import { checkPlan, legMinutes, groundYards, groundGraph, travelModel, buildRouteMessage, buildRouteSystem, addMissingFlights } from '../src/route.js';
 import {
   parseBorderPoints, parseBorderEdges, parseMapFactors, parsePathFactors, parseCities, parseEntrances, parseChecklist,
   pairBorders, partnerIds, shortNote, buildGroundData, toLua, makeGroundData, REPO_URL,
@@ -565,7 +565,8 @@ test('the app\'s time model agrees with the addon\'s on ground legs, between zon
   assert.equal(g.z['Alpha Vale'], 3001);
   assert.equal(g.z['Beta Hills'], 3002);
   assert.deepEqual(g.f, [[3001, 1.5], [3002, 1.1]]);
-  assert.deepEqual(g.x, [[1, 3001, -6000, 28000, 3002, -6000, 28000, 0], [1, 3002, -2000, 26400, 3003, -2000, 26400, 0]]);
+  // (The ninth: 0, both ways; 1 only for a crossing seen walked one way.)
+  assert.deepEqual(g.x, [[1, 3001, -6000, 28000, 3002, -6000, 28000, 0, 0], [1, 3002, -2000, 26400, 3003, -2000, 26400, 0, 0]]);
   const tr = travelModel(plan);
   assert.ok(tr.ground && tr.ground.nodes.length === 4);
   const stops = new Map(plan.stops.map((s) => [s.id, s]));
@@ -749,11 +750,12 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
   assert.equal(out.n, 3);
   assert.deepEqual(out.first, [3001, 'Alpha Vale', 3002, 'Beta Hills', 1, -6040, 26800, -5960, 26800, 2]);
   assert.equal(out.added, 2);
-  // (Each with its shape: the two maps read, the yards between its places, how often seen.)
+  // (Each with its shape: the two maps read, the yards between its places, how often seen. One
+  // added joins the graph the way it was walked until seen the other way: the north one was.)
   assert.deepEqual(out.lines, [
-    'Alpha Vale -> Beta Hills: 1200 yd from the data\'s, added (maps 3001 > 3002, 80 yd apart, seen 2)',
+    'Alpha Vale -> Beta Hills: 1200 yd from the data\'s, added, both ways (maps 3001 > 3002, 80 yd apart, seen 2)',
     'Alpha Vale -> Beta Hills: 0 yd from the data\'s (maps 3001 > 3002, 80 yd apart, seen 1)',
-    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added (maps 3002 > 3003, 80 yd apart, seen 1)',
+    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 1)',
   ]);
   assert.equal(out.data, 'test: 2 crossings (2 placed), 0 city gates, 2 zone factors, 2 seen added');
   // The leg in the north now goes by the crossing seen there: from (-6400, 26400) and to (-5600, 26400).
@@ -762,6 +764,45 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
   const seen = hypot(-6400, 26400, -6040, 26800) * 1.5 + Math.round(80 * 1.3 * 10) / 10 + hypot(-5960, 26800, -5600, 26400) * 1.1;
   assert.deepEqual(out.after, [cents(seen), 'crossings']);
   assert.deepEqual(out.kept, [50, 20000 + 55 * 300]);
+});
+
+test('a crossing seen that joins the graph goes the way it was walked (a jump down a cliff can\'t be climbed back), both ways once seen back; the data\'s go both ways; the app agrees', () => {
+  const out = json(`
+    -- Beta to Gamma in the south (-2040 and -1960, 29800), 3,400 yd from the data's: walked down once.
+    local b, g = { c = 1, wx = -2040, wy = 29800, zone = "Beta Hills", map = 3002, x = 99, y = 95 },
+      { c = 1, wx = -1960, wy = 29800, zone = "Gamma Wastes", map = 3003, x = 1, y = 95 }
+    ns.Route:RecordCrossing(b, 3002, g, 3003)
+    local beta, gamma = PL(3002, 90, 95), PL(3003, 10, 95)
+    local a = { down = YD(beta, gamma), up = YD(gamma, beta), lines = ns.Route.CrossingsSeenLines() }
+    local function app() return ns.Route.GroundForApp({ at = beta, stops = { s = gamma } }) end
+    a.app1 = app()
+    a.places = { { beta.c, beta.wx, beta.wy, beta.zone }, { gamma.c, gamma.wx, gamma.wy, gamma.zone } }
+    -- Walked back up at the same place: both ways from now on.
+    ns.Route:RecordCrossing(g, 3003, b, 3002)
+    a.down2, a.up2, a.lines2 = YD(beta, gamma), YD(gamma, beta), ns.Route.CrossingsSeenLines()
+    a.app2 = app()
+    -- The data's crossing (north) goes both ways.
+    a.north = { YD(PL(3002, 90, 10), PL(3003, 10, 10)), YD(PL(3003, 10, 10), PL(3002, 90, 10)) }
+    RESULT = ns.Json.Encode(a)`, {}, ROW);
+  const south = Math.round((hypot(-2400, 29800, -2040, 29800) * 1.1 + Math.round(80 * (1.1 + 1.2) / 2 * 10) / 10 + hypot(-1960, 29800, -1600, 29800) * 1.2) * 100);
+  assert.deepEqual(out.down, [south, 'crossings'], 'down the way it was walked: by the crossing seen');
+  assert.equal(out.up[1], 'crossings');
+  assert.ok(out.up[0] > out.down[0] + 200000, 'back up: round by the data\'s crossing in the north');
+  assert.deepEqual(out.lines, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 1)']);
+  assert.deepEqual(out.down2, out.down);
+  assert.deepEqual(out.up2, out.down, 'seen back: both ways');
+  assert.deepEqual(out.lines2, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, both ways (maps 3002 > 3003, 80 yd apart, seen 2)']);
+  assert.equal(out.north[0][0], out.north[1][0]);
+  // The app: the crossing seen sent with a ninth 1 (from A to B only), then 0; its legs agree with the addon's.
+  const seen = (g) => g.x.find((e) => e[2] === -2040);
+  assert.equal(seen(out.app1)[8], 1);
+  assert.equal(seen(out.app2)[8], 0);
+  const place = ([c, wx, wy, zone]) => ({ c, wx, wy, zone });
+  const [beta, gamma] = out.places.map(place);
+  const tr = (g) => ({ ground: groundGraph(g), roadFactor: 1.2, noLinkFactor: 2 });
+  assert.equal(Math.round(groundYards(beta, gamma, tr(out.app1)) * 100), out.down[0]);
+  assert.equal(Math.round(groundYards(gamma, beta, tr(out.app1)) * 100), out.up[0]);
+  assert.equal(Math.round(groundYards(gamma, beta, tr(out.app2)) * 100), out.up2[0]);
 });
 
 test('a crossing seen is kept only with ground data loaded; /ia datos: the ground data, and "none loaded" without it', () => {

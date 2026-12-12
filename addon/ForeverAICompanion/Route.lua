@@ -9,10 +9,10 @@
 --      from anywhere on it) are "pickup" stops with their objective and
 --      hand-in, and so are the follow-ups a hand-in would open (predicted,
 --      QuestHelp:Opens). Only quests that can be done alone are planned:
---      raid, pvp and repeatable quests never, elite, group and dungeon
---      quests only on the way (Route.ELITE_EASY_BELOW); grey quests only
---      with the option.
---      What is left out is counted.
+--      raid and pvp quests never, nor daily, weekly and repeated ones;
+--      elite, group and dungeon quests only on the way
+--      (Route.ELITE_EASY_BELOW); grey quests only with the option. What is
+--      left out is counted.
 --   1a. Two hours (Route.Select): a model of the minutes each quest takes
 --      (travel and work) fills HORIZON_MINUTES with the most experience,
 --      area by area, keeping the last plan's quests unless a new one is
@@ -83,8 +83,9 @@ Route.GREEN_FLOORS = { 0, 5, 6, 7, 8 }
 Route.ON_WAY_YARDS = 300
 
 -- Quests that can't be done alone (QuestHelp.Kind). The route plans
--- quests that can: raid and pvp quests never, nor repeatable ones (daily
--- and weekly included: QuestHelp.Repeatable); elite and group quests only
+-- quests that can: raid and pvp quests never, nor daily and weekly ones,
+-- nor a repeatable one done before (its first time is a quest like any
+-- other: QuestHelp.Repeatable); elite and group quests only
 -- when easy, and dungeon quests, only on the way (Route.Select's on-the-way
 -- pass): every stop of the quest (pick-up, each objective area, hand-in)
 -- in the same zone as, and within ON_WAY_YARDS (measured) of, the character
@@ -150,6 +151,56 @@ local function safe(fn, ...)
   if ok then return a, b, c, d end
 end
 local function now() return time() end
+
+-- What the route is running, for an error's diagnostics (/ia datos:
+-- lastErrorWhile): each event handled, the tick, and the route's own steps
+-- that call into the game or the window (Route.Traced, at the end of this
+-- file) push their name while they run. An error caught (Route.Caught)
+-- keeps the names still pushed, the path that led to it, and unwinds them.
+-- A cycle through the game (one of our calls makes it fire an event at once,
+-- which calls back into the route) shows as the same names over and over.
+Route.RUN_KEPT = 40             -- names kept (deeper ones are counted)
+local running, runningN = {}, 0
+local function runDepth() return runningN end
+local function runPush(name)
+  runningN = runningN + 1
+  if runningN <= Route.RUN_KEPT then running[runningN] = name end
+end
+local function runPop(depth)
+  for i = depth + 1, math.min(runningN, Route.RUN_KEPT) do running[i] = nil end
+  runningN = math.max(0, depth)
+end
+-- "tick > UpdateWaypoint > SetWaypoint > event USER_WAYPOINT_UPDATED > ... (61 deep)".
+local function runningText()
+  local n = math.min(runningN, Route.RUN_KEPT)
+  if n == 0 then return nil end
+  local parts = {}
+  for i = 1, n do
+    if n > 12 and i == 9 then parts[#parts + 1] = "..." end
+    if n <= 12 or i <= 8 or i > n - 4 then parts[#parts + 1] = tostring(running[i]) end
+  end
+  local text = table.concat(parts, " > ")
+  if runningN > 12 then text = text .. string.format(" (%d deep)", runningN) end
+  return text
+end
+-- An error caught: kept with what was running, the names pushed since
+-- `depth` unwound.
+function Route.Caught(err, depth)
+  Route.lastError = tostring(err):sub(1, 120)
+  Route.lastErrorWhile = runningText()
+  runPop(depth or 0)
+end
+-- fn, with `name` pushed while it runs (an error passes through untouched:
+-- the pcall that catches it unwinds).
+function Route.Traced(name, fn)
+  return function(...)
+    local depth = runningN
+    runPush(name)
+    local a, b, c, d = fn(...)
+    runPop(depth)
+    return a, b, c, d
+  end
+end
 
 -- Plain text for the player: no escape codes or control characters, and cut
 -- at a word with "..." past `max`.
@@ -614,8 +665,8 @@ end
 Route.GreenWay = greenWay
 
 -- The quests in the log: questID -> { id, title, level, header, complete,
--- failed, group, frequency (Enum.QuestFrequency, for a repeatable quest:
--- QuestHelp.Repeatable), index }, and the ids in log order.
+-- failed, group, frequency (Enum.QuestFrequency, for a daily or weekly
+-- quest: QuestHelp.Repeatable), index }, and the ids in log order.
 function Route.Log()
   local byId, order = {}, {}
   local header
@@ -715,19 +766,32 @@ local function turninPlace(q, onMap, finishers)
   end
 end
 
+-- The experience the game gives for a quest in the log: its number, 0 when
+-- it says none (a repeatable quest done before gives none again: it is worth
+-- nothing to the plan), or nil when it gives no number, the estimate's case
+-- (Route.EstimateXp). At the level cap every quest says 0: no number then.
+local function atLevelCap()
+  local level = num(safe(UnitLevel, "player"))
+  local max = num(safe(GetMaxPlayerLevel)) or num(MAX_PLAYER_LEVEL)
+  return level ~= nil and max ~= nil and level >= max
+end
 local function rewardXp(id)
   if not GetQuestLogRewardXP then return nil end
   local xp = num(safe(GetQuestLogRewardXP, id))
-  return xp and xp > 0 and xp or nil
+  if not xp then return nil end
+  if xp > 0 then return xp end
+  if atLevelCap() then return nil end
+  return 0
 end
+Route.RewardXp = rewardXp
 
 -- Stops ----------------------------------------------------------------------------
 
 -- A quest of a kind (QuestHelp.Kind) at quest level qlevel, the character
 -- at plevel: its on-the-way rule ("elite" for an easy elite or group quest,
--- "dungeon"), or nil and why it is left out (the kind: raid, pvp and
--- repeatable always, elite and group when not easy, then also true). A
--- normal quest: nil, nil.
+-- "dungeon"), or nil and why it is left out (the kind: raid, pvp, daily,
+-- weekly and repeat always, elite and group when not easy, then also true).
+-- A normal quest: nil, nil.
 local function kindRule(kind, qlevel, plevel)
   if not kind then return nil, nil end
   if kind == "dungeon" then return "dungeon", nil end
@@ -792,6 +856,10 @@ local function stop(kind, q, title, level, p)
   local s = { id = string.sub(kind, 1, 1) .. q, kind = kind, q = q, title = title, lvl = level }
   for k, v in pairs(p or {}) do if k ~= "giver" then s[k] = v end end
   if p and p.giver then s.giver = p.giver end
+  -- Known only by a name that is no map of the game's (a quest log header
+  -- such as "Blacksmithing", "Cooking" or a class's name): not a zone. No
+  -- travel there, nor in the zone path, Zones ahead, the steering or a group.
+  if s.zone and not s.map and not mapByName(s.zone) then s.zone = nil end
   -- Known only by its zone (a log header, a QuestieDB zone): its continent
   -- still from the zone's name, so a zone across the sea is not taken for
   -- one on this continent.
@@ -1061,8 +1129,15 @@ function Route:ProfessionBlock(id, entry)
     local okRanks, ranks = pcall(function() return ns.Collect and ns.Collect.SkillRanks and ns.Collect.SkillRanks() end)
     if not okRanks or type(ranks) ~= "table" or type(need.name) ~= "string" then return nil end
     local have = ranks[need.name:lower()]
-    if have and have >= need.rank then return nil end
-    need.have = have or 0
+    if have and have >= need.rank then
+      -- The rank is there, but its objectives are items the player makes or
+      -- gathers (QuestHelp.ItemsOnly): the player's own work, as fishing is.
+      local okItems, items = pcall(QH.ItemsOnly or function() return false end, id)
+      if not (okItems and items) then return nil end
+      need.crafted = true
+    else
+      need.have = have or 0
+    end
   end
   need.name = need.name or "?"
   return need
@@ -1090,7 +1165,8 @@ function Route:Build(yield)
   local notEasy = {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
-      professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by }
+      professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by,
+        crafted = need.crafted, noPlace = need.noPlace }
     end
   end
   local function exclude(why, id)
@@ -1107,7 +1183,9 @@ function Route:Build(yield)
   for _, id in ipairs(order) do
     local q = log[id]
     logQuests[id] = true
-    local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group, q.frequency) or nil
+    -- (The game's experience for it: 0 for a repeatable quest done before, Route.RewardXp.)
+    local logXp = rewardXp(id)
+    local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group, { frequency = q.frequency, xp = logXp }) or nil
     -- (A complete quest is handed in whatever its colour and its kind.)
     local grey = not q.complete and isGrey(q.level, level)
     local rel = q.level and q.level > 0 and q.level - level or 0
@@ -1120,12 +1198,23 @@ function Route:Build(yield)
       local need = self:ProfessionBlock(id, { header = q.header, goal = logGoal(q) })
       if need then why = "profession"; professionOut(id, q.title, need) end
     end
+    -- A complete profession quest: handed in only where the game or QuestieDB
+    -- places its hand-in (its log header, "Blacksmithing", is no place).
+    local turnAt = q.complete and turninPlace(q, onMap, help and help.finishers) or nil
+    if not why and q.complete and not placed(turnAt) and self:Option("professions") and ns.QuestHelp and ns.QuestHelp.ProfessionNeed then
+      local okNeed, need = pcall(ns.QuestHelp.ProfessionNeed, id, { header = q.header })
+      if okNeed and type(need) == "table" then
+        need.name, need.noPlace = need.name or "?", true
+        why = "profession"
+        professionOut(id, q.title, need)
+      end
+    end
     -- Too far above the character, unless it is complete: handing it in is always kept.
     if not why and not q.complete and tooHard(q.level) then why = "hard" end
     if why then
       exclude(why, id)
     else
-      local xp = rewardXp(id)
+      local xp = logXp
       local est = not xp and Route.EstimateXp(q.level, level) or nil
       if not q.complete then
         local o = stop("objective", id, q.title, q.level, objectivePlace(id, onMap) or { zone = q.header })
@@ -1134,7 +1223,7 @@ function Route:Build(yield)
         if way then o.onWay, o.questKind = way, kind end
         add(o)
       end
-      local p = turninPlace(q, onMap, help and help.finishers)
+      local p = turnAt or turninPlace(q, onMap, help and help.finishers)
       if p or q.complete then
         local t = stop("turnin", id, q.title, q.level, p or { zone = q.header })
         t.xp, t.xpEst, t.rel = xp or est, est and true or nil, rel
@@ -1718,7 +1807,10 @@ Route.ZoneChanges = zoneChanges
 -- factor), on to b. Zones the data does not join, or a place whose zone is
 -- not in it: the straight line x NO_LINK_FACTOR. Zones by uiMapID
 -- (zoneIdOf). A crossing seen in the game far from the data's joins
--- (Route:RecordCrossing). No ground data loaded: ROAD_FACTOR everywhere.
+-- (Route:RecordCrossing), one way, as it was walked (a jump down a cliff
+-- can't be climbed back up), until it is seen the other way within
+-- SEEN_SAME yards; the data's crossings go both ways. No ground data
+-- loaded: ROAD_FACTOR everywhere.
 Route.SEEN_KEPT = 50          -- crossings seen in the game kept in the character's saved data
 Route.SEEN_SAME = 100         -- yards: a crossing seen this close to one kept between the same two zones is that one
 Route.SEEN_NEW = 150          -- yards: farther than this from every crossing of the data between them, it joins the ground graph
@@ -1837,10 +1929,11 @@ function Route.Ground()
   for id, f in pairs(type(data.factors) == "table" and data.factors or {}) do
     if num(id) and num(f) and f > 0 then g.factors[id] = f end
   end
-  local function link(pa, pb, walk)
+  -- (oneWay: from pa to pb only.)
+  local function link(pa, pb, walk, oneWay)
     local n = #g.nodes
     g.nodes[n + 1], g.nodes[n + 2] = pa, pb
-    g.links[#g.links + 1] = { n + 1, n + 2, round1(walk) }
+    g.links[#g.links + 1] = { n + 1, n + 2, round1(walk), oneWay = oneWay or nil }
   end
   for _, t in ipairs(data.crossings) do
     if type(t) == "table" and (not num(t.quest) or completed(t.quest)) then
@@ -1882,7 +1975,8 @@ function Route.Ground()
   end
   g.dataLinks = #g.links
   -- Crossings seen in the game, far from every one of the data between the
-  -- same two zones: a real way the data lacks.
+  -- same two zones: a real way the data lacks, the way it was walked (from
+  -- za to zb) until it is seen the other way too (back).
   for _, e in ipairs(seenList()) do
     if type(e) == "table" and num(e.za) and num(e.zb) and num(e.c) and type(e.a) == "table" and type(e.b) == "table"
       and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) then
@@ -1891,7 +1985,7 @@ function Route.Ground()
       if (d and d > Route.SEEN_NEW) or (not d and (num(e.n) or 1) >= Route.SEEN_TWICE) then
         local pa = { c = e.c, wx = e.a.wx, wy = e.a.wy, z = e.za }
         local pb = { c = e.c, wx = e.b.wx, wy = e.b.wy, z = e.zb }
-        link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2)
+        link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2, not ((num(e.back) or 0) > 0))
         g.seenAdded = g.seenAdded + 1
       end
     end
@@ -1942,7 +2036,7 @@ local function groundCont(g, c)
     for _, l in ipairs(g.links) do
       if g.nodes[l[1]].c == c then
         table.insert(k.adj[l[1]], { l[2], l[3] })
-        table.insert(k.adj[l[2]], { l[1], l[3] })
+        if not l.oneWay then table.insert(k.adj[l[2]], { l[1], l[3] }) end
       end
     end
   end
@@ -2011,8 +2105,9 @@ end
 -- (Route.GroundYards): the zones of the plan's places by name ({ [name] =
 -- uiMapID }), their factors ({ { id, factor } }), and the crossings on the
 -- continents of the plan's stops and the character, as world positions
--- ({ { c, zone A, wx, wy, zone B, wx, wy, yards inside } }), in the graph's
--- order. nil without ground data.
+-- ({ { c, zone A, wx, wy, zone B, wx, wy, yards inside, 1 when from A to B
+-- only (a crossing seen one way) else 0 } }), in the graph's order. nil
+-- without ground data.
 function Route.GroundForApp(r, g)
   g = g or Route.Ground()
   if not g then return nil end
@@ -2034,7 +2129,7 @@ function Route.GroundForApp(r, g)
   for _, l in ipairs(g.links) do
     local pa, pb = g.nodes[l[1]], g.nodes[l[2]]
     if conts[pa.c] then
-      x[#x + 1] = { pa.c, pa.z, pa.wx, pa.wy, pb.z, pb.wx, pb.wy, l[3] }
+      x[#x + 1] = { pa.c, pa.z, pa.wx, pa.wy, pb.z, pb.wx, pb.wy, l[3], l.oneWay and 1 or 0 }
       zones[pa.z], zones[pb.z] = true, true
     end
   end
@@ -2907,6 +3002,15 @@ local function makeUnits(stops, cont, level, skipped, reach)
     end
     u.nq = #u.levels
     u.level = u.nq > 0 and lv / u.nq or level
+    -- Worth nothing: the game gives its quests no experience (a repeatable
+    -- quest done before, Route.RewardXp). Never chosen for its worth, nor
+    -- kept from the last plan: it comes in only on the way, a complete one
+    -- handed in close to the character or a stop kept (NEAR_TURNIN).
+    if u.xp <= 0 then
+      for _, s in ipairs(u.stops) do
+        if num(s.xp) == 0 and not s.xpEst then u.noValue, u.blocked = true, true end
+      end
+    end
     -- Its first stop: the area it belongs to.
     for _, kind in ipairs({ "pickup", "objective", "turnin" }) do
       for _, s in ipairs(u.stops) do
@@ -3329,7 +3433,7 @@ function Route.Select(stops, here, opts)
     for _, u in ipairs(units) do
       local r0
       for q in pairs(u.qs) do if rank[q] and (not r0 or rank[q] < r0) then r0 = rank[q] end end
-      if r0 and not u.chosen then
+      if r0 and not u.chosen and not u.noValue then
         u.prev = true
         -- (The character's zone first only when they left the last plan's way.)
         local hz = (not opts.prev.onWay and u.home and u.home.zone == hereZone) and 0 or 1
@@ -5616,12 +5720,12 @@ Route.NEARBY_MAX = 8          -- ...and that many at most, the nearest first
 local NEARBY_NOT_EXPECTED = { minLevel = true, maxLevel = true, race = true, class = true, red = true }
 
 -- Why a quest of a kind (QuestHelp.Kind) is not in the route, in `texts`
--- (L; ns.Locales.en for the diagnostics): raid, pvp and repeatable quests
--- are never planned, elite and group quests only when easy and on the way (notEasy:
+-- (L; ns.Locales.en for the diagnostics): raid, pvp, daily and weekly
+-- quests and repeats are never planned, elite and group quests only when easy and on the way (notEasy:
 -- the levels above the character of one that is not easy, below it < 0),
 -- dungeon quests only on the way. nil for a normal quest.
 local KIND_WHY = { elite = "ROUTE_WHY_ELITE", group = "ROUTE_WHY_GROUP", dungeon = "ROUTE_WHY_DUNGEON", raid = "ROUTE_WHY_RAID",
-  pvp = "ROUTE_WHY_PVP", repeatable = "ROUTE_WHY_REPEATABLE" }
+  pvp = "ROUTE_WHY_PVP", ["repeat"] = "ROUTE_WHY_REPEAT", daily = "ROUTE_WHY_DAILY", weekly = "ROUTE_WHY_WEEKLY" }
 function Route.KindReason(kind, notEasy, texts)
   texts = texts or L
   local key = KIND_WHY[kind]
@@ -7090,9 +7194,10 @@ function Route:Resort(trigger)
 end
 
 -- Why the route's options leave a quest of the log out, or nil: "failed",
--- its kind ("group", "elite", "dungeon", "raid", "pvp", "repeatable": a
--- plan takes an elite, group or dungeon quest only on the way, a raid, pvp
--- or repeatable quest never),
+-- its kind ("group", "elite", "dungeon", "raid", "pvp", "repeat", "daily",
+-- "weekly": a plan takes an elite, group or dungeon quest only on the way,
+-- a raid or pvp quest, a repeatable one done before, a daily or weekly one
+-- never),
 -- "grey" with grey quests off, "levelCap" above the level limit, as at
 -- planning (a complete quest is handed in whatever its kind and colour).
 -- toPickUp: q is a quest to pick up, not one in the log: then also "green",
@@ -7102,7 +7207,8 @@ function Route:OptionsLeaveOut(q, level, toPickUp)
   if q.failed then return "failed" end
   level = num(level) or num(safe(UnitLevel, "player")) or 1
   local opts = { grey = self:Option("grey") }
-  local kind = not q.complete and ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group, q.frequency) or nil
+  local kind = not q.complete and ns.QuestHelp and ns.QuestHelp.Kind
+    and ns.QuestHelp.Kind(q.id, q.group, { frequency = q.frequency, xp = rewardXp(q.id) }) or nil
   if kind then return kind end
   local grey = not q.complete and isGrey(q.level, level)
   local why = leftOutWhy(nil, grey, opts)
@@ -7300,14 +7406,23 @@ function Route:SetWaypoint(r, target)
   end
   point = point or { uiMapID = target.map, position = vector(target.x / 100, target.y / 100) }
   if not point.position then return "unavailable" end
-  if not pcall(C_Map.SetUserWaypoint, point) then return "failed" end
+  -- (The game may tell of the change at once, USER_WAYPOINT_UPDATED, even
+  -- before the new waypoint can be read back: the route's own setting is
+  -- not looked at again from there, or it would set it again, and again,
+  -- until the C stack runs out.)
+  self.settingWaypoint = true
+  local depth = runDepth()
+  local ok, err = pcall(C_Map.SetUserWaypoint, point)
+  if not ok and tostring(err):find("stack overflow", 1, true) then Route.Caught(err, depth) end
+  if ok and C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
+  self.settingWaypoint = nil
+  if not ok then return "failed" end
   local back = userWaypoint()
   -- Without HasUserWaypoint nothing can be read back: the call not failing counts.
   if back == false or (type(back) == "table" and not samePoint(back, target)) then return "failed" end
   r.waypoint = target
   r.waypointRemoved = nil
   self.seenOwn = true
-  if C_SuperTrack and C_SuperTrack.SetSuperTrackedUserWaypoint then pcall(C_SuperTrack.SetSuperTrackedUserWaypoint, true) end
   return "set"
 end
 
@@ -7978,15 +8093,19 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  pvp = "ROUTE_EX_PVP", repeatable = "ROUTE_EX_REPEATABLE", grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
+  pvp = "ROUTE_EX_PVP", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY", weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
+  failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "green", "grey", "failed" }
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeat", "daily", "weekly", "green",
+  "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
 -- you to do; the route does not plan it".
 function Route.ProfessionText(e, texts)
   texts = texts or L
+  if e.noPlace then return string.format(texts.ROUTE_PROF_NO_PLACE, tostring(e.title), tostring(e.name)) end
+  if e.crafted then return string.format(texts.ROUTE_PROF_CRAFTED, tostring(e.title), tostring(e.name)) end
   if e.rank then return string.format(texts.ROUTE_PROF_RANK, tostring(e.title), tostring(e.name), e.rank, e.have or 0) end
   return string.format(texts.ROUTE_PROF_NO_RANK, tostring(e.title), tostring(e.name))
 end
@@ -8061,7 +8180,9 @@ function Route:StaleText(r)
     local title = tostring(s.detail)
     local reason = s.reason
     if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
-    if reason == "repeatable" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEATABLE, title) end
+    if reason == "repeat" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEAT, title) end
+    if reason == "daily" then return string.format(L.ROUTE_STALE_ACCEPTED_DAILY, title) end
+    if reason == "weekly" then return string.format(L.ROUTE_STALE_ACCEPTED_WEEKLY, title) end
     if KIND_WHY[reason] then
       -- (An elite or group quest: not easy, or not on the way.)
       local level = num(safe(UnitLevel, "player")) or r.level
@@ -8368,7 +8489,8 @@ end
 -- SEEN_HOLD seconds later, within SEEN_GAP, shows no jump of more than
 -- SEEN_JUMP yards from it; dropped otherwise. Kept in the character's
 -- saved data (crossingsSeen: { za, na, zb, nb: the zones' map ids and names;
--- c, a, b: the two places (m, x, y, wx, wy); at; n: times seen }), the last
+-- c, a, b: the two places (m, x, y, wx, wy), from a in za to b in zb as
+-- first walked; at; n: times seen; back: times seen the other way }), the last
 -- SEEN_KEPT, one per two zones within SEEN_SAME yards. Only with ground data
 -- loaded: one far from the data's joins its graph (Route.Ground).
 function Route:WatchGround(t)
@@ -8420,6 +8542,12 @@ function Route:RecordCrossing(a, za, b, zb)
       and type(e.a) == "table" and type(e.b) == "table" and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy)
       and hyp(mid, { wx = (e.a.wx + e.b.wx) / 2, wy = (e.a.wy + e.b.wy) / 2 }) <= Route.SEEN_SAME then
       e.n = (num(e.n) or 1) + 1
+      -- Walked the other way too: a crossing both ways from now on.
+      if e.za == zb and e.zb == za then
+        local first = not ((num(e.back) or 0) > 0)
+        e.back = (num(e.back) or 0) + 1
+        if first then Route.seenVersion = Route.seenVersion + 1 end
+      end
       return false
     end
   end
@@ -8441,9 +8569,11 @@ function Route.CrossingsSeenLines()
       local line = string.format("%s -> %s: ", tostring(e.na or e.za), tostring(e.nb or e.zb))
       local d = g and Route.SeenDistance(g, e)
       local n = num(e.n) or 1
+      -- (Added: one way, as walked, until seen the other way.)
+      local way = (num(e.back) or 0) > 0 and ", both ways" or ", one way"
       if not g then line = line .. "no ground data loaded"
-      elseif not d then line = line .. (n >= Route.SEEN_TWICE and "not in the data, added" or "not in the data, added once seen twice")
-      else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and ", added" or "") end
+      elseif not d then line = line .. (n >= Route.SEEN_TWICE and ("not in the data, added" .. way) or "not in the data, added once seen twice")
+      else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and (", added" .. way) or "") end
       -- Its shape: the two maps read, the yards between its places, how often seen.
       line = line .. string.format(" (maps %s > %s, %d yd apart, seen %d)", tostring(e.a.m or "?"), tostring(e.b.m or "?"),
         floor(hyp(e.a, e.b) + 0.5), n)
@@ -8758,6 +8888,8 @@ function Route:Diagnostics()
     waypoint = self.waypointState or "none",
     waypointBy = self.waypointBy, waypointRefused = self.waypointRefused,
     lastError = self.lastError,
+    -- What was running when it was caught (Route.Caught).
+    lastErrorWhile = self.lastErrorWhile,
   }
   -- The flight network the model prices flights by, and the flights flown against it.
   d.flightData = Route.FlightDataText()
@@ -8769,9 +8901,9 @@ function Route:Diagnostics()
   d.groundData = Route.GroundDataText()
   local seen = Route.CrossingsSeenLines()
   if #seen > 0 then d.crossingsSeen = seen end
-  -- Repeatable quests (never planned): those found and which source said so
-  -- (QuestHelp.Repeatable), to see which works on this client; with or
-  -- without a plan.
+  -- Repeatable quests: those found, each a first time, a repeat, daily or
+  -- weekly, and which source said so (QuestHelp.Repeatable), to see which
+  -- works on this client; with or without a plan.
   d.repeatable = ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or nil
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
@@ -9095,8 +9227,11 @@ if events then
         elapsed = elapsed + (dt or 0)
         if elapsed < 1 then return end
         elapsed = 0
+        local depth = runDepth()
+        runPush("tick")
         local ok, err = pcall(Route.Tick, Route)
-        if not ok then Route.lastError = tostring(err):sub(1, 120) end
+        if not ok then Route.Caught(err, depth) end
+        runPop(depth)
       end)
       pcall(Route.UpdateWaypoint, Route)
       -- (Crossings seen that are not believable: out of the saved data.)
@@ -9104,6 +9239,8 @@ if events then
       return
     end
     if not ns.db then return end
+    local depth = runDepth()
+    runPush("event " .. tostring(event))
     local ok, err = pcall(function()
       if event == "QUEST_TURNED_IN" then
         Route:MarkActive()
@@ -9121,8 +9258,9 @@ if events then
         -- (Quest progress: play time counts again from now.)
         Route:MarkActive()
       elseif event == "USER_WAYPOINT_UPDATED" then
-        -- The game's waypoint changed: seen at once (the route's own clearing excepted).
-        if not Route.clearing then Route:UpdateWaypoint() end
+        -- The game's waypoint changed: seen at once (the route's own setting
+        -- and clearing excepted: Route:SetWaypoint, Route:ClearWaypoint).
+        if not Route.clearing and not Route.settingWaypoint then Route:UpdateWaypoint() end
       elseif event == "HEARTHSTONE_BOUND" then
         Route:RememberBind(true)
       elseif event == "PLAYER_CONTROL_LOST" then
@@ -9141,6 +9279,14 @@ if events then
         Route:Check()
       end
     end)
-    if not ok then Route.lastError = tostring(err):sub(1, 120) end
+    if not ok then Route.Caught(err, depth) end
+    runPop(depth)
   end)
+end
+
+-- The route's steps that call into the game or the window, traced for an
+-- error's diagnostics (Route.Caught).
+for _, name in ipairs({ "UpdateWaypoint", "SetWaypoint", "ClearWaypoint", "Check", "Resort", "OnLogChanged", "AddQuest",
+                        "OnTurnedIn", "ConfirmChains", "StartLook", "Changed" }) do
+  if type(Route[name]) == "function" then Route[name] = Route.Traced(name, Route[name]) end
 end

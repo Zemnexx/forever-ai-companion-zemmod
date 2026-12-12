@@ -668,7 +668,8 @@ export function groundGraph(ground) {
     if (!Array.isArray(e) || e.length < 8 || !e.every((v) => Number.isFinite(Number(v)))) continue;
     const [c, za, ax, ay, zb, bx, by, walk] = e.map(Number);
     nodes.push({ c, z: za, wx: ax, wy: ay }, { c, z: zb, wx: bx, wy: by });
-    links.push([nodes.length - 2, nodes.length - 1, walk]);
+    // (A ninth 1: from A to B only, a crossing the addon saw walked one way.)
+    links.push([nodes.length - 2, nodes.length - 1, walk, e.length > 8 && Number(e[8]) === 1]);
   }
   const byCont = new Map();
   nodes.forEach((p, i) => {
@@ -695,10 +696,10 @@ function groundCont(g, c, tr) {
       const f = factorOf(g, p.z, tr);
       k.adj.set(i, k.zone.get(p.z).filter((j) => j !== i).map((j) => [j, hyp(p, g.nodes[j]) * f]));
     }
-    for (const [i, j, walk] of g.links) {
+    for (const [i, j, walk, oneWay] of g.links) {
       if (g.nodes[i].c === c) {
         k.adj.get(i).push([j, walk]);
-        k.adj.get(j).push([i, walk]);
+        if (!oneWay) k.adj.get(j).push([i, walk]);
       }
     }
   }
@@ -1095,7 +1096,7 @@ export function buildRouteSystem(lang = 'en') {
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "crossings" (only when stops are on the other continent): the zeppelins and boats between the continents, each way its own "id", with its "kind", where it leaves ("from", "fromZone", world position c, wx, wy) and arrives ("to", "toZone", toC, toWx, toWy), and its "minutes" (the wait and the ride);
 - "localOrder": the order the addon worked out for the most experience per minute (its time model, "travel"). Improve it.
-- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; repeatable (quests that can be done again, daily and weekly ones too): never planned; grey: by the player's options; "green": green quests not on the way, or not worth the time), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
+- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; "repeat" (a repeatable quest already done), daily and weekly: never planned; grey: by the player's options; "green": green quests not on the way, or not worth the time), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent.
 - "greenBelow": green quests (5 or more levels below the character, above grey) the player wants planned like any other, down to this many levels below (0 = none); lower ones are sent only with "onWay": "green". A quest in the log is sent whatever its colour.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.

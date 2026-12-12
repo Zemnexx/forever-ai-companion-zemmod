@@ -540,11 +540,15 @@ local CHECKS = {
     local classes = num(get(c.Q, c.id, "requiredClasses")) or 0
     return classes == 0 or (c.p.classBit and hasBit(classes, c.p.classBit)) and true or false, "not for this class"
   end },
-  -- Left out: repeatable, event and monthly quests, and ones needing a
-  -- profession, a rank, a specialization or a special start.
+  -- Left out: repeatable quests done before, event and monthly quests, and
+  -- ones needing a profession, a rank, a specialization or a special start.
+  -- (QuestieDB's specialFlags: 1 repeatable, 2 needs an event, 4 monthly
+  -- (with 1). A repeatable quest alone, 1, is let through the first time:
+  -- not when done before, QuestHelp.DoneBefore.)
   { key = "specialFlags", run = function(c, explain)
     local f = num(get(c.Q, c.id, "specialFlags")) or 0
-    return f == 0, explain and ("special flags " .. f) or nil
+    local pass = f == 0 or (f == 1 and not QuestHelp.DoneBefore(c.id))
+    return pass, explain and ("special flags " .. f .. (f == 1 and ", repeatable, done before" or "")) or nil
   end },
   { key = "requiredSkill", run = function(c, explain)
     local v = get(c.Q, c.id, "requiredSkill")
@@ -737,6 +741,18 @@ function QuestHelp.ProfessionNeed(id, entry)
     end
   end
   return nil
+end
+
+-- Are a quest's objectives only items (QuestieDB: items to collect, and no
+-- creature to kill, object to use or kill credit)? For a profession quest
+-- that is making or gathering them: the player's own work (Route:ProfessionBlock).
+function QuestHelp.ItemsOnly(id)
+  local db = database()
+  if not db or not num(id) then return false end
+  local obj = get(db.quest, id, "objectives")
+  if type(obj) ~= "table" then return false end
+  local function any(g) return type(g) == "table" and next(g) ~= nil end
+  return any(obj[3]) and not any(obj[1]) and not any(obj[2]) and not any(obj[5])
 end
 
 QuestHelp.NEARBY_SCAN = 200 -- quests of the current zone looked at for the route's "nearby left out"
@@ -1207,35 +1223,43 @@ local function inBattleground(id)
   return at(db.object, by[2]) or false
 end
 
--- Repeatable quests (the route never plans one) ------------------------------------
--- A quest that can be done again, daily and weekly ones included. Asked of
--- every source, each guarded, so the diagnostics show which ones work on
--- this client:
---   "game": C_QuestLog.IsRepeatableQuest(questID);
+-- Repeatable quests: only repeats are skipped -----------------------------------------
+-- A quest that can be done again. The route plans one the first time, while
+-- it still gives its full experience, like any other quest; a repeat (done
+-- before) and every daily or weekly quest it never plans. Asked of every
+-- source, each guarded, so the diagnostics show which ones work on this
+-- client:
+--   "game": C_QuestLog.IsRepeatableQuest(questID) (repeatable);
 --   "log": the quest log's frequency for it (QuestInfo.frequency:
---     Enum.QuestFrequency Daily, Weekly or ResetByScheduler; read only when
---     the client has that enum, so a value is never guessed);
+--     Enum.QuestFrequency Daily, Weekly; ResetByScheduler counted as daily;
+--     read only when the client has that enum, so a value is never guessed);
 --   "gossip": seen offered as repeatable, daily or weekly at a quest giver
 --     (C_GossipInfo's quests: repeatable, frequency; the greeting window's
 --     GetAvailableQuestInfo), kept account-wide (QuestHelp:NoteOffered);
 --   "questie": Questie's QuestieDB.IsRepeatable, IsDailyQuest, IsWeeklyQuest;
 --   "questiedb": QuestieDB's own fields, specialFlags bit 1 (repeatable) and
 --     questFlags 4096 (daily) or 32768 (weekly).
--- (A quest whose specialFlags are set is also left out of the quests to pick
--- up by the availability rules, the "specialFlags" check.)
+-- Done before (QuestHelp.DoneBefore): for a quest in the log, the game gives
+-- it no experience (GetQuestLogRewardXP 0; a first time shows its number);
+-- for one to pick up, the game flags it completed, or the addon's own record
+-- of quests turned in has it. Not known to be done: a first time.
 QuestHelp.REPEAT_SEEN_MAX = 400   -- quests seen repeatable at quest givers, kept
 QuestHelp.REPEAT_FOUND_KEPT = 5   -- repeatable quests named in the diagnostics
 
--- A frequency (Enum.QuestFrequency) that comes round again, or false.
+-- "daily" or "weekly" for a frequency (Enum.QuestFrequency) that comes round
+-- again, else nil.
 local function recurring(frequency)
   local f = num(frequency)
   local E = Enum and type(Enum.QuestFrequency) == "table" and Enum.QuestFrequency
-  if not f or not E then return false end
-  return f == num(E.Daily) or f == num(E.Weekly) or f == num(E.ResetByScheduler) or false
+  if not f or not E then return nil end
+  if f == num(E.Weekly) then return "weekly" end
+  if f == num(E.Daily) or f == num(E.ResetByScheduler) then return "daily" end
+  return nil
 end
 QuestHelp.Recurring = recurring
 
--- The quests seen repeatable at quest givers: { ids = { [id] = true }, n }.
+-- The quests seen at quest givers: { ids = { [id] = "repeatable" / "daily"
+-- / "weekly" }, n } (true, from 1.26.0: "repeatable").
 local function seenStore(create)
   local db = ns.db
   if type(db) ~= "table" then return nil end
@@ -1249,15 +1273,23 @@ local function seenStore(create)
 end
 
 -- A quest giver's window is open (GOSSIP_SHOW, QUEST_GREETING): the quests it
--- offers or takes back that come round again are noted. Returns how many
--- were new.
+-- offers or takes back that come round again are noted, daily or weekly
+-- when its frequency says so. Returns how many were new.
 function QuestHelp:NoteOffered()
   local added = 0
   local function note(id, repeatable, frequency)
-    if not (num(id) and id > 0) or not (repeatable == true or recurring(frequency)) then return end
+    local as = recurring(frequency) or (repeatable == true and "repeatable") or nil
+    if not (num(id) and id > 0) or not as then return end
     local store = seenStore(true)
-    if not store or store.ids[id] or (num(store.n) or 0) >= self.REPEAT_SEEN_MAX then return end
-    store.ids[id] = true
+    if not store then return end
+    local had = store.ids[id]
+    if had then
+      -- (Known as repeatable, now seen daily or weekly: that is kept.)
+      if as ~= "repeatable" and had ~= as then store.ids[id] = as end
+      return
+    end
+    if (num(store.n) or 0) >= self.REPEAT_SEEN_MAX then return end
+    store.ids[id] = as
     store.n = (num(store.n) or 0) + 1
     added = added + 1
   end
@@ -1281,28 +1313,57 @@ function QuestHelp:NoteOffered()
   return added
 end
 
--- Repeatable quests found this session: { ids (first REPEAT_FOUND_KEPT), by
--- = { [id] = sources }, n }, for the diagnostics.
-QuestHelp.repeatFound = { ids = {}, by = {}, n = 0 }
+-- Has the character done quest `id` before? The game's flag
+-- (C_QuestLog.IsQuestFlaggedCompleted, else IsQuestFlaggedCompleted), the
+-- addon's record of quests turned in (Core:RememberTurnIn), or a hand-in
+-- this session.
+local function doneBefore(id)
+  if not num(id) then return false end
+  if justDone[id] or record()[id] then return true end
+  local fn = (C_QuestLog and C_QuestLog.IsQuestFlaggedCompleted) or IsQuestFlaggedCompleted
+  if type(fn) == "function" then
+    local ok, yes = pcall(fn, id)
+    if ok and yes then return true end
+  end
+  return false
+end
+QuestHelp.DoneBefore = doneBefore
 
--- Can quest `id` be done again? Its sources ("game, questiedb"), or nil.
--- frequency: the quest log's (Route.Log), when it is in the log.
-function QuestHelp.Repeatable(id, frequency)
+-- Repeatable quests found this session: { ids (first REPEAT_FOUND_KEPT), by
+-- = { [id] = sources }, as = { [id] = "first time" / "repeat" / "daily" /
+-- "weekly" }, n }, for the diagnostics.
+QuestHelp.repeatFound = { ids = {}, by = {}, as = {}, n = 0 }
+
+-- Can quest `id` be done again, and is this time a repeat? Returns "daily",
+-- "weekly", "repeat" (a repeatable quest done before), "first time" (a
+-- repeatable quest never done: a quest like any other), or nil when no
+-- source says it is repeatable; and the sources ("game, questiedb").
+-- inLog: { frequency, xp } for a quest in the log (Route.Log's frequency,
+-- the game's experience for it: 0 = done before); nil for one to pick up.
+function QuestHelp.Repeatable(id, inLog)
   if not num(id) then return nil end
-  local found = {}
+  local found, is = {}, {}
+  -- A source says so: once in `found`, each thing it says in `is`.
+  local function from(source, ...)
+    if found[#found] ~= source then found[#found + 1] = source end
+    for _, as in ipairs({ ... }) do is[as] = true end
+  end
   if C_QuestLog and C_QuestLog.IsRepeatableQuest then
     local ok, yes = pcall(C_QuestLog.IsRepeatableQuest, id)
-    if ok and yes == true then found[#found + 1] = "game" end
+    if ok and yes == true then from("game", "repeatable") end
   end
-  if recurring(frequency) then found[#found + 1] = "log" end
+  local log = type(inLog) == "table" and inLog or nil
+  local freq = log and recurring(log.frequency)
+  if freq then from("log", freq) end
   local store = seenStore(false)
-  if store and store.ids[id] then found[#found + 1] = "gossip" end
+  local seen = store and store.ids[id]
+  if seen then from("gossip", seen == true and "repeatable" or seen) end
   local mod = questieModule()
   if mod then
-    for _, name in ipairs({ "IsRepeatable", "IsDailyQuest", "IsWeeklyQuest" }) do
-      if type(mod[name]) == "function" then
-        local ok, yes = pcall(mod[name], id)
-        if ok and yes == true then found[#found + 1] = "questie" break end
+    for _, e in ipairs({ { "IsDailyQuest", "daily" }, { "IsWeeklyQuest", "weekly" }, { "IsRepeatable", "repeatable" } }) do
+      if type(mod[e[1]]) == "function" then
+        local ok, yes = pcall(mod[e[1]], id)
+        if ok and yes == true then from("questie", e[2]) end
       end
     end
   end
@@ -1310,44 +1371,52 @@ function QuestHelp.Repeatable(id, frequency)
   if db then
     local special = num(get(db.quest, id, "specialFlags")) or 0
     local flags = num(get(db.quest, id, "questFlags")) or 0
-    if (special > 0 and hasBit(special, 1)) or (flags > 0 and (hasBit(flags, 4096) or hasBit(flags, 32768))) then
-      found[#found + 1] = "questiedb"
-    end
+    if flags > 0 and hasBit(flags, 4096) then from("questiedb", "daily") end
+    if flags > 0 and hasBit(flags, 32768) then from("questiedb", "weekly") end
+    if special > 0 and hasBit(special, 1) then from("questiedb", "repeatable") end
   end
   if #found == 0 then return nil end
+  local as
+  if is.daily then as = "daily"
+  elseif is.weekly then as = "weekly"
+  elseif log then as = (num(log.xp) == 0) and "repeat" or "first time"
+  else as = doneBefore(id) and "repeat" or "first time" end
   local by = table.concat(found, ", ")
   local f = QuestHelp.repeatFound
   if not f.by[id] then
     f.n = f.n + 1
     if #f.ids < QuestHelp.REPEAT_FOUND_KEPT then f.ids[#f.ids + 1] = id end
   end
-  f.by[id] = by
-  return by
+  f.by[id], f.as[id] = by, as
+  return as, by
 end
 
--- For the diagnostics: "2 found: 7811 (game, questiedb), 7812 (gossip);
--- 14 seen at quest givers", or nil when none was found or seen.
+-- For the diagnostics: "3 found: 2582 repeat (questie, questiedb), 2583
+-- first time (questie, questiedb), 7812 daily (gossip); 14 seen at quest
+-- givers", or nil when none was found or seen.
 function QuestHelp.RepeatableText()
   local f = QuestHelp.repeatFound
   local store = seenStore(false)
   local seen = store and num(store.n) or 0
   if f.n == 0 and seen == 0 then return nil end
   local parts = {}
-  for _, id in ipairs(f.ids) do parts[#parts + 1] = string.format("%d (%s)", id, tostring(f.by[id])) end
+  for _, id in ipairs(f.ids) do parts[#parts + 1] = string.format("%d %s (%s)", id, tostring(f.as[id]), tostring(f.by[id])) end
   local text = string.format("%d found", f.n)
   if #parts > 0 then text = text .. ": " .. table.concat(parts, ", ") .. (f.n > #parts and ", ..." or "") end
   return text .. string.format("; %d seen at quest givers", seen)
 end
 
--- What kind of quest it is, for the route: "repeatable", "pvp", "raid",
--- "dungeon", "group", "elite", or nil for a normal one. Repeatable first
--- (QuestHelp.Repeatable: never planned, whatever else it is; frequency: the
--- quest log's for it), then the game's quest tag (it knows the quests in the
--- log, and may know others), then a battleground's quest (pvp), then the
--- tag's elite flag and the quest log's suggested group size, then Questie's
--- own checks when Questie is loaded.
-function QuestHelp.Kind(id, suggestedGroup, frequency)
-  if QuestHelp.Repeatable(id, frequency) then return "repeatable" end
+-- What kind of quest it is, for the route: "daily", "weekly", "repeat",
+-- "pvp", "raid", "dungeon", "group", "elite", or nil for a normal one. The
+-- repeat kinds first (QuestHelp.Repeatable: never planned, whatever else it
+-- is; a repeatable quest's first time is no kind of its own; inLog: { frequency,
+-- xp } for a quest in the log), then the game's quest tag (it knows the
+-- quests in the log, and may know others), then a battleground's quest
+-- (pvp), then the tag's elite flag and the quest log's suggested group
+-- size, then Questie's own checks when Questie is loaded.
+function QuestHelp.Kind(id, suggestedGroup, inLog)
+  local as = QuestHelp.Repeatable(id, inLog)
+  if as == "daily" or as == "weekly" or as == "repeat" then return as end
   local elite = false
   if C_QuestLog and C_QuestLog.GetQuestTagInfo then
     local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)

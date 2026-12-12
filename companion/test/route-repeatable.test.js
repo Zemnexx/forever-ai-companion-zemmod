@@ -1,9 +1,13 @@
 // Repeatable quests in the quest route (QuestHelp.lua, Route.lua, route.js):
-// a quest that can be done again, daily and weekly ones included, is never
-// planned (QuestHelp.Repeatable: the game's C_QuestLog.IsRepeatableQuest,
-// the quest log's frequency, quest givers' windows, Questie, QuestieDB's
-// fields); a complete one is handed in like any other. Each zone map is
-// 4000 yd across: one map unit is 40 yd.
+// a quest that can be done again is planned the first time, while it still
+// gives its full experience, like any other quest; a repeat (done before) is
+// never planned, nor is any daily or weekly quest (QuestHelp.Repeatable: the
+// game's C_QuestLog.IsRepeatableQuest, the quest log's frequency, quest
+// givers' windows, Questie, QuestieDB's fields). Done before: for a quest in
+// the log the game gives it no experience; for one to pick up the game flags
+// it completed or the addon's record of quests turned in has it. A complete
+// repeat is still handed in, at 0 experience. Each zone map is 4000 yd
+// across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -16,8 +20,9 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 // Level 30 at (30, 50) in Ashenvale; a camp of four quests at (50, 50), their
 // creatures at (60, 50). QUEST: a quest given and handed in at (x, y), its
 // creatures at (bx, by). REPEAT: the quests the game calls repeatable
-// (C_QuestLog.IsRepeatableQuest). The quest log carries each quest's
-// frequency, and the client has Enum.QuestFrequency, as Forever's does.
+// (C_QuestLog.IsRepeatableQuest); XP_OF: the game's experience for a quest in
+// the log (900 unless said). The quest log carries each quest's frequency,
+// and the client has Enum.QuestFrequency, as Forever's does.
 const WORLD = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
@@ -30,8 +35,9 @@ const WORLD = `
   end
   for i = 1, 4 do QUEST(3000 + i, "Camp " .. i, 30, 50, 50, 60, 50) end
   function IN_PLAN(r, q) return (r.stops["p" .. q] or r.stops["o" .. q] or r.stops["t" .. q]) ~= nil end
-  REPEAT = {}
+  REPEAT, XP_OF = {}, {}
   C_QuestLog.IsRepeatableQuest = function(id) return REPEAT[id] == true end
+  GetQuestLogRewardXP = function(id) return XP_OF[id] or 900 end
   Enum = { QuestFrequency = { Default = 0, Daily = 1, Weekly = 2, ResetByScheduler = 3 } }
   C_QuestLog.GetInfo = function(i)
     local e = LOG[i]
@@ -41,92 +47,121 @@ const WORLD = `
   end
 `;
 
-// By the character (30, 50): 3601 repeatable (the game), 3602 normal, 3603
-// repeatable by QuestieDB's specialFlags (so not even available to pick up).
+// To pick up by the character (30, 50), all repeatable in QuestieDB
+// (specialFlags 1): 3601 never done; 3602 flagged completed by the game
+// (C_QuestLog.IsQuestFlaggedCompleted, not in its list of completed quests);
+// 3603 in the addon's record of quests turned in. 3604 daily and 3605
+// weekly (QuestieDB's questFlags); 3606 a normal quest.
 const BY_YOU = `
-  QUEST(3601, "Again Errand", 30, 30.5, 50, 31, 50)
-  REPEAT[3601] = true
-  QUEST(3602, "Plain Errand", 30, 30.5, 51, 31, 51)
-  QUEST(3603, "Flagged Errand", 30, 30.5, 49, 31, 49)
-  QUESTS[3603].specialFlags = 1
+  QUEST(3601, "First Time Errand", 30, 30.5, 50, 31, 50)
+  QUEST(3602, "Flagged Errand", 30, 30.5, 51, 31, 51)
+  QUEST(3603, "Recorded Errand", 30, 30.5, 49, 31, 49)
+  QUEST(3604, "Daily Errand", 30, 30.5, 52, 31, 52)
+  QUEST(3605, "Weekly Errand", 30, 30.5, 48, 31, 48)
+  QUEST(3606, "Plain Errand", 30, 30.5, 53, 31, 53)
+  for _, id in ipairs({ 3601, 3602, 3603 }) do QUESTS[id].specialFlags = 1 end
+  QUESTS[3604].questFlags = 4096
+  QUESTS[3605].questFlags = 32768
+  FLAGGED = { [3602] = true }
+  C_QuestLog.IsQuestFlaggedCompleted = function(id) return DONE_SET[id] or FLAGGED[id] or false end
 `;
 
-test('a repeatable quest offered by the character is not planned, counted and explained; a normal one next to it is; the AI never sees it', () => {
+test('to pick up: a repeatable quest never done is planned; one flagged completed or in the record is not; daily and weekly never; a normal one is unaffected', () => {
   const run = (locale) => json(`
+    ns.Core:CharData().questsDone = { [3603] = { t = "Recorded Errand", z = "Ashenvale", d = "2026-12-01" } }
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     local payload = ns.Route:Payload(r)
     local sent = {}
     for _, s in ipairs(payload.stops) do sent[#sent + 1] = s.id end
-    local a = { again = IN_PLAN(r, 3601), plain = IN_PLAN(r, 3602), flagged = IN_PLAN(r, 3603), excluded = r.excluded,
-      left = ns.Route:ExcludedText(r), why = ns.Route:RouteReason(r, 3601, 0), nearby = d.nearbyLeftOut or {}, sent = sent,
-      payloadExcluded = payload.excluded, line = d.repeatable or false }
+    local a = { excluded = r.excluded, left = ns.Route:ExcludedText(r), nearby = d.nearbyLeftOut or {}, sent = sent, line = d.repeatable or false,
+      why = { ns.Route:RouteReason(r, 3604, 0), ns.Route:RouteReason(r, 3605, 0) } }
+    for _, q in ipairs({ 3601, 3602, 3603, 3604, 3605, 3606 }) do a[tostring(q)] = IN_PLAN(r, q) end
     for _, z in ipairs(r.outlook) do if z.name == "Ashenvale" then a.quests = z.quests end end
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + BY_YOU);
   const en = run('enUS');
-  assert.equal(en.again, false);
-  assert.equal(en.plain, true, 'a normal quest by the character is unaffected');
-  assert.equal(en.flagged, false);
-  assert.equal(en.excluded.repeatable, 1, 'the one the game calls repeatable (QuestieDB\'s flagged one is not even available)');
-  assert.equal(en.payloadExcluded.repeatable, 1);
-  assert.equal(en.left, 'Left out: 1 repeatable.');
-  assert.equal(en.why, 'repeatable: the route doesn\'t plan quests you can do again');
-  assert.ok(!en.sent.some((id) => /^[pot]360[13]$/.test(id)), en.sent.join());
-  assert.ok(en.sent.includes('p3602'));
-  assert.ok(!en.nearby.some((l) => /Again Errand|Flagged Errand/.test(l)), en.nearby.join('\n'));
-  assert.equal(en.quests, 5, 'Zones ahead: the camp and the normal quest only');
-  assert.match(en.line, /^2 found: (3601 \(game\), 3603 \(questiedb\)|3603 \(questiedb\), 3601 \(game\)); 0 seen at quest givers$/);
+  assert.equal(en['3601'], true, 'never done: planned like any other quest');
+  assert.equal(en['3602'], false, 'flagged completed by the game: a repeat');
+  assert.equal(en['3603'], false, 'in the record of quests turned in: a repeat');
+  assert.equal(en['3604'], false, 'daily');
+  assert.equal(en['3605'], false, 'weekly');
+  assert.equal(en['3606'], true, 'a normal quest is unaffected');
+  assert.equal(en.quests, 6, 'Zones ahead: the camp, the first time and the normal quest');
+  assert.deepEqual([en.excluded.daily, en.excluded.weekly, en.excluded.repeat], [1, 1, undefined],
+    'the repeats never reach the plan (the availability rules leave out what is done), the daily and weekly ones are counted');
+  assert.equal(en.left, 'Left out: 1 daily, 1 weekly.');
+  assert.deepEqual(en.why, ['daily: the route doesn\'t plan daily quests', 'weekly: the route doesn\'t plan weekly quests']);
+  assert.ok(!en.sent.some((id) => /^[pot]360[2345]$/.test(id)), en.sent.join());
+  assert.ok(en.sent.includes('p3601') && en.sent.includes('p3606'));
+  assert.ok(!en.nearby.some((l) => /360[2345]/.test(l)), en.nearby.join('\n'));
+  assert.match(en.line, /3601 first time \(questiedb\)/);
+  assert.match(en.line, /3604 daily \(questiedb\)/);
+  assert.match(en.line, /3605 weekly \(questiedb\)/);
   const es = run('esES');
-  assert.equal(es.left, 'Fuera de la ruta: 1 repetibles.');
-  const reasons = json(`
-    RESULT = ns.Json.Encode({ ns.Route.KindReason("repeatable", nil, ns.Locales.en), ns.Route.KindReason("repeatable", -3, ns.Locales.es) })`);
-  assert.deepEqual(reasons, ['repeatable: the route doesn\'t plan quests you can do again',
-    'repetible: la ruta no planea misiones que puedes repetir']);
+  assert.equal(es.left, 'Fuera de la ruta: 1 diarias, 1 semanales.');
 });
 
-test('in the log: a repeatable quest not complete has no work planned, a complete one is handed in; daily and weekly count; its follow-up is not planned for it', () => {
-  const out = json(`
+test('in the log: a first time is planned at its experience, a repeat (no experience from the game) is not, a complete repeat is handed in at 0; daily and weekly never', () => {
+  const run = (locale) => json(`
     ADD_QUEST(3611, "Again In Log", 1440, 0.31, 0.50, false, 30)
-    REPEAT[3611] = true
+    REPEAT[3611], XP_OF[3611] = true, 0
     ADD_QUEST(3612, "Again Done", 1440, 0.31, 0.51, true, 30)
-    REPEAT[3612] = true
+    REPEAT[3612], XP_OF[3612] = true, 0
     ADD_QUEST(3613, "Daily Chore", 1440, 0.31, 0.52, false, 30)
     LOG[#LOG].frequency = 1
     ADD_QUEST(3614, "Weekly Chore", 1440, 0.31, 0.53, false, 30)
     LOG[#LOG].frequency = 2
-    ADD_QUEST(3615, "Plain In Log", 1440, 0.31, 0.54, false, 30)
-    LOG[#LOG].frequency = 0
-    -- Opened by the repeatable one in the log (and given by the character).
+    ADD_QUEST(3615, "First Time In Log", 1440, 0.31, 0.54, false, 30)
+    REPEAT[3615], XP_OF[3615] = true, 4700
+    -- Opened by the repeat in the log (and given by the character).
     QUEST(3616, "After Again", 30, 30.5, 52, 31, 52)
     QUESTS[3616].preQuestSingle = { 3611 }
     local r = PLAN(true)
     local log = ns.Route.Log()
     RESULT = ns.Json.Encode({ o3611 = r.stops.o3611 ~= nil, t3611 = r.stops.t3611 ~= nil, t3612 = r.stops.t3612 ~= nil,
-      daily = IN_PLAN(r, 3613), weekly = IN_PLAN(r, 3614), plain = r.stops.o3615 ~= nil, follow = IN_PLAN(r, 3616),
-      frequency = { log[3613].frequency, log[3614].frequency }, excluded = r.excluded,
+      xp3612 = r.stops.t3612 and r.stops.t3612.xp, est3612 = r.stops.t3612 and r.stops.t3612.xpEst or false,
+      daily = IN_PLAN(r, 3613), weekly = IN_PLAN(r, 3614), first = r.stops.o3615 ~= nil, xp3615 = r.stops.o3615 and r.stops.o3615.xp,
+      follow = IN_PLAN(r, 3616), excluded = r.excluded, left = ns.Route:ExcludedText(r), why = ns.Route:RouteReason(r, 3611, 0),
       leave = { ns.Route:OptionsLeaveOut(log[3611]) or false, ns.Route:OptionsLeaveOut(log[3612]) or false, ns.Route:OptionsLeaveOut(log[3615]) or false } })`,
-  {}, WORLD);
-  assert.equal(out.o3611, false, 'no work planned');
-  assert.equal(out.t3611, false, 'nor its hand-in');
-  assert.equal(out.t3612, true, 'complete: handed in');
-  assert.equal(out.daily, false);
-  assert.equal(out.weekly, false);
-  assert.equal(out.plain, true, 'a frequency of 0 (Default) is not repeatable');
-  assert.equal(out.follow, false, 'a follow-up of a repeatable quest is not brought in for it');
-  assert.deepEqual(out.frequency, [1, 2]);
-  assert.equal(out.excluded.repeatable, 3);
-  assert.deepEqual(out.leave, ['repeatable', false, false]);
+  { LOCALE: locale }, WORLD);
+  const en = run('enUS');
+  assert.equal(en.o3611, false, 'a repeat: no work planned');
+  assert.equal(en.t3611, false, 'nor its hand-in');
+  assert.equal(en.t3612, true, 'complete: handed in (by the character)');
+  assert.equal(en.xp3612, 0, 'at the 0 experience the game gives');
+  assert.equal(en.est3612, false, 'not an estimate');
+  assert.equal(en.daily, false);
+  assert.equal(en.weekly, false);
+  assert.equal(en.first, true, 'a first time: planned');
+  assert.equal(en.xp3615, 4700);
+  assert.equal(en.follow, false, 'a follow-up of a repeat is not brought in for it');
+  assert.deepEqual([en.excluded.repeat, en.excluded.daily, en.excluded.weekly], [1, 1, 1]);
+  assert.equal(en.left, 'Left out: 1 repeatable, done before, 1 daily, 1 weekly.');
+  assert.equal(en.why, 'repeatable, already done: the route doesn\'t plan repeats');
+  assert.deepEqual(en.leave, ['repeat', false, false]);
+  const es = run('esES');
+  assert.equal(es.left, 'Fuera de la ruta: 1 repetibles ya hechas, 1 diarias, 1 semanales.');
+  const reasons = json(`
+    local en, es = ns.Locales.en, ns.Locales.es
+    RESULT = ns.Json.Encode({ ns.Route.KindReason("repeat", nil, es), ns.Route.KindReason("daily", nil, es), ns.Route.KindReason("weekly", nil, es) })`);
+  assert.deepEqual(reasons, ['repetible, ya hecha: la ruta no planea repeticiones', 'diaria: la ruta no planea misiones diarias',
+    'semanal: la ruta no planea misiones semanales']);
 });
 
-test('each source on its own marks a quest repeatable: the game, the quest log\'s frequency, a quest giver\'s window, Questie, QuestieDB', () => {
+test('each source on its own: the game, the quest log\'s frequency, a quest giver\'s window, Questie, QuestieDB; daily and weekly, a first time and a repeat', () => {
   const out = json(`
     local R, K = ns.QuestHelp.Repeatable, ns.QuestHelp.Kind
+    local function both(id, inLog) local as, by = R(id, inLog); return { as or false, by or false } end
     local a = {}
-    -- The game.
+    -- The game: repeatable; a first time to pick up, a repeat once in the record.
     REPEAT[3620] = true
-    a.game = R(3620) or false
-    -- The quest log's frequency: daily, weekly, reset by the scheduler; not the default.
-    a.log = { R(3690, 1) or false, R(3690, 2) or false, R(3690, 3) or false, R(3690, 0) or false }
+    a.game = both(3620)
+    ns.Core:CharData().questsDone = { [3620] = { t = "x" } }
+    a.gameDone = both(3620)
+    -- In the log: the game's experience says it (0: a repeat).
+    a.inLog = { both(3620, { xp = 4700 }), both(3620, { xp = 0 }), both(3620, {}) }
+    -- The quest log's frequency: daily, weekly, reset by the scheduler (daily); not the default.
+    a.log = { both(3690, { frequency = 1 }), both(3690, { frequency = 2 }), both(3690, { frequency = 3 }), both(3690, { frequency = 0 }) }
     -- A quest giver's window (gossip): offered and taken back; the greeting window.
     C_GossipInfo = {
       GetAvailableQuests = function() return { { questID = 3621, repeatable = true }, { questID = 3622, frequency = 1 }, { questID = 3623, frequency = 0 } } end,
@@ -136,8 +171,11 @@ test('each source on its own marks a quest repeatable: the game, the quest log\'
     GetNumAvailableQuests = function() return 2 end
     GetAvailableQuestInfo = function(i) if i == 1 then return false, 2, false, false, 3625 end return false, 0, true, false, 3626 end
     FIRE("QUEST_GREETING")
-    a.gossip = { R(3621) or false, R(3622) or false, R(3623) or false, R(3624) or false, R(3625) or false, R(3626) or false }
-    a.seen = ns.db.repeatableSeen.n
+    a.gossip = { both(3621), both(3622), both(3623), both(3624), both(3625), both(3626) }
+    a.seen = { ns.db.repeatableSeen.n, ns.db.repeatableSeen.ids[3622], ns.db.repeatableSeen.ids[3621] }
+    -- Saved by 1.26.0 (true): repeatable.
+    ns.db.repeatableSeen.ids[3627] = true
+    a.old = both(3627)
     -- Questie's own checks.
     QuestieLoader = { ImportModule = function(_, name)
       if name == "QuestieDB" then return { IsDoable = function() return true end,
@@ -145,58 +183,77 @@ test('each source on its own marks a quest repeatable: the game, the quest log\'
         IsWeeklyQuest = function(id) return id == 3633 end } end
       return {}
     end }
-    a.questie = { R(3631) or false, R(3632) or false, R(3633) or false, R(3634) or false }
+    a.questie = { both(3631), both(3632), both(3633), both(3634) }
     -- QuestieDB's fields: specialFlags bit 1; questFlags daily, weekly; an event's flag is not repeatable.
     for id, f in pairs({ [3641] = { specialFlags = 1 }, [3642] = { questFlags = 4096 }, [3643] = { questFlags = 32768 }, [3644] = { specialFlags = 2 } }) do
       QUESTS[id] = QUEST_ROW("Flags " .. id, 331, 30, 900, f)
     end
-    a.questiedb = { R(3641) or false, R(3642) or false, R(3643) or false, R(3644) or false }
-    -- Repeatable before every other kind: a dungeon quest that comes round again is never planned.
-    TAGS[3620] = { tagID = 81 }
-    a.kind = { K(3620), K(3622), K(3690, nil, 1), K(3644) or false }
+    a.questiedb = { both(3641), both(3642), both(3643), both(3644) }
+    -- The kinds: daily, weekly and repeats first, whatever else they are (a dungeon quest); a first time is no kind.
+    TAGS[3622], TAGS[3641] = { tagID = 81 }, { tagID = 81 }
+    a.kind = { K(3622) or false, K(3624) or false, K(3620) or false, K(3641) or false, K(3690, nil, { frequency = 1 }) or false }
     -- Without Enum.QuestFrequency a frequency is never guessed.
     Enum = nil
-    a.noEnum = R(3690, 1) or false
-    a.line = ns.Route:Diagnostics().repeatable
+    a.noEnum = both(3690, { frequency = 1 })
     RESULT = ns.Json.Encode(a)`, {}, WORLD);
-  assert.equal(out.game, 'game');
-  assert.deepEqual(out.log, ['log', 'log', 'log', false]);
-  assert.deepEqual(out.gossip, ['gossip', 'gossip', false, 'gossip', 'gossip', 'gossip']);
-  assert.equal(out.seen, 5);
-  assert.deepEqual(out.questie, ['questie', 'questie', 'questie', false]);
-  assert.deepEqual(out.questiedb, ['questiedb', 'questiedb', 'questiedb', false]);
-  assert.deepEqual(out.kind, ['repeatable', 'repeatable', 'repeatable', false]);
-  assert.equal(out.noEnum, false);
-  assert.match(out.line, /^\d+ found: 3620 \(game\), 3690 \(log\), 3621 \(gossip\), 3622 \(gossip\), 3624 \(gossip\), \.\.\.; 5 seen at quest givers$/);
+  assert.deepEqual(out.game, ['first time', 'game']);
+  assert.deepEqual(out.gameDone, ['repeat', 'game']);
+  assert.deepEqual(out.inLog, [['first time', 'game'], ['repeat', 'game'], ['first time', 'game']], 'no number from the game: not known to be done');
+  assert.deepEqual(out.log, [['daily', 'log'], ['weekly', 'log'], ['daily', 'log'], [false, false]]);
+  assert.deepEqual(out.gossip, [['first time', 'gossip'], ['daily', 'gossip'], [false, false], ['weekly', 'gossip'], ['weekly', 'gossip'],
+    ['first time', 'gossip']]);
+  assert.deepEqual(out.seen, [5, 'daily', 'repeatable']);
+  assert.deepEqual(out.old, ['first time', 'gossip']);
+  assert.deepEqual(out.questie, [['first time', 'questie'], ['daily', 'questie'], ['weekly', 'questie'], [false, false]]);
+  assert.deepEqual(out.questiedb, [['first time', 'questiedb'], ['daily', 'questiedb'], ['weekly', 'questiedb'], [false, false]]);
+  assert.deepEqual(out.kind, ['daily', 'weekly', 'repeat', 'dungeon', 'daily'], '3641 never done: a dungeon quest like any other');
+  assert.deepEqual(out.noEnum, [false, false]);
 });
 
-test('a quest seen repeatable at a quest giver stays out of the next plan, also after a reload', () => {
+test('a quest seen daily at a quest giver stays out of the next plan, also after a reload', () => {
+  const world = WORLD + BY_YOU + 'QUESTS[3601].specialFlags = 0\n';
   const first = json(`
     C_GossipInfo = { GetAvailableQuests = function() return { { questID = 3601, frequency = 1 } } end }
     FIRE("GOSSIP_SHOW")
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ again = IN_PLAN(r, 3601), plain = IN_PLAN(r, 3602), saved = SERIALIZE(ForeverAICompanion_DB) })`, {},
-  WORLD + BY_YOU.replace('REPEAT[3601] = true', ''));
-  assert.equal(first.again, false);
+    RESULT = ns.Json.Encode({ daily = IN_PLAN(r, 3601), plain = IN_PLAN(r, 3606), saved = SERIALIZE(ForeverAICompanion_DB) })`, {}, world);
+  assert.equal(first.daily, false);
   assert.equal(first.plain, true);
   const after = json(`
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ again = IN_PLAN(r, 3601), by = ns.QuestHelp.Repeatable(3601) or false })`, { SAVED: first.saved },
-  'ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n' + WORLD + BY_YOU.replace('REPEAT[3601] = true', ''));
-  assert.equal(after.again, false);
-  assert.equal(after.by, 'gossip');
+    RESULT = ns.Json.Encode({ daily = IN_PLAN(r, 3601), as = ns.QuestHelp.Repeatable(3601) or false })`, { SAVED: first.saved },
+  'ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n' + world);
+  assert.equal(after.daily, false);
+  assert.equal(after.as, 'daily');
 });
 
-test('a repeatable quest picked up: the out-of-date note says the route doesn\'t plan it, in both languages; the AI is told', () => {
+test('picked up: a repeat, a daily and a weekly quest get an out-of-date note in both languages; a first time joins the route; the AI is told', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
-    REPEAT[3651] = true
-    ACCEPT(3651, "Runecloth Again", 30)
-    RESULT = ns.Json.Encode({ note = ns.Route:StaleText(r), joined = r.stops.o3651 ~= nil })`, { LOCALE: locale }, WORLD);
+    local a = {}
+    local function pick(id, title, key, freq)
+      r.stale = nil
+      LOG[#LOG + 1] = { id = id, title = title, level = 30, frequency = freq }
+      FIRE("QUEST_ACCEPTED", id)
+      FIRE("QUEST_LOG_UPDATE")
+      a[key] = ns.Route:StaleText(r) or false
+    end
+    REPEAT[3651], XP_OF[3651] = true, 0
+    pick(3651, "Runecloth Again", "repeat")
+    pick(3652, "Daily Delivery", "daily", 1)
+    pick(3653, "Weekly Bounty", "weekly", 2)
+    REPEAT[3654], XP_OF[3654] = true, 1500
+    pick(3654, "First Runecloth", "first")
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
-  assert.equal(en.joined, false);
-  assert.equal(en.note, 'Out of date: you picked up Runecloth Again, a repeatable quest. The route doesn\'t plan quests you can do again.');
+  assert.equal(en.repeat, 'Out of date: you picked up Runecloth Again, a repeatable quest you have done before. The route doesn\'t plan repeats.');
+  assert.equal(en.daily, 'Out of date: you picked up Daily Delivery, a daily quest. The route doesn\'t plan daily or weekly quests.');
+  assert.equal(en.weekly, 'Out of date: you picked up Weekly Bounty, a weekly quest. The route doesn\'t plan daily or weekly quests.');
+  // (A first time is a quest like any other: no place known for its work in this world, so the plain note.)
+  assert.equal(en.first, 'Out of date: you picked up First Runecloth, which is not in the route. Plan again to include it.');
   const es = run('esES');
-  assert.equal(es.note, 'Desactualizada: recogiste Runecloth Again, una misión repetible. La ruta no planea misiones que puedes repetir.');
-  assert.match(buildRouteSystem('en'), /"excluded": how many quests the addon left out \(.*repeatable \(quests that can be done again, daily and weekly ones too\): never planned/);
+  assert.equal(es.repeat, 'Desactualizada: recogiste Runecloth Again, una misión repetible que ya hiciste. La ruta no planea repeticiones.');
+  assert.equal(es.daily, 'Desactualizada: recogiste Daily Delivery, una misión diaria. La ruta no planea misiones diarias ni semanales.');
+  assert.equal(es.weekly, 'Desactualizada: recogiste Weekly Bounty, una misión semanal. La ruta no planea misiones diarias ni semanales.');
+  assert.match(buildRouteSystem('en'), /"excluded": how many quests the addon left out \(.*"repeat" \(a repeatable quest already done\), daily and weekly: never planned/);
 });
