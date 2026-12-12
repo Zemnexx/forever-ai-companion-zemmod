@@ -1,19 +1,23 @@
 <p align="center">
-  <img src="companion/assets/icon-256.png" width="128" alt="Forever AI Companion">
+  <img src="docs/images/banner.svg" width="100%" alt="Forever AI Companion, ZemMod fork maintained by Zemnexx: your AI assistant inside World of Warcraft: Forever">
 </p>
 
-<h1 align="center">Forever AI Companion</h1>
-
 <p align="center">
-  Your AI assistant inside <b>World of Warcraft: Forever</b>.<br>
   Ask anything without leaving the game: the AI already knows your character.
 </p>
 
 <p align="center">
-  <a href="https://github.com/lucasmenares/forever-ai-companion/releases/latest/download/ForeverAICompanion.exe"><b>⬇ Download for Windows</b></a>
+  <a href="https://github.com/Zemnexx/forever-ai-companion-zemmod/releases"><b>Releases</b></a> ·
+  <a href="#what-this-fork-adds"><b>What this fork adds</b></a> ·
+  <a href="#installation-3-minutes"><b>Installation</b></a> ·
+  <a href="#using-it-in-the-game"><b>Using it</b></a> ·
+  <a href="#for-developers"><b>For developers</b></a>
 </p>
 
-<p align="center"><sub>English and Spanish · Inglés y español</sub></p>
+<p align="center"><sub>English and Spanish · Inglés y español · Windows</sub></p>
+
+> [!NOTE]
+> **This is a separate fork.** Forever AI Companion ZemMod is maintained by [@Zemnexx](https://github.com/Zemnexx). It started from [lucasmenares/forever-ai-companion](https://github.com/lucasmenares/forever-ai-companion) and has gone its own way: it has features the original doesn't (see [What this fork adds](#what-this-fork-adds)), its own versions and its own releases, and its changes are not sent back to the original project. Credit for the original goes to lucasmenares ([MIT license](LICENSE)).
 
 <p align="center"><sub>Unofficial fan project, not affiliated with Blizzard. Use it at your own risk: <a href="#blizzards-rules-and-your-own-risk">read the risks</a>.</sub></p>
 
@@ -27,6 +31,7 @@
 
 ## Contents
 
+- [What this fork adds](#what-this-fork-adds)
 - [What it is](#what-it-is)
 - [Installation (3 minutes)](#installation-3-minutes)
 - [Using it in the game](#using-it-in-the-game)
@@ -39,6 +44,24 @@
 - [FAQ and troubleshooting](#faq-and-troubleshooting)
 - [Uninstalling](#uninstalling)
 - [For developers](#for-developers)
+- [Credits](#credits)
+
+---
+
+## What this fork adds
+
+Everything the original companion does is here: ask in the game, and the AI answers for your own character. On top of that, this fork has grown its own features:
+
+| Feature | What you get |
+|---|---|
+| <img src="docs/images/icon-route.svg" width="44" alt=""><br>**[AI Quest Route](#ai-quest-route)** | About two hours of questing planned for the most experience for your time: quests that share their work done together, flights along the game's own flight paths, walks through the real zone crossings, the other continent when it pays, and steps that check themselves off. Only quests you can do alone. **Steer the route** in your own words ("Avoid Blasted Lands", "I have 45 minutes"). |
+| <img src="docs/images/icon-armory.svg" width="44" alt=""><br>**[Forever AI Armory](#forever-ai-armory-optional-second-addon)** | A second, optional addon for your build: the talent order point by point, gear upgrades slot by slot with the auction house searched for you, and rotations ranked by a combat simulator, checked against your own tooltips. |
+| <img src="docs/images/icon-voice.svg" width="44" alt=""><br>**[Voice questions](#asking-with-your-voice-optional)** | Hold a key, ask out loud, let go. The answer arrives as if you had typed it. |
+| <img src="docs/images/icon-plugin.svg" width="44" alt=""><br>**[Plugins](#plugins-other-addons-asking-through-this-one)** | Other addons can ask the app through this one (`ForeverAICompanionAPI`), with the AI you already chose. The Armory is the first. |
+| <img src="docs/images/icon-secure.svg" width="44" alt=""><br>**[Locked down](#privacy-and-safety)** | Only this addon can ask the app: every request carries a code from a key made on your PC. API keys are encrypted for your Windows account, the silent voice lives in a protected folder, and only a Codex signed by OpenAI is run. |
+| <img src="docs/images/icon-knowledge.svg" width="44" alt=""><br>**More of the game** | Detailed WoW Forever topics (dungeons, raids, zones, classes, professions), your real spell ranks, the quests you've done and can pick up, pets and Beast Training, recent errors, asking in combat with a health warning, and a flat window style. |
+
+What the fork leaves out: it is **Windows only** (no Mac version), and it is not published on CurseForge.
 
 ---
 
@@ -75,8 +98,10 @@ You get an assistant with personality: **Fizzi**, a gnome inventor, for the Alli
 
 ### 1. Download and open the app
 
-1. Download [**ForeverAICompanion.exe**](https://github.com/lucasmenares/forever-ai-companion/releases/latest/download/ForeverAICompanion.exe).
+1. Download **ForeverAICompanion.exe** from this fork's [Releases](https://github.com/Zemnexx/forever-ai-companion-zemmod/releases).
 2. Double-click the file.
+
+> **No release yet?** This fork hasn't published one so far. Until it does, test builds come from the maintainer, or you can build the app yourself (see [Build and test](#build-and-test)).
 
 > **Does "Windows protected your PC" appear?** That's normal for new programs that don't have a digital signature yet. Click **More info** and then **Run anyway**.
 
@@ -100,13 +125,13 @@ If the game was open, **close it completely and open it again** (`/reload` is no
 
 ### Updating
 
-**From version 1.7.0 on, the app updates itself.** Every few hours it checks this repository for a new release. When there is one, you get a notice next to the Windows clock and an **Update now** button in the app's dashboard: one click downloads it, checks that it is exactly the file published here (SHA-256) **and that it is signed with the project's key** (`ForeverAICompanion.exe.sig`, see [Releasing a new version](#releasing-a-new-version)), and restarts the app with the new version, keeping your chats, settings and keys. A release without a valid signature is never offered or installed, and a copy of the app built without a signing key does not update itself. The addon is updated with it (restart WoW or `/reload` afterwards).
+**For now, update by hand:** download the new `.exe` from [Releases](https://github.com/Zemnexx/forever-ai-companion-zemmod/releases) and open it. It replaces the old version and keeps your chats, settings and keys. The addon is updated with it (restart WoW or `/reload` afterwards).
 
-For older versions, download the new `.exe` and open it: it replaces the old version in the same way.
+The app can update itself, but only to a release signed with this fork's own key, and this fork has no signing key yet. Until it has one, the app doesn't check for updates at all (see [Signing key](#signing-key-one-time-setup)). Once a key is set up, every few hours the app checks this fork's releases. When there is a new one, you get a notice next to the Windows clock and an **Update now** button in the dashboard. One click downloads it, checks that it is exactly the file published here (SHA-256) and signed with the fork's key (`ForeverAICompanion.exe.sig`), and restarts the app with the new version.
 
 **Updating from a version before 1.10.1 with invisible sending on:** it keeps working, but 1.10.1 and later move the silent voice to a protected Windows folder. You get a notice next to the clock and at the top of the dashboard: click **Update invisible sending**, accept the Windows prompt, and restart WoW.
 
-The WoW Forever guide the AI uses updates by itself from the internet, with nothing to download (only signed guides are used, see [below](#the-wow-forever-guide-and-its-updates)).
+The WoW Forever guide the AI uses comes with the app. Each new version carries the latest one (see [below](#the-wow-forever-guide-and-its-updates)).
 
 
 Coming from version 1.5.0 or earlier, the app and the addon move to new folder names on their own: your chats, settings and API keys come along. Restart WoW once afterwards. If you use invisible sending, the app window will offer **Update invisible sending** (Windows asks for permission once); until then it keeps working as before.
@@ -203,7 +228,7 @@ Every command also works with its Spanish word (shown in parentheses).
 | **ChatGPT with an API key** | No subscription | Pay per use | No |
 | **Gemini** | You want to try it for free | Free usage with limits | No |
 | **AI on your PC (Ollama)** | You have a powerful PC | Free, no internet | No |
-| **Test mode** | Check that the game and the app are connected | Free (not an AI) | — |
+| **Test mode** | Check that the game and the app are connected | Free (not an AI) | No |
 
 With the subscriptions, the app installs the official program (**Claude Code** by Anthropic or **Codex** by OpenAI) and opens your browser to sign in. Your questions count toward your plan's usage limit.
 
@@ -297,6 +322,9 @@ build: 70938           ← the game's build number
 ---
 ```
 
+> [!NOTE]
+> **In this fork, the guide comes with each build.** Downloading a newer guide needs a signing key, which this fork doesn't have yet, so the app uses the guide built into it. The steps below for downloads and signing apply once a key is set up.
+
 **How it stays current:**
 
 - The app ships with a copy, and also **downloads the one in this repository** at startup, every 6 hours and as soon as it notices the game was updated. It only uses it if it's valid, **signed with the project's key** (`wow-forever.md.sig` next to it) and its `date` is newer; offline it uses the last one it downloaded. The signature is checked again every time the downloaded guide is read from disk. The detailed topics file (see below) is downloaded and checked the same way, with its own signature (`wow-forever-topics.md.sig`).
@@ -322,10 +350,10 @@ Each player can also add their own knowledge from the app's dashboard (**Server 
 ## Privacy and safety
 
 - **Your data only goes to the AI you chose.** This project has no servers: it never receives your questions, your data or your keys.
-- The app's only connection of its own is downloading the WoW Forever guide from this repository (a read, nothing is sent). Internet searches are made by the AI you chose, with its own tools.
+- The app makes no connection of its own to this project: in this fork, update checks and guide downloads stay off until a signing key is set up. Internet searches are made by the AI you chose, with its own tools.
 - **Gear plans (the Armory):** the app asks Wowhead's item tooltip service (`nether.wowhead.com`) whether the item ids in a plan are right. Only item id numbers are sent, nothing about you, your character or your PC.
 - API keys are stored only on your PC, in `%APPDATA%\ForeverAICompanion\config.json`, **encrypted with Windows DPAPI** for your Windows account: a copy of that file on another PC or account doesn't reveal them. Keys saved in plain text by earlier versions are encrypted the next time the app starts.
-- Updates and the downloaded guide are only used when signed with the project's key (see [Updating](#updating)).
+- Once they are turned on, updates and downloaded guides are only used when signed with this fork's key (see [Updating](#updating)).
 - **Invisible sending:** the silent voice's file used by elevated programs lives in `%ProgramFiles%\ForeverAICompanion`, which only administrators can change (installs from before this change are offered **Update invisible sending** to move it). The voice keeps only this app's own messages: anything else any program speaks with it is dropped without being written or logged.
 - **Codex:** when the app searches the PC for Codex, or installs it, it only runs a `codex.exe` that Windows confirms is signed by OpenAI. If a future Codex stops accepting one of the safety switches the app relies on (no commands, no file or browser access), the app refuses to use it rather than dropping the switch.
 - The `/ia probe` channel test only watches the game's files while a test is running (and for 15 minutes after, for files the game writes at logout).
@@ -556,7 +584,7 @@ Paste the printed public key into `TRUSTED_KEYS`. To rotate, add the new key, re
 
 ### Releasing a new version
 
-Installed apps (1.7.0 and later) pick up every new release by themselves (`src/updater.js`), so:
+Once `TRUSTED_KEYS` holds this fork's key, installed apps pick up every new release by themselves (`src/updater.js`). Until then, players download it by hand. Either way:
 
 0. If the Armory changed in its repository: bump its version there, then `node scripts/sync-armory.js <path to the Armory repository>` and commit the copy. Players' installed Armory is updated when its version differs from the one the app carries.
 1. Bump the number in `companion/src/app/controller.js` (`VERSION`) and, if the addon changed, in `addon/ForeverAICompanion/ForeverAICompanion.toc`. If Blizzard raised the game's interface number, update `## Interface:` in the toc too, or WoW will treat the addon as out of date.
@@ -573,9 +601,18 @@ The quest route prices travel from two generated files in the main addon. Rebuil
 
 ### Contributing
 
-Pull requests are welcome: bug fixes, more game data for the AI, translations, safety improvements. Thanks to [@Zemnexx](https://github.com/Zemnexx) for the security hardening merged in 1.10.1 (protected silent voice, encrypted API keys, signed Codex only, fenced guide).
+This fork is maintained by [@Zemnexx](https://github.com/Zemnexx). Issues and pull requests are welcome here: bug fixes, more game data for the AI, translations, safety improvements. Changes made here stay in this fork and are not sent to the original project.
 
 ### To do
 
 - **Code signing** for the `.exe` to remove the SmartScreen warning (a code signing certificate or Azure Trusted Signing). This is separate from the update signature above, which the app checks itself.
 - Ask Blizzard (a support ticket or the official UI & Macro forum) whether this kind of companion app is allowed, and update [Blizzard's rules and your own risk](#blizzards-rules-and-your-own-risk) with the answer.
+
+---
+
+## Credits
+
+- **The original project:** [Forever AI Companion](https://github.com/lucasmenares/forever-ai-companion) by lucasmenares, under the [MIT license](LICENSE), which this fork keeps.
+- **This fork:** maintained by [@Zemnexx](https://github.com/Zemnexx).
+- **Travel data for the AI Quest Route:** zone crossings and walking factors from [Mapzeroth](https://github.com/tr0tsky0/Mapzeroth) by tr0tsky (MIT license), and the game's flight tables as [wago.tools](https://wago.tools) serves them.
+- **Quest data:** [Questie](https://github.com/Questie/Questie)'s QuestieDB, when you have Questie installed. The addon reads it in the game; nothing of it is copied here.

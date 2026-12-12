@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-label="AI Quest Route">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A2858"/><stop offset="1" stop-color="#0A1230"/></linearGradient></defs>
+  <rect x="3" y="3" width="90" height="90" rx="20" fill="url(#bg)" stroke="#D9A84A" stroke-width="2.5"/>
+  <rect x="8" y="8" width="80" height="80" rx="16" fill="none" stroke="#F6DC8C" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M24 72 C34 52 52 66 58 48 S70 30 72 24" fill="none" stroke="#F0C75E" stroke-width="4" stroke-dasharray="1 8" stroke-linecap="round"/>
+  <circle cx="24" cy="72" r="7" fill="#F0C75E"/><circle cx="58" cy="48" r="6" fill="#0E1A44" stroke="#F0C75E" stroke-width="3.5"/>
+  <path d="M70 34 L70 14 L84 19 L70 24" fill="#F0C75E" stroke="#F0C75E" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M36 27 C36.84 32.32 37.68 33.16 43 34 C37.68 34.84 36.84 35.68 36 41 C35.16 35.68 34.32 34.84 29 34 C34.32 33.16 35.16 32.32 36 27 Z" fill="#E8EEFF"/>
+</svg>

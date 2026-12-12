@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-label="Game knowledge">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A2858"/><stop offset="1" stop-color="#0A1230"/></linearGradient></defs>
+  <rect x="3" y="3" width="90" height="90" rx="20" fill="url(#bg)" stroke="#D9A84A" stroke-width="2.5"/>
+  <rect x="8" y="8" width="80" height="80" rx="16" fill="none" stroke="#F6DC8C" stroke-opacity="0.12" stroke-width="1.5"/>
+  <path d="M48 26 Q36 18 20 22 L20 72 Q36 68 48 76 Q60 68 76 72 L76 22 Q60 18 48 26 Z" fill="#F0C75E"/>
+  <path d="M48 26 L48 76" stroke="#0E1A44" stroke-width="3"/>
+  <g stroke="#0E1A44" stroke-width="2.5" stroke-linecap="round" opacity="0.55"><line x1="27" y1="36" x2="41" y2="38"/><line x1="27" y1="46" x2="41" y2="48"/><line x1="27" y1="56" x2="38" y2="58"/>
+  <line x1="55" y1="38" x2="69" y2="36"/><line x1="55" y1="48" x2="69" y2="46"/></g>
+  <path d="M64 51 C64.84 56.32 65.68 57.16 71 58 C65.68 58.84 64.84 59.68 64 65 C63.16 59.68 62.32 58.84 57 58 C62.32 57.16 63.16 56.32 64 51 Z" fill="#E8EEFF"/>
+</svg>

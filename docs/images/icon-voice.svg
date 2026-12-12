@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96" role="img" aria-label="Voice questions">
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A2858"/><stop offset="1" stop-color="#0A1230"/></linearGradient></defs>
+  <rect x="3" y="3" width="90" height="90" rx="20" fill="url(#bg)" stroke="#D9A84A" stroke-width="2.5"/>
+  <rect x="8" y="8" width="80" height="80" rx="16" fill="none" stroke="#F6DC8C" stroke-opacity="0.12" stroke-width="1.5"/>
+  <rect x="38" y="16" width="20" height="38" rx="10" fill="#F0C75E"/>
+  <path d="M28 44 Q28 64 48 64 Q68 64 68 44" fill="none" stroke="#F0C75E" stroke-width="5" stroke-linecap="round"/>
+  <path d="M48 64 L48 78 M38 80 L58 80" stroke="#F0C75E" stroke-width="5" stroke-linecap="round"/>
+  <path d="M74 30 Q80 38 74 46 M80 24 Q90 38 80 52" fill="none" stroke="#E8EEFF" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+</svg>
