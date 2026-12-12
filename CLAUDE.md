@@ -41,13 +41,12 @@ The normal build needs Windows and Node 25.5 or later. A cloud session cross-bui
 5. Turn on the SEA fuse (`NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2:0` to `:1`, which must occur exactly once) and set the PE subsystem to GUI (2), so no console opens.
 6. Before delivering, check: x64, GUI subsystem, fuse on, SEA blob present, version info and icons.
 
-## Pull requests to upstream
+## A separate fork
 
-Upstream is https://github.com/lucasmenares/forever-ai-companion. For every pull request to it:
-
-- Make a new branch from upstream's `main` that carries only the changes meant for upstream, as was done for the first one (`upstream-pr`).
-- Never include `CLAUDE.md` or `.claude/settings.json`. They stay on this fork's own branches only.
-- Never open the pull request from `main` or the working branch.
+- **This repository is maintained as a separate fork by its owner (the owner's decision of 2026-12-12).** It started from https://github.com/lucasmenares/forever-ai-companion ("upstream") and no longer goes back to it: no pull requests to upstream, and nothing is offered to it, from this repository or the Armory's.
+- **Credit stays.** The README credits lucasmenares as the original author, and `LICENSE` keeps upstream's MIT notice (copyright lucasmenares). Don't remove either.
+- **The README presents the fork as the owner's own:** the banner and feature icons in `docs/images` (SVG, made by hand, no game art), the "This is a separate fork" note, "What this fork adds", Credits, and download links to this fork's releases.
+- **A change from upstream is brought over only when the owner asks.** Apply it on top of this fork's own files, and never bring back what the fork dropped (below).
 
 ## Dropped from upstream (sync with upstream 1.11.1)
 
@@ -74,15 +73,12 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
 - `README.md`: the Mac download and "On a Mac" section, the Mac FAQ entries, the Mac notes on invisible sending, uninstalling, the file list and building, notarizing, the Actions build under releasing, and every CurseForge mention.
 - Kept on purpose: the addon's runtime checks for Mac clients (Live.lua, Voice.lua). They do nothing on Windows and keep the addon close to upstream.
 
-### For another pull request to upstream
+### If a change is ever brought over from upstream
 
-- The branch starts from upstream's `main` (see above), so everything listed here is already in it. Don't copy the files under "Kept at this fork's version" from this fork into it: that deletes upstream's Mac code. Apply this fork's changes on top of upstream's versions of those files instead.
-- This fork's changes that meet upstream's Mac, CurseForge or CI code:
-  - **Request code** (HMAC-SHA256 of the request id: `Core:AuthCode` in Core.lua, `request-key.js`, the check in `watcher.js`): the check runs in the shared Node service, so it covers the Mac app too. Upstream's smoke test would have to read `RequestKey.lua` after installing the addon and send a coded question with an addon-style id.
-  - **Voice questions**: the microphone helper is C# and Windows only, so they stay off on a Mac (`talkSettings` reports `supported: sys.isWindows`).
-  - **CurseForge**: the zip must never contain `RequestKey.lua`. A key made on the CI machine would go to every player, and CurseForge updates would replace each PC's own key. Leave it out and let the app write it.
-  - **Signed updates and guides**: upstream doesn't have them (they were left out of the first pull request). If they go in, the Mac zip needs its own `.sig`, `mac-update.js` has to check it, and the smoke test's update step must expect an unsigned update to be refused.
-- Normally kept out of a pull request: `CLAUDE.md`, `.claude/settings.json`, `RELEASE_REPO` pointing at this fork (`companion/src/config.js`), this fork's version numbers, and `CHANGELOG.md` unless upstream wants one.
+- Only when the owner asks (see "A separate fork").
+- Don't copy the files under "Kept at this fork's version" from upstream over this fork's: that would bring back upstream's Mac code. Apply upstream's change on top of this fork's version instead.
+- Leave out the Mac version, the CurseForge upload and the GitHub Actions build, as at the sync with 1.11.1.
+- This fork's own changes stay as they are, in particular those that met upstream's Mac, CurseForge or CI code: the request code (HMAC-SHA256 of the request id: `Core:AuthCode`, `request-key.js`, the check in `watcher.js`), voice questions (Windows only), `RequestKey.lua` made on each PC by the app, and signed updates and guides.
 
 ## Versions
 
@@ -97,7 +93,7 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
 
 ## Done by hand
 
-- **Releases:** none has been published from this fork and the remote has no tags. Signed app updates and signed guide downloads are off by the owner's choice (2026-11-27): `TRUSTED_KEYS` in `companion/src/signing.js` is empty and no signing key exists. The README's signing steps (`sign.js`, a local key or Key Vault) have not been tried on this fork. The README's download links still point at upstream's releases, while `RELEASE_REPO` points at this fork.
+- **Releases:** none has been published from this fork and the remote has no tags. Signed app updates and signed guide downloads are off by the owner's choice (2026-11-27): `TRUSTED_KEYS` in `companion/src/signing.js` is empty and no signing key exists. The README's signing steps (`sign.js`, a local key or Key Vault) have not been tried on this fork. The README's download links and `RELEASE_REPO` both point at this fork's releases, and the README says that none is published yet and that, without a key, the app neither checks for updates nor downloads guides.
 - **Updating the game guide:** edit `companion/knowledge-builtin/wow-forever.md` and `wow-forever-topics.md`, including the header's date, version and build; update the build number checked in `companion/test/guide.test.js`; rebuild the exe (with signed downloads off, a guide only reaches players in a new build). The guide counts as stale after 21 days. The last update was researched by two agents: one for news since the guide's date, one checking the items marked "per guides".
 
 ## Pitfalls
