@@ -290,26 +290,26 @@ function RouteUI:BuildView()
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
-  local group = option("group", L.ROUTE_OPT_GROUP)
-  group:SetPoint("TOPLEFT", 0, 0)
+  -- (Group, elite, dungeon and raid quests have no option: the route plans
+  -- quests that can be done alone, Route.ELITE_EASY_BELOW.)
   local grey = option("grey", L.ROUTE_OPT_GREY)
-  grey:SetPoint("TOPLEFT", 250, 0)
+  grey:SetPoint("TOPLEFT", 0, 0)
   local waypoint = option("waypoint", L.ROUTE_OPT_WAYPOINT)
   waypoint:SetPoint("TOPLEFT", 0, -24)
   local tracker = option("tracker", L.ROUTE_OPT_TRACKER)
-  tracker:SetPoint("TOPLEFT", 250, -24)
+  tracker:SetPoint("TOPLEFT", 250, 0)
   local lock = checkbox(opts, L.ROUTE_OPT_LOCK, function(on) RouteUI:SetLocked(on) end)
   lock:SetPoint("LEFT", tracker.label, "RIGHT", 10, -1)
   local resort = option("resort", L.ROUTE_OPT_RESORT)
   resort:SetPoint("TOPLEFT", 0, -48)
   -- The hardest quests the route takes: a button that cycles +1, +2, +3, any.
   local levelCap = K.panelButton(opts, "", 210, 20)
-  levelCap:SetPoint("TOPLEFT", 250, -49)
+  levelCap:SetPoint("TOPLEFT", 250, -25)
   levelCap:SetScript("OnClick", function() RouteUI:CycleLevelCap() end)
   K.tooltip(levelCap, L.ROUTE_OPT_LEVEL_TITLE, L.ROUTE_OPT_LEVEL_TIP)
   -- Green quests: a button that cycles only on the way, down to 5, 6, 7, 8 below (Route.GREEN_FLOORS).
   local greenBelow = K.panelButton(opts, "", 210, 20)
-  greenBelow:SetPoint("TOPLEFT", 250, -73)
+  greenBelow:SetPoint("TOPLEFT", 250, -49)
   greenBelow:SetScript("OnClick", function() RouteUI:CycleGreenBelow() end)
   K.tooltip(greenBelow, L.ROUTE_OPT_GREEN_TITLE, L.ROUTE_OPT_GREEN_TIP)
   local hints = option("hints", L.ROUTE_OPT_HINTS)
@@ -340,7 +340,7 @@ function RouteUI:BuildView()
     steerLabel = steerLabel, steerBox = steerBox, steerHint = steerHint, steerClear = steerClear, steered = steered,
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
-    group = group, grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
+    grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
     greenBelow = greenBelow, hints = hints, professions = professions,
   }
   self.rows = {}
@@ -569,7 +569,6 @@ function RouteUI:RefreshView()
   local m = self.message
   if m and GetTime() >= m.untilT then self.message, m = nil, nil end
   p.status:SetText(m and m.text or d.progress or "")
-  p.group:SetChecked(Route:Option("group"))
   p.grey:SetChecked(Route:Option("grey"))
   p.waypoint:SetChecked(Route:Option("waypoint"))
   p.tracker:SetChecked(Route:Option("tracker"))

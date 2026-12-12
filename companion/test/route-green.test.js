@@ -64,10 +64,10 @@ test('by default a green quest is taken only on the way and when worth it: near 
   const run = (locale) => json(`
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    local a = { kinds = KINDS(r), green = r.excluded.green or 0, grey = r.excluded.grey or 0, greens = r.greens, line = d.greens,
+    local a = { kinds = KINDS(r), green = r.excluded.green or 0, grey = r.excluded.grey or 0, greens = r.greens, line = d.onWay,
       option = d.greenBelow, notes = ns.Route:ExcludedText(r) or false, beyond = r.beyond or false }
     for _, q in ipairs({ 3101, 3102, 3103, 3104, 3105 }) do a[tostring(q)] = IN_PLAN(r, q) end
-    a.onWay = r.stops.p3101 and r.stops.p3101.greenWay or false
+    a.onWay = r.stops.p3101 and r.stops.p3101.onWay or false
     -- Done next to the camp by the character, before the walk to the other camp.
     a.beforeWest = STEP_OF(r, "t3101") < STEP_OF(r, "p3011")
     a.whyB = ns.Route:RouteReason(r, 3102, -5)
@@ -77,7 +77,7 @@ test('by default a green quest is taken only on the way and when worth it: near 
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + GREENS);
   const en = run('enUS');
   assert.equal(en['3101'], true, 'all its places within 60 yd of the camp, worth the plan\'s experience per minute');
-  assert.equal(en.onWay, true);
+  assert.equal(en.onWay, 'green');
   assert.equal(en.beforeWest, true);
   assert.equal(en['3102'], false, 'near Green A only: a green on the way does not bring in another');
   assert.equal(en['3103'], false, 'near, but 7 below: less experience than the plan\'s per minute');
@@ -87,7 +87,7 @@ test('by default a green quest is taken only on the way and when worth it: near 
   assert.equal(en.grey, 0);
   assert.deepEqual(en.greens, { below: 0, have: 0, floor: 0, way: 1, notWorth: 1, far: 3, left: 4, notWorthIds: [3103], farIds: [3102, 3104, 3105] });
   assert.equal(en.option, 0);
-  assert.equal(en.line, 'option 0 (only on the way); taken: 0 you have, 0 by the floor, 1 on the way; near but not worth it: 1 (p3103); '
+  assert.equal(en.line, 'green: option 0 (only on the way); taken: 0 you have, 0 by the floor, 1 on the way; near but not worth it: 1 (p3103); '
     + 'not near: 3 (p3102, p3104, p3105)');
   assert.equal(en.whyB, 'green (-5, greens only on the way): not on the way (all its places within 300 yd of the plan\'s)');
   assert.equal(en.whyLow, 'green (-7, greens only on the way): on the way, but worth less per minute than the plan (or no room)');
@@ -106,7 +106,7 @@ test('a green quest in the log is planned like any other, a complete one handed 
     GetQuestLogRewardXP = function(id) if id == 3301 or id == 3302 then return 1385 end return 900 end
     local r = PLAN(true)
     local log = ns.Route.Log()
-    RESULT = ns.Json.Encode({ o = r.stops.o3301 ~= nil, t = r.stops.t3301 ~= nil, done = r.stops.t3302 ~= nil, way = r.stops.o3301 and r.stops.o3301.greenWay or false,
+    RESULT = ns.Json.Encode({ o = r.stops.o3301 ~= nil, t = r.stops.t3301 ~= nil, done = r.stops.t3302 ~= nil, way = r.stops.o3301 and r.stops.o3301.onWay or false,
       have = r.greens.have, green = r.excluded.green or 0, log = ns.Route:OptionsLeaveOut(log[3301]) or false,
       offered = ns.Route:OptionsLeaveOut({ id = 3105, level = 25 }, 30, true) or false,
       offered6 = (function() ns.Route:SetOption("greenBelow", 6) return ns.Route:OptionsLeaveOut({ id = 3105, level = 25 }, 30, true) or false end)() })`,
@@ -134,7 +134,7 @@ test('option 6: a green 6 below is planned anywhere, one 7 below only on the way
   const run = (below) => json(`
     ns.Route:SetOption("greenBelow", ${below})
     local r = PLAN(true)
-    local a = { six = IN_PLAN(r, 3106), seven = IN_PLAN(r, 3107), barrens = IN_PLAN(r, 3108), greens = r.greens, line = ns.Route:Diagnostics().greens,
+    local a = { six = IN_PLAN(r, 3106), seven = IN_PLAN(r, 3107), barrens = IN_PLAN(r, 3108), greens = r.greens, line = ns.Route:Diagnostics().onWay,
       green = r.excluded.green or 0, zones = {}, beyond = {} }
     for _, z in ipairs(r.outlook) do a.zones[#a.zones + 1] = z.name .. " " .. tostring(z.quests) end
     for _, z in ipairs(r.beyond and r.beyond.zones or {}) do a.beyond[#a.beyond + 1] = z.name .. " " .. z.quests end
@@ -143,7 +143,7 @@ test('option 6: a green 6 below is planned anywhere, one 7 below only on the way
   assert.equal(six.six, true, '6 below: like any other quest, 600 yd off the camp');
   assert.equal(six.seven, false, '7 below, not on the way');
   assert.deepEqual([six.greens.floor, six.greens.way, six.greens.far, six.green], [1, 0, 1, 1]);
-  assert.match(six.line, /^option 6 \(down to -6, lower only on the way\); taken: 0 you have, 1 by the floor, 0 on the way; .*not near: 1 \(p3107\)$/);
+  assert.match(six.line, /^green: option 6 \(down to -6, lower only on the way\); taken: 0 you have, 1 by the floor, 0 on the way; .*not near: 1 \(p3107\)$/);
   // The Barrens' green (5 below) counts as work waiting there, left for later.
   assert.ok(six.zones.includes('The Barrens 1'), six.zones.join());
   assert.equal(six.barrens, false);
@@ -161,7 +161,7 @@ test('grey is unaffected: left out with "Grey quests" off and never counted gree
     ns.Route:SetOption("grey", ${on})
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ grey = IN_PLAN(r, 3201), greyOut = r.excluded.grey or 0, green = r.excluded.green or 0,
-      way = r.stops.p3201 and r.stops.p3201.greenWay or false, line = r.greens })`, {}, WORLD + `
+      way = r.stops.p3201 and r.stops.p3201.onWay or false, line = r.greens })`, {}, WORLD + `
     -- Level 22 at 30: grey; 400 yd east of the camp, not on the way.
     QUEST(3201, "Grey Errand", 1440, 22, 62, 50)
   `);
@@ -264,7 +264,7 @@ test('the AI gets only the greens the addon allowed; an answer naming one left o
   assert.deepEqual(app.dropped.find((d) => d.why === 'unknown stop'), { why: 'unknown stop', n: 3 });
   // And the instructions say what the green fields mean.
   const sys = buildRouteSystem('en');
-  assert.match(sys, /"greenOnWay": true for a green quest to pick up/);
+  assert.match(sys, /"onWay": why a quest is in the route only because .*"green" \(a green quest to pick up/);
   assert.match(sys, /"greenBelow": green quests \(5 or more levels below the character, above grey\)/);
   assert.match(sys, /"green": green quests not on the way, or not worth the time/);
 });

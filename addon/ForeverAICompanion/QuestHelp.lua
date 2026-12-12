@@ -1164,27 +1164,66 @@ local function questieModule()
   return ok and type(mod) == "table" and mod or nil
 end
 
--- The game's quest tags (Enum.QuestTag) the route leaves out by default.
-local TAG_KIND = { [1] = "group", [62] = "raid", [81] = "dungeon", [85] = "dungeon", [88] = "raid", [89] = "raid" }
+-- The game's quest tags (Enum.QuestTag in this client: Group 1, PvP 41,
+-- Raid 62, Dungeon 81, Heroic 85, Raid10 88, Raid25 89) as the route's kinds.
+local TAG_KIND = { [1] = "group", [41] = "pvp", [62] = "raid", [81] = "dungeon", [85] = "dungeon", [88] = "raid", [89] = "raid" }
 
--- What kind of quest it is, for the route: "raid", "dungeon", "group",
--- "elite", or nil for a normal one. The game's quest tag first (it knows the
--- quests in the log, and may know others), then the quest log's suggested
--- group size, then Questie's own checks when Questie is loaded.
+-- The battlegrounds: QuestieDB's zone ids (Alterac Valley, Warsong Gulch,
+-- Arathi Basin) and the same by uiMapID.
+QuestHelp.BATTLEGROUND_AREAS = { [2597] = true, [3277] = true, [3358] = true }
+QuestHelp.BATTLEGROUND_MAPS = { [1459] = true, [1460] = true, [1461] = true }
+
+-- Is quest `id` one of a battleground: the quest log's map for it, its zone
+-- in QuestieDB (zoneOrSort), or where its quest giver stands (as
+-- questGiver places it) is one?
+local function inBattleground(id)
+  if GetQuestUiMapID then
+    local ok, map = pcall(GetQuestUiMapID, id)
+    if ok and num(map) and QuestHelp.BATTLEGROUND_MAPS[map] then return true end
+  end
+  local db = database()
+  if not db then return false end
+  local zone = num(get(db.quest, id, "zoneOrSort"))
+  if zone and QuestHelp.BATTLEGROUND_AREAS[zone] then return true end
+  local by = get(db.quest, id, "startedBy")
+  if type(by) ~= "table" then return false end
+  local function at(entity, ids)
+    for _, e in ipairs(list(ids)) do
+      local where = spawnIn(get(entity, e, "spawns"), zone)
+      if where then return QuestHelp.BATTLEGROUND_AREAS[where] and true or false end
+    end
+  end
+  local npc = at(db.npc, by[1])
+  if npc ~= nil then return npc end
+  return at(db.object, by[2]) or false
+end
+
+-- What kind of quest it is, for the route: "pvp", "raid", "dungeon",
+-- "group", "elite", or nil for a normal one. The game's quest tag first (it
+-- knows the quests in the log, and may know others), then a battleground's
+-- quest (pvp), then the tag's elite flag and the quest log's suggested group
+-- size, then Questie's own checks when Questie is loaded.
 function QuestHelp.Kind(id, suggestedGroup)
+  local elite = false
   if C_QuestLog and C_QuestLog.GetQuestTagInfo then
     local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)
     if ok and type(tag) == "table" then
       if TAG_KIND[tag.tagID] then return TAG_KIND[tag.tagID] end
-      if tag.isElite then return "elite" end
+      elite = tag.isElite and true or false
     end
   end
+  if num(id) and inBattleground(id) then return "pvp" end
+  if elite then return "elite" end
   if num(suggestedGroup) and suggestedGroup > 1 then return "group" end
   local mod = questieModule()
   if not mod then return nil end
   if type(mod.GetQuestTagInfo) == "function" then
     local ok, tagId = pcall(mod.GetQuestTagInfo, id)
     if ok and TAG_KIND[tagId] then return TAG_KIND[tagId] end
+  end
+  if type(mod.IsPvPQuest) == "function" then
+    local ok, yes = pcall(mod.IsPvPQuest, id)
+    if ok and yes == true then return "pvp" end
   end
   if type(mod.IsRaidQuest) == "function" then
     local ok, yes = pcall(mod.IsRaidQuest, id)
@@ -1601,9 +1640,12 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- character stands on the continent. opts: { cap = levels above the
 -- character at most (0 = any), later = levels above kept as "for later"
 -- (picked up only in passing, Route.ForLaterLevel) when cap is set, grey =
--- keep grey quests, group = keep group, elite, dungeon and raid quests, max =
--- quests kept in all (POOL_MAX), share = { keys, areas, zones }: what the
--- route's quests need, see below }.
+-- keep grey quests, easyBelow = keep elite and group quests at least this
+-- many levels below the character (none without it), max = quests kept in
+-- all (POOL_MAX), share = { keys, areas, zones }: what the route's quests
+-- need, see below }. Of the other kinds (QuestHelp.Kind) dungeon quests are
+-- kept within the cap (never for later), raid and pvp quests never: the
+-- route takes an elite, group or dungeon quest only on the way.
 --
 -- A quest's level and required level are read first: one the character
 -- can't take or the options leave out is skipped before the full checks
@@ -1613,7 +1655,8 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- Marsh, its giver in Thunder Bluff); a giver in a zone not named here (or
 -- with no place) leaves it under its own zone. At most `max` are kept: the
 -- ones nearest the character's level first, then those of the zones with
--- the most quests, by zone name and id; "for later" ones after all others.
+-- the most quests, by zone name and id; elite, group and dungeon quests
+-- after the others, and "for later" ones after all.
 -- Nothing here depends on where the character stands: the same pool from
 -- any place on the continent.
 --
@@ -1634,6 +1677,17 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   p.area = currentArea(p)
   local cap, later = num(opts.cap) or 0, num(opts.later) or 0
   local high = cap > 0 and math.max(cap, later) or nil
+  local easy = num(opts.easyBelow)
+  -- A quest of a kind: elite and group ones only when easy, dungeon ones
+  -- within the cap, raid and pvp ones never.
+  local function kindKept(row)
+    local k = row.kind
+    if not k then return true end
+    local rel = row.level and row.level - p.level or 0
+    if k == "elite" or k == "group" then return easy ~= nil and rel <= -easy end
+    if k == "dungeon" then return not (cap > 0 and rel > cap) end
+    return false
+  end
   local Q = db.quest
   local buckets, order = {}, {}
   local stats = { read = 0, prefiltered = 0, kept = 0, beyond = 0, zones = 0 }
@@ -1655,7 +1709,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
           local row = available(db, id, p, area)
           if row then
             row.kind = QuestHelp.Kind(id)
-            if opts.group or not row.kind then
+            if kindKept(row) then
               if cap > 0 and row.level and row.level - p.level > cap then row.forLater = true end
               local target = row.at and row.at.zone
               if not (target and names[target]) then target = name end
@@ -1681,8 +1735,9 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     for _, row in ipairs(buckets[name].rows) do all[#all + 1] = row end
   end
   local function gap(r) return abs((r.level or p.level) - p.level) end
+  local function late(r) return r.forLater and 2 or (r.kind and 1) or 0 end
   table.sort(all, function(a, b)
-    if (a.forLater and 1 or 0) ~= (b.forLater and 1 or 0) then return not a.forLater end
+    if late(a) ~= late(b) then return late(a) < late(b) end
     if gap(a) ~= gap(b) then return gap(a) < gap(b) end
     local na, nb = #buckets[a.zoneName].rows, #buckets[b.zoneName].rows
     if na ~= nb then return na > nb end

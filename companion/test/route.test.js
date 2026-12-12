@@ -30,7 +30,8 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
   // Available now: at the quest giver, in this zone and in a zone the log points to.
   assert.deepEqual([out.stops.p100.kind, out.stops.p100.giver, out.stops.p100.map], ['pickup', "Kuray'bin", 1440]);
   assert.equal(out.stops.p851.zone, 'The Barrens');
-  // A group quest in the log, a dungeon quest to pick up, and two grey ones.
+  // A group quest in the log (at the character's level: not easy), a dungeon
+  // quest to pick up (no place for its work: not on the way), and two grey ones.
   assert.deepEqual(out.excluded, { group: 1, dungeon: 1, grey: 2 });
   assert.equal(out.left, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.questie, true);
@@ -39,17 +40,21 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
   assert.equal(out.order, 'turnin:t6571,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
 });
 
-test('options bring group, dungeon and grey quests back', () => {
+test('the grey option brings grey quests back; group and dungeon quests have no option, a saved "group" changes nothing', () => {
   const out = json(`
-    ns.Route:SetOption("group", true)
+    -- (Saved by an older version, when the option was there.)
+    ns.db.routeOptions = ns.db.routeOptions or {}
+    ns.db.routeOptions.group = true
     ns.Route:SetOption("grey", true)
     local r = PLAN(true)
     local ids = {}
     for id in pairs(r.stops) do ids[#ids + 1] = id end
     table.sort(ids)
-    RESULT = ns.Json.Encode({ ids = ids, excluded = r.excluded })`);
-  for (const id of ['p130', 'p107', 'o861', 'o870']) assert.ok(out.ids.includes(id), id);
-  assert.equal(Object.keys(out.excluded).length, 0, 'nothing left out');
+    RESULT = ns.Json.Encode({ ids = ids, excluded = r.excluded, option = ns.Route:Option("group") or false })`);
+  for (const id of ['p107', 'o870']) assert.ok(out.ids.includes(id), id);
+  for (const id of ['p130', 'o861', 't861']) assert.ok(!out.ids.includes(id), id);
+  assert.deepEqual(out.excluded, { group: 1, dungeon: 1 }, 'only the group and the dungeon quest left out');
+  assert.equal(out.option, true, 'the saved value is still there, and not read');
 });
 
 test('without QuestieDB: only the quest log, and a turn-in is added once the game shows where it goes', () => {
@@ -1425,8 +1430,9 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
   // (Kolkar Leaders is in the log, so not to pick up.)
   assert.deepEqual(db.barrens, [1, [24]]);
   assert.equal(db.rows, 1);
-  // The dungeon quest and the grey one count only with the options.
-  assert.deepEqual(db.ashenvale, [1, [25]]);
+  // The dungeon quest counts (the route takes one only on the way); the grey
+  // one only with its option ("group" is no option: ignored).
+  assert.deepEqual(db.ashenvale, [2, [25, 25]]);
   assert.deepEqual(db.withOptions, [3, [12, 25, 25]]);
 });
 
@@ -1495,7 +1501,9 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   // as green (it was in the plan before that option).
   assert.equal(out.p6003, false, 'one level above the grey level: green, left to the on-the-way rule');
   assert.equal(out.greenLeft, 1, 'counted as green, not as grey');
-  assert.equal(out.grey, 6, 'the grey count as before the green option');
+  // (Six, and the group and dungeon quests at 25: easy, but grey, so left
+  // out as grey with that option off before the on-the-way rule.)
+  assert.equal(out.grey, 8, 'the grey count as before the green option, with the group and dungeon quests at 25');
   assert.equal(out.chatGreen, true);
   assert.equal(out.outlookGreen, true);
   assert.equal(out.bandGreen, 'green');

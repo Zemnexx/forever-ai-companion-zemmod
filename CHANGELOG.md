@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.19.0 (addon 1.25.0)
+
+### Changed
+
+- **The AI Quest Route plans only quests you can do alone.**
+  - **Raid and PvP quests are never planned.** PvP quests are recognised by the game's PvP tag, Questie's tag, or a quest in a battleground (Warsong Gulch, Arathi Basin, Alterac Valley), so a battleground no longer shows in "Zones ahead".
+  - **Elite quests (and the game's "Group" quests) only come in when they are easy and on the way.** Easy means at least 4 levels below you (the owner's choice; on this client a quest 4 below still shows yellow). On the way means every place of the quest is in the same zone as, and within 300 yards of, where you are or an objective you are already doing for another quest; another quest's pick-up or hand-in does not count. It must also not lower the plan's experience per hour, with an elite quest's work counted as taking twice as long (a first guess).
+  - **Dungeon quests only come in when on the way:** in practice, when you are inside that dungeon or another quest's objectives are right there.
+  - **A complete quest of any kind is still handed in.**
+  - **The option "Group, elite, dungeon and raid quests" is gone:** these rules replace it.
+  - The view says why such a quest is left out ("elite and not easy (2 levels below you, needs 4)", "elite, only taken when it is easy and right where you are or next to your other objectives"), the left-out line counts PvP quests, and the AI is told that every quest it gets can be done alone except those marked as taken on the way, for which it never makes a detour.
+  - `/ia datos`: `onWay` replaces `greens`, with the counts per kind (green, elite, dungeon): taken, near but not worth it, not near, and for elites not easy.
+
+Tested against a stand-in only. Not known yet:
+- how Forever's Questie data places a dungeon's creatures (inside the instance, or not at all); `/ia datos` from inside a dungeon will tell;
+- whether Questie on Forever has its PvP check (the game's tag and the battleground zones work without it).
+
+Inside a dungeon, every place outside it counts as far away, so a dungeon quest only finds room in a plan that has time left.
+
 ## 2.18.0 (addon 1.24.1)
 
 ### Added

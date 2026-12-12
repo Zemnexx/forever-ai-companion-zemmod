@@ -399,18 +399,28 @@ test('nearby left out: each quest near the character a player would expect says 
   assert.ok(!run('ns.Route:SetOption("grey", true)').nearby.some((l) => /Old Chore/.test(l)));
 });
 
-test('nearby left out: a quest the build never read says the pool\'s rule (a dungeon quest past the zone\'s first quests, group quests off)', () => {
+test('nearby left out: a quest that can\'t be done alone is not expected (only on the way, or never); the pool\'s rule for one says why', () => {
   const out = json(`
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ nearby = ns.Route:Diagnostics().nearbyLeftOut or false, has = r.stops.p130 ~= nil })`, {}, CAMP + `
+    RESULT = ns.Json.Encode({ nearby = ns.Route:Diagnostics().nearbyLeftOut or false, has = r.stops.p130 ~= nil,
+      dungeon = ns.Route:PoolReason(r, { id = 130, kind = "dungeon", level = 49 }, 2),
+      elite = ns.Route:PoolReason(r, { id = 1, kind = "elite", level = 45 }, -2),
+      easy = ns.Route:PoolReason(r, { id = 1, kind = "group", level = 43 }, -4),
+      raid = ns.Route:PoolReason(r, { id = 1, kind = "raid", level = 47 }, 0),
+      pvp = ns.Route:PoolReason(r, { id = 1, kind = "pvp", level = 47 }, 0) })`, {}, CAMP + `
     GIVER(8001, "Camp Elder", 53.75, 50)
     for i = 1, 16 do OFFER(700 + i, "Camp Chore " .. i, 47, 8001) end
     OFFER(130, "Lost for Words", 49, 8001)
   `);
   assert.equal(out.has, false);
-  assert.deepEqual(out.nearby, ['p130 Lost for Words: dungeon quest: left out with group, elite and dungeon quests off',
+  assert.deepEqual(out.nearby, [
     'p715 Camp Chore 15: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth',
     'p716 Camp Chore 16: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth']);
+  assert.equal(out.dungeon, 'dungeon, only taken when it is right where you are or next to your other objectives');
+  assert.equal(out.elite, 'elite and not easy (2 levels below you, needs 4)');
+  assert.equal(out.easy, 'group quest, only taken when it is easy and right where you are or next to your other objectives');
+  assert.equal(out.raid, 'raid, never planned');
+  assert.equal(out.pvp, 'PvP, never planned');
 });
 
 test('nearby left out: the pool\'s reasons by level, past its bound, and none known', () => {

@@ -8,8 +8,10 @@
 --      the character's continent (the pool, QuestHelp:ZoneOutlook: the same
 --      from anywhere on it) are "pickup" stops with their objective and
 --      hand-in, and so are the follow-ups a hand-in would open (predicted,
---      QuestHelp:Opens). Group, elite, dungeon, raid and grey quests are
---      left out unless the options include them, and counted.
+--      QuestHelp:Opens). Only quests that can be done alone are planned:
+--      raid and pvp quests never, elite, group and dungeon quests only on
+--      the way (Route.ELITE_EASY_BELOW); grey quests only with the option.
+--      What is left out is counted.
 --   1a. Two hours (Route.Select): a model of the minutes each quest takes
 --      (travel and work) fills HORIZON_MINUTES with the most experience,
 --      area by area, keeping the last plan's quests unless a new one is
@@ -60,7 +62,7 @@ Route.REASON_MAX = 100      -- characters of a step's reason
 Route.HOW_MAX = 220         -- characters of a step's "how to get there"
 Route.ADVICE_MAX = 320      -- characters of the advice
 
-Route.DEFAULTS = { group = false, grey = false, waypoint = true, tracker = true, resort = true, levelCap = 2, hints = true,
+Route.DEFAULTS = { grey = false, waypoint = true, tracker = true, resort = true, levelCap = 2, hints = true,
   professions = true, greenBelow = 0 }
 
 -- The hardest quests in the route: this many levels above the character at
@@ -78,6 +80,19 @@ Route.GREEN_FLOORS = { 0, 5, 6, 7, 8 }
 -- stop the plan takes for another quest: inside one of the plan's areas
 -- (CLUSTER_YARDS), so it costs no walk of its own.
 Route.ON_WAY_YARDS = 300
+
+-- Quests that can't be done alone (QuestHelp.Kind). The route plans
+-- quests that can: raid and pvp quests never; elite and group quests only
+-- when easy, and dungeon quests, only on the way (Route.Select's on-the-way
+-- pass): every stop of the quest (pick-up, each objective area, hand-in)
+-- in the same zone as, and within ON_WAY_YARDS (measured) of, the character
+-- or an objective the plan takes for another quest (not a pick-up or a
+-- hand-in), the character standing in a dungeon counting for a dungeon
+-- quest's objectives there; and worth the plan's experience per minute. A
+-- complete quest is handed in whatever its kind. (The option "Group, elite,
+-- dungeon and raid quests" is gone: a saved value is not read.)
+Route.ELITE_EASY_BELOW = 4    -- an elite or group quest this many levels below the character or more is easy (the owner's choice)
+Route.ELITE_WORK = 2.0        -- an elite or group quest's work takes this many times the normal time (a first guess: elite creatures)
 
 -- Difficulty by levels above the character: at or below 1.0, +1 1.3, +2
 -- 1.7, +3 2.2, +4 or more 3.0. The work at a quest's objective takes this
@@ -505,6 +520,30 @@ function Route.Here()
   return makePlace(map, x and x * 100, y and y * 100, zone ~= "" and zone or nil)
 end
 
+-- Is the character (here: Route.Here()) inside a dungeon? IsInInstance says
+-- (a party or raid instance); without it, the type of the map they are on.
+function Route.InDungeon(here)
+  if type(here) ~= "table" then return false end
+  if IsInInstance then
+    local inside, kind = safe(IsInInstance)
+    return (inside and (kind == "party" or kind == "raid")) and true or false
+  end
+  local info = mapInfo(here.map)
+  local dungeonType = Enum and Enum.UIMapType and Enum.UIMapType.Dungeon or 4
+  return info ~= nil and info.mapType == dungeonType
+end
+
+-- Is place p in the dungeon the character stands in (here)? On the same map,
+-- or in a zone of the same name: QuestieDB places a dungeon's creatures in
+-- the dungeon's own zone (its spawns by the dungeon's area id; points with
+-- no position, an instance's, are skipped: QuestHelp), found by name among
+-- the continent's maps, and inside, the game's zone text is the dungeon's.
+function Route.SameDungeon(here, p)
+  if type(here) ~= "table" or type(p) ~= "table" then return false end
+  if here.map and p.map == here.map then return true end
+  return here.zone ~= nil and p.zone == here.zone
+end
+
 -- Yards between two places: in the world when both have world positions,
 -- else estimated from the same map (a zone map is a few thousand yards
 -- across: "map"), else a rough guess by zone ("rough"), which orders the
@@ -681,11 +720,37 @@ end
 
 -- Stops ----------------------------------------------------------------------------
 
--- Why a quest is left out with these options, or nil.
-local function leftOutWhy(kind, grey, opts)
-  if kind and not opts.group then return kind end
+-- A quest of a kind (QuestHelp.Kind) at quest level qlevel, the character
+-- at plevel: its on-the-way rule ("elite" for an easy elite or group quest,
+-- "dungeon"), or nil and why it is left out (the kind: raid and pvp
+-- always, elite and group when not easy, then also true). A normal quest:
+-- nil, nil.
+local function kindRule(kind, qlevel, plevel)
+  if not kind then return nil, nil end
+  if kind == "dungeon" then return "dungeon", nil end
+  if kind == "elite" or kind == "group" then
+    local l, p = num(qlevel), num(plevel)
+    if l and l > 0 and p and l - p <= -Route.ELITE_EASY_BELOW then return "elite", nil end
+    return nil, kind, true
+  end
+  return nil, kind
+end
+Route.KindRule = kindRule
+
+-- Why a quest is left out with these options, or nil: its kind (kindRule),
+-- then grey with the option off. Also its on-the-way rule when it is not
+-- left out ("elite", "dungeon"), and true for an elite or group quest left
+-- out as not easy.
+local function leftOutWhy(kind, grey, opts, qlevel, plevel)
+  local way, why, notEasy = kindRule(kind, qlevel, plevel)
+  if why then return why, nil, notEasy end
   if grey and not opts.grey then return "grey" end
-  return nil
+  return nil, way
+end
+
+-- An elite or group quest's work: ELITE_WORK times the normal time.
+local function eliteWork(s)
+  return (s.questKind == "elite" or s.questKind == "group") and Route.ELITE_WORK or 1
 end
 
 -- Experience estimated from a quest's level, for one the game hasn't given a
@@ -1002,7 +1067,7 @@ end
 
 function Route:Build(yield)
   yield = yield or function() end
-  local opts = { group = self:Option("group"), grey = self:Option("grey") }
+  local opts = { grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
 
   local cap = num(self:Option("levelCap")) or 0
@@ -1010,8 +1075,16 @@ function Route:Build(yield)
   -- A green quest to pick up below the option's floor: only on the way (Route.Select).
   local greenBelow = num(self:Option("greenBelow")) or 0
   local function onWayOnly(qlevel) return greenWay(qlevel, level, greenBelow) end
+  -- A stop only on the way (Route.Select's on-the-way pass): its kind's rule
+  -- (way: "elite", "dungeon"; kind: the quest's), else a green one's.
+  local function markWay(s, way, kind, qlevel)
+    if way then s.onWay, s.questKind = way, kind
+    elseif onWayOnly(qlevel) then s.onWay = "green" end
+  end
   local help = questHelpForRoute(yield)
   local excluded, stops, seen, excludedIds, professionSkipped = {}, {}, {}, {}, {}
+  -- Elite and group quests left out as not easy: { [id] = levels above the character }.
+  local notEasy = {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
       professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by }
@@ -1032,9 +1105,13 @@ function Route:Build(yield)
     local q = log[id]
     logQuests[id] = true
     local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(id, q.group) or nil
-    -- (A complete quest is handed in whatever its colour.)
+    -- (A complete quest is handed in whatever its colour and its kind.)
     local grey = not q.complete and isGrey(q.level, level)
-    local why = q.failed and "failed" or leftOutWhy(kind, grey, opts)
+    local rel = q.level and q.level > 0 and q.level - level or 0
+    local why, way, hard
+    if q.failed then why = "failed"
+    elseif not q.complete then why, way, hard = leftOutWhy(kind, grey, opts, q.level, level) end
+    if hard then notEasy[id] = rel end
     -- A profession it cannot plan (Route:ProfessionBlock), unless it is complete.
     if not why and not q.complete then
       local need = self:ProfessionBlock(id, { header = q.header, goal = logGoal(q) })
@@ -1047,16 +1124,18 @@ function Route:Build(yield)
     else
       local xp = rewardXp(id)
       local est = not xp and Route.EstimateXp(q.level, level) or nil
-      local rel = q.level and q.level > 0 and q.level - level or 0
       if not q.complete then
         local o = stop("objective", id, q.title, q.level, objectivePlace(id, onMap) or { zone = q.header })
         o.xp, o.xpEst, o.rel = xp or est, est and true or nil, rel
+        -- (An elite, group or dungeon quest in the log: only on the way too.)
+        if way then o.onWay, o.questKind = way, kind end
         add(o)
       end
       local p = turninPlace(q, onMap, help and help.finishers)
       if p or q.complete then
         local t = stop("turnin", id, q.title, q.level, p or { zone = q.header })
         t.xp, t.xpEst, t.rel = xp or est, est and true or nil, rel
+        if way then t.onWay, t.questKind = way, kind end
         if q.complete then t.complete = true end
         -- Not complete yet: only worth a stop when its objective is in the route (Route.Select).
         if not q.complete then t.afterObjective = true end
@@ -1067,16 +1146,18 @@ function Route:Build(yield)
   end
   for _, z in ipairs(help and help.zones or {}) do
     for _, row in ipairs(z.quests or {}) do
-      local why = leftOutWhy(row.kind, row.grey, opts)
+      local why, way, hard = leftOutWhy(row.kind, row.grey, opts, row.level, level)
+      if hard and not log[row.id] then notEasy[row.id] = row.level and row.level - level or 0 end
       if not why and not log[row.id] then
         local need = self:ProfessionBlock(row.id)
         if need then why = "profession"; professionOut(row.id, row.name, need) end
       end
       -- Above the level limit but offered now: a pick-up "for later", kept
       -- only in passing (Route.Select); counted as too hard if not kept (NewPlan).
+      -- (Never for an elite, group or dungeon quest: only on the way.)
       local later = false
       if not why and tooHard(row.level) then
-        if Route.ForLaterLevel(row.level, level, cap) then later = true else why = "hard" end
+        if not way and Route.ForLaterLevel(row.level, level, cap) then later = true else why = "hard" end
       end
       if why then
         exclude(why, row.id)
@@ -1087,7 +1168,7 @@ function Route:Build(yield)
         -- QuestieDB has no experience: estimated from the level, and marked so.
         s.xp, s.xpEst, s.rel = Route.EstimateXp(row.level, level), true, row.level and row.level - level or 0
         if later then s.forLater = true end
-        if onWayOnly(row.level) then s.greenWay = true end
+        markWay(s, way, row.kind, row.level)
         -- The current zone's quests, read where the character stands: only
         -- for the quest givers close by (NEAR_PICKUP) and in passing; the
         -- plan itself weighs the pool (below), the same from anywhere.
@@ -1129,7 +1210,7 @@ function Route:Build(yield)
     local share = shareFilter(stops, needs, here)
     raw = questHelpCall(yield, function()
       return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(cont), { cap = cap, later = Route.LATER_LEVELS, grey = opts.grey,
-        group = opts.group, share = share, max = Route.POOL_MAX })
+        easyBelow = Route.ELITE_EASY_BELOW, share = share, max = Route.POOL_MAX })
     end)
     poolStats = ns.QuestHelp.lastPool
     -- The other continent, when a crossing reaches it (Route.CROSSINGS):
@@ -1145,7 +1226,7 @@ function Route:Build(yield)
     for _, oc in ipairs(others) do
       local more = questHelpCall(yield, function()
         return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(oc), { cap = cap, later = Route.LATER_LEVELS, grey = opts.grey,
-          group = opts.group, share = share, max = Route.POOL_MAX_OTHER })
+          easyBelow = Route.ELITE_EASY_BELOW, share = share, max = Route.POOL_MAX_OTHER })
       end)
       if type(more) == "table" then
         raw = raw or {}
@@ -1168,7 +1249,12 @@ function Route:Build(yield)
       for _, row in ipairs(rows) do
         if not log[row.id] and not completed(row.id) and not seen["p" .. row.id] and not excludedIds[row.id] then
           local need = self:ProfessionBlock(row.id)
-          if need then
+          -- (The pool keeps a quest of a kind only when its rule allows: QuestHelp:ZoneOutlook.)
+          local kindWhy, way, hard = leftOutWhy(row.kind, false, opts, row.level, level)
+          if kindWhy then
+            exclude(kindWhy, row.id)
+            if hard then notEasy[row.id] = row.level and row.level - level or 0 end
+          elseif need then
             exclude("profession", row.id)
             professionOut(row.id, row.name, need)
           else
@@ -1176,8 +1262,8 @@ function Route:Build(yield)
             p.giver = row.giver
             local st = stop("pickup", row.id, row.name, row.level, p)
             st.xp, st.xpEst, st.rel = Route.EstimateXp(row.level, level), true, row.level and row.level - level or 0
-            if row.forLater then st.forLater = true end
-            if onWayOnly(row.level) then st.greenWay = true end
+            if row.forLater and not way then st.forLater = true end
+            markWay(st, way, row.kind, row.level)
             st.pool = true
             -- Fetched only for the work it may share: offered only if it does (Route:NewPlan).
             if row.extra then st.extra = true end
@@ -1227,7 +1313,7 @@ function Route:Build(yield)
       for _, e in ipairs(found or {}) do
         local row = e.row
         if type(row) == "table" and num(row.id) and not seen["p" .. row.id] and not log[row.id] and not completed(row.id) then
-          local why = leftOutWhy(row.kind, row.grey, opts)
+          local why, way = leftOutWhy(row.kind, row.grey, opts, row.level, level)
           if not why and self:ProfessionBlock(row.id) then why = "profession" end
           if not why and tooHard(row.level) then why = "hard" end
           local p = not why and namedPlace(row.at)
@@ -1236,7 +1322,7 @@ function Route:Build(yield)
             local st = stop("pickup", row.id, row.name, row.level, p)
             st.xp, st.xpEst, st.rel = Route.EstimateXp(row.level, level), true, row.level and row.level - level or 0
             st.predicted, st.afterTurnin, st.opener, st.depth = true, "t" .. e.from, e.from, depth
-            if onWayOnly(row.level) then st.greenWay = true end
+            markWay(st, way, row.kind, row.level)
             add(st)
             nextF[#nextF + 1] = row.id
           else
@@ -1265,7 +1351,7 @@ function Route:Build(yield)
   -- QuestieDB there, but its index not built yet (the first seconds after login).
   local loading = not help and ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
-    level = level, greenBelow = greenBelow, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats,
+    level = level, greenBelow = greenBelow, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats, notEasy = notEasy,
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil }
@@ -2096,7 +2182,8 @@ function Route.WorkMinutes(s, need, shared)
     m = m + n * perTarget(kind)
   end
   if not any then m = Route.TALK_MIN end
-  return m * Route.Difficulty(s.rel)
+  -- (An elite or group quest's: ELITE_WORK times.)
+  return m * Route.Difficulty(s.rel) * eliteWork(s)
 end
 
 -- Each stop's work (s.minutes), a group's shared targets counted once.
@@ -2211,8 +2298,8 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
     return z
   end
   for _, s in ipairs(stops) do
-    -- (A green quest the option leaves to the on-the-way rule is not work waiting in a zone.)
-    if s.zone and not passingOnly(s) and not s.outsidePool and not s.greenWay then
+    -- (A quest only on the way, green, elite or dungeon, is not work waiting in a zone.)
+    if s.zone and not passingOnly(s) and not s.outsidePool and not s.onWay then
       local otherCont = cont and s.cont and s.cont ~= cont
       -- A zone across the sea that a crossing reaches is a zone like the others (marked across).
       if otherCont and Route.Reaches(ctx, here, s) then
@@ -2471,9 +2558,9 @@ function Route.FindGroups(stops, needs, here, opts)
   local all, members, byQ = {}, {}, {}
   for _, s in ipairs(stops) do
     -- (A predicted follow-up is never grouped: it opens only after a hand-in.)
-    -- (Nor a green quest left to the on-the-way rule: Route.Select's green pass.)
+    -- (Nor a quest only on the way: Route.Select's on-the-way pass.)
     if (s.kind == "objective" or s.kind == "pickup") and not s.forPickup and not s.predicted and not passingOnly(s)
-      and not s.greenWay and type(needs[s.q]) == "table" and not byQ[s.q] then
+      and not s.onWay and type(needs[s.q]) == "table" and not byQ[s.q] then
       local m = { q = s.q, stop = s, log = s.kind == "objective", title = s.title }
       local ok, why = linkable(m, needs, cont)
       m.unlinked = not ok and why or nil
@@ -2699,7 +2786,7 @@ function Route.PlanWork(stops, needs)
       local o = stop("objective", s.q, s.title, s.lvl, placeOnly(n.a[1]))
       o.xp, o.xpEst, o.rel, o.forPickup, o.group = s.xp, s.xpEst, s.rel, true, s.group
       if s.predicted then o.predicted = true end
-      if s.greenWay then o.greenWay = true end
+      if s.onWay then o.onWay, o.questKind = s.onWay, s.questKind end
       out[#out + 1] = o
       has[o.id] = true
       local f = n.fin and namedPlace(n.fin.at)
@@ -2708,7 +2795,7 @@ function Route.PlanWork(stops, needs)
         local t = stop("turnin", s.q, s.title, s.lvl, f)
         t.xp, t.xpEst, t.rel, t.afterObjective, t.forPickup = s.xp, s.xpEst, s.rel, true, true
         if s.predicted then t.predicted = true end
-        if s.greenWay then t.greenWay = true end
+        if s.onWay then t.onWay, t.questKind = s.onWay, s.questKind end
         out[#out + 1] = t
         has[t.id] = true
       end
@@ -2748,10 +2835,12 @@ end
 --     character, then of a stop kept (NEAR_PICKUP_MAX, not one the player
 --     skipped), offered at least as a pick-up; then the pick-ups in passing
 --     (PASSING_*). MAX_STOPS holds for the rest.
---   - Green quests the option leaves to the on-the-way rule (GREEN_FLOORS):
---     never in an area nor chosen above; after the fill, one goes in only
---     when all its places are close to the plan's (ON_WAY_YARDS) and it is
---     worth the plan's experience per minute (the green pass).
+--   - Quests only on the way: green ones the option leaves to the
+--     on-the-way rule (GREEN_FLOORS), easy elite and group quests, dungeon
+--     quests (ELITE_EASY_BELOW): never in an area nor chosen above; after
+--     the fill, one goes in only when all its places are close to the
+--     plan's (ON_WAY_YARDS) and it is worth the plan's experience per
+--     minute (the on-the-way pass).
 -- Each kept stop gets its area's place in the order (s.block, for
 -- Route.LocalOrder) and its worth (s.value: experience per minute).
 
@@ -2760,8 +2849,8 @@ local KIND_RANK = { pickup = 1, objective = 2, turnin = 3 }
 -- The units and their areas from the candidates. Returns units, areas,
 -- { [q] = stop } of quests with nothing on this continent or one a crossing
 -- reaches (reach(s): true when stop s on another continent is reached), and
--- the units of green quests left to the on-the-way rule (s.greenWay), in no
--- area: only Route.Select's green pass takes them.
+-- the units of quests only on the way (s.onWay: green, elite, dungeon), in
+-- no area: only Route.Select's on-the-way pass takes them.
 local function makeUnits(stops, cont, level, skipped, reach)
   skipped = skipped or {}
   local groupOf, otherQ, hereQ = {}, {}, {}
@@ -2773,7 +2862,7 @@ local function makeUnits(stops, cont, level, skipped, reach)
     local dropped = skipped[s.q] and (s.kind == "pickup" or s.forPickup)
     if not passingOnly(s) and not s.outsidePool and not dropped then
       if cont and s.cont and s.cont ~= cont and not (reach and reach(s)) then
-        if not s.greenWay then otherQ[s.q] = otherQ[s.q] or s end
+        if not s.onWay then otherQ[s.q] = otherQ[s.q] or s end
       else
         hereQ[s.q] = true
         local key = groupOf[s.q] and ("G" .. groupOf[s.q]) or ("q" .. s.q)
@@ -2811,7 +2900,7 @@ local function makeUnits(stops, cont, level, skipped, reach)
       end
       if s.afterTurnin then u.after = s.afterTurnin end
       if s.predicted then u.predicted = true end
-      if s.greenWay then u.green = true end
+      if s.onWay then u.onWay = s.onWay end
     end
     u.nq = #u.levels
     u.level = u.nq > 0 and lv / u.nq or level
@@ -2826,20 +2915,20 @@ local function makeUnits(stops, cont, level, skipped, reach)
     for _, s in ipairs(u.stops) do
       s.guess = nil
       if s.kind == "pickup" and not hasObj[s.q] then
-        s.guess = Route.GUESS_MIN * Route.Difficulty(s.rel)
+        s.guess = Route.GUESS_MIN * Route.Difficulty(s.rel) * eliteWork(s)
         u.extraMinutes = (u.extraMinutes or 0) + s.guess
       end
     end
   end
-  local keep, greens = {}, {}
+  local keep, ways = {}, {}
   for _, u in ipairs(units) do
     if #u.stops > 0 then
-      if u.green then greens[#greens + 1] = u else keep[#keep + 1] = u end
+      if u.onWay then ways[#ways + 1] = u else keep[#keep + 1] = u end
     end
   end
   units = keep
   table.sort(units, function(a, b) return a.key < b.key end)
-  table.sort(greens, function(a, b) return a.key < b.key end)
+  table.sort(ways, function(a, b) return a.key < b.key end)
   local areas = {}
   -- (Follow-ups last, the first of a chain before the next: they go with the quest that opens them.)
   local ordered = {}
@@ -2878,7 +2967,7 @@ local function makeUnits(stops, cont, level, skipped, reach)
     u.area = home
     home.units[#home.units + 1] = u
   end
-  return units, areas, otherQ, greens
+  return units, areas, otherQ, ways
 end
 
 -- The route while it is planned: seq = the stops in order, areas = the areas
@@ -3162,14 +3251,15 @@ end
 -- Route.Outlook), flights, level, skipped = { [q] = true }: pick-ups the
 -- player skipped in the last plan, prev = { rank = { [q] = order }, set by
 -- Route:NewPlan from the last plan }, yield, horizon, speed, needs (what
--- each quest needs: its target areas, for the green pass) }. Returns the
+-- each quest needs: its target areas, for the on-the-way pass) }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
 -- drop } }, kept = { [q] = true }, worth = { [q] = experience per minute },
 -- green = { way, notWorth, far }: quest ids of the green quests left to the
 -- on-the-way rule that went in, that were near but not worth it (or had no
--- room), and that were not near }.
+-- room), and that were not near, onWay = { [q] = "way" / "notWorth" / "far"
+-- } for every quest only on the way }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
@@ -3180,12 +3270,12 @@ function Route.Select(stops, here, opts)
   local ctx = Route.TimeContext(opts.flights, opts.speed, opts.hearth)
   for _, s in ipairs(stops) do if not num(s.minutes) then s.minutes = Route.WorkMinutes(s, nil) end end
   local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level, opts.hearth)
-  local units, areas, otherQ, greens = makeUnits(stops, cont, level, opts.skipped, function(s) return Route.Reaches(ctx, here, s) end)
+  local units, areas, otherQ, ways = makeUnits(stops, cont, level, opts.skipped, function(s) return Route.Reaches(ctx, here, s) end)
   for _, a in ipairs(areas) do a.n = 0 end
   local route = { seq = {}, areas = {}, here = here, minutes = 0, extra = 0, xp = 0, crossings = 0 }
   local unitOfStop = {}
   for _, u in ipairs(units) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
-  for _, u in ipairs(greens) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
+  for _, u in ipairs(ways) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   local function stopsFit(c) return #c.seq <= Route.MAX_STOPS end
   -- A choice that adds a crossing pays for it: its experience per minute
   -- (the crossing's minutes shared by all it reaches) is at least CROSS_PAY
@@ -3413,25 +3503,41 @@ function Route.Select(stops, here, opts)
     end
   end
   if split > 0 then fill() end
-  -- Green quests left to the on-the-way rule (Route.GREEN_FLOORS): one goes
-  -- in only when every stop of its quest (pick-up, objective, hand-in) and
-  -- every area of its targets (opts.needs) is in the same zone as, and
-  -- within ON_WAY_YARDS (measured) of, the character or a stop the plan
-  -- takes for another quest (never such a green: one does not bring in
-  -- another), and the minutes it adds (its work and the detours, each stop
-  -- where it costs least) give at least the plan's experience per minute;
-  -- within the horizon, MAX_STOPS and the crossings, with no more zone
-  -- changes. The best per minute first, one at a time. A place that can't be
-  -- measured (or a follow-up whose opener is not in the plan) is not on the way.
+  -- The on-the-way pass: green quests the option leaves to the on-the-way
+  -- rule (Route.GREEN_FLOORS), easy elite and group quests, and dungeon
+  -- quests (Route.ELITE_EASY_BELOW). One goes in only when every stop of its
+  -- quest (pick-up, objective, hand-in) and every area of its targets
+  -- (opts.needs) is in the same zone as, and within ON_WAY_YARDS (measured)
+  -- of, an anchor: for a green quest the character or a stop the plan takes
+  -- for another quest; for an elite or dungeon quest the character or an
+  -- objective the plan takes for another quest (not a pick-up or a hand-in),
+  -- and for a dungeon quest, the character standing in that dungeon for its
+  -- objectives there (Route.InDungeon). One taken this way never anchors
+  -- another. Then the minutes it adds (its work, an elite's ELITE_WORK
+  -- times, and the detours, each stop where it costs least) must give at
+  -- least the plan's experience per minute; within the horizon, MAX_STOPS
+  -- and the crossings, with no more zone changes. The best per minute
+  -- first, one at a time. A place that can't be measured (or a follow-up
+  -- whose opener is not in the plan) is not on the way.
   local green = { way = {}, notWorth = {}, far = {} }
-  if #greens > 0 then
-    local anchors = { here }
-    for _, s in ipairs(route.seq) do if not s.greenWay then anchors[#anchors + 1] = s end end
+  local wayOf = {}
+  if #ways > 0 then
+    local anyStop, objectives = { here }, { here }
+    for _, s in ipairs(route.seq) do
+      if not s.onWay then
+        anyStop[#anyStop + 1] = s
+        if s.kind == "objective" then objectives[#objectives + 1] = s end
+      end
+    end
     local inSeq = {}
     for _, s in ipairs(route.seq) do inSeq[s.id] = true end
-    local function onWay(p)
+    local dungeon = Route.InDungeon(here)
+    -- objective: p is one of the quest's objective places (its objective
+    -- stop or a target area).
+    local function onWay(p, u, objective)
       if not (placed(p) and p.zone) then return false end
-      for _, a in ipairs(anchors) do
+      if u.onWay == "dungeon" and objective and dungeon and Route.SameDungeon(here, p) then return true end
+      for _, a in ipairs(u.onWay == "green" and anyStop or objectives) do
         if a.zone == p.zone then
           local d = measured(a, p)
           if d and d <= Route.ON_WAY_YARDS then return true end
@@ -3440,17 +3546,19 @@ function Route.Select(stops, here, opts)
       return false
     end
     local near, isNear = {}, {}
-    for _, u in ipairs(greens) do
-      local kinds, ok = {}, not u.after or inSeq[u.after] or false
+    for _, u in ipairs(ways) do
+      local kinds, toPick, ok = {}, false, not u.after or inSeq[u.after] or false
       for _, s in ipairs(u.stops) do
         kinds[s.kind] = true
-        if ok and not onWay(s) then ok = false end
+        if s.kind == "pickup" or s.forPickup then toPick = true end
+        if ok and not onWay(s, u, s.kind == "objective") then ok = false end
       end
-      ok = ok and kinds.pickup and kinds.objective and kinds.turnin or false
+      -- (A quest in the log: its objective and hand-in; one to pick up: all three.)
+      ok = ok and kinds.objective and kinds.turnin and (kinds.pickup or not toPick) or false
       for q in pairs(u.qs) do
         local n = opts.needs and opts.needs[q]
         for _, a in ipairs(type(n) == "table" and type(n.a) == "table" and n.a or {}) do
-          if ok and not onWay(a) then ok = false end
+          if ok and not onWay(a, u, true) then ok = false end
         end
       end
       if ok then near[#near + 1] = u; isNear[u] = true end
@@ -3482,28 +3590,31 @@ function Route.Select(stops, here, opts)
       route.crossings = crossingsOf(route.seq, here)
       yield()
     end
-    for _, u in ipairs(greens) do
-      local list = u.chosen and green.way or (isNear[u] and green.notWorth) or green.far
-      for q in pairs(u.qs) do list[#list + 1] = q end
+    for _, u in ipairs(ways) do
+      local state = u.chosen and "way" or (isNear[u] and "notWorth") or "far"
+      for q in pairs(u.qs) do
+        wayOf[q] = state
+        if u.onWay == "green" then table.insert(green[state], q) end
+      end
     end
     for _, list in pairs(green) do table.sort(list) end
   end
-  -- What is kept, with each area's place in the order (a green quest on
-  -- the way: the place of the stop before it, never before its quest's
-  -- earlier stops).
+  -- What is kept, with each area's place in the order (a quest on the
+  -- way: the place of the stop before it, never before its quest's earlier
+  -- stops).
   local keep, block, count = {}, {}, 0
   for i, a in ipairs(route.areas) do a.rank = i end
   local firstBlock = route.areas[1] and 1 or 0
-  local lastBlock, greenBlock = nil, {}
+  local lastBlock, wayBlock = nil, {}
   for _, s in ipairs(route.seq) do
     keep[s.id] = true
     local u = unitOfStop[s]
     if u and u.area then
       block[s.id] = u.area.rank
       lastBlock = block[s.id]
-    elseif u and u.green then
-      local b = math.max(lastBlock or firstBlock, greenBlock[u] or 0)
-      block[s.id], greenBlock[u] = b, b
+    elseif u and u.onWay then
+      local b = math.max(lastBlock or firstBlock, wayBlock[u] or 0)
+      block[s.id], wayBlock[u] = b, b
     else
       block[s.id] = 99
     end
@@ -3547,8 +3658,8 @@ function Route.Select(stops, here, opts)
       if keep[s.id] then
         local d = measured(here, s)
         if d and d <= Route.NEAR_PICKUP then nearKept = nearKept + 1 end
-      -- (A green quest the option leaves to the on-the-way rule: only by the green pass above.)
-      elseif not skipped[s.q] and not s.greenWay then
+      -- (A quest only on the way, green, elite or dungeon: only by the on-the-way pass above.)
+      elseif not skipped[s.q] and not s.onWay then
         nearPicks[#nearPicks + 1] = { s = s, d = measured(here, s) }
       end
     end
@@ -3583,7 +3694,7 @@ function Route.Select(stops, here, opts)
   -- nearest first, a giver the player walks past anyway.
   local passing = {}
   for _, s in ipairs(stops) do
-    if passingOnly(s) and not s.greenWay and placed(s) and (not (cont and s.cont and s.cont ~= cont) or Route.Reaches(ctx, here, s)) then
+    if passingOnly(s) and not s.onWay and placed(s) and (not (cont and s.cont and s.cont ~= cont) or Route.Reaches(ctx, here, s)) then
       -- (In the same zone: the order puts it next to that stop, attachPassing.)
       local d, near = here and s.zone and here.zone == s.zone and measured(here, s) or nil, nil
       for _, o in ipairs(stops) do
@@ -3690,7 +3801,7 @@ function Route.Select(stops, here, opts)
   local keptQ = {}
   for q in pairs(has) do keptQ[q] = true end
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
-    green = green }
+    green = green, onWay = wayOf }
 end
 
 local function count(set)
@@ -5066,10 +5177,11 @@ function Route.GreensOf(built, stops, sel)
   local inPlan, seen = {}, {}
   for _, s in pairs(stops) do inPlan[s.q] = true end
   for _, s in pairs(stops) do
-    if not seen[s.q] and isGreen(s.lvl, level) then
+    -- (An elite, group or dungeon quest counts with its kind: Route.OnWayOf.)
+    if not seen[s.q] and isGreen(s.lvl, level) and not (s.onWay and s.onWay ~= "green") then
       seen[s.q] = true
       if built.logQuests and built.logQuests[s.q] then g.have = g.have + 1
-      elseif s.greenWay then g.way = g.way + 1
+      elseif s.onWay == "green" then g.way = g.way + 1
       else g.floor = g.floor + 1 end
     end
   end
@@ -5080,7 +5192,7 @@ function Route.GreensOf(built, stops, sel)
   local ids = { notWorth = {}, far = {} }
   local predicted, order = {}, {}
   for _, s in ipairs(built.stops or {}) do
-    if s.greenWay then
+    if s.onWay == "green" then
       if of[s.q] == nil then order[#order + 1] = s.q; of[s.q] = false end
       if s.kind == "pickup" and s.predicted then predicted[s.q] = true end
     end
@@ -5098,6 +5210,49 @@ function Route.GreensOf(built, stops, sel)
   g.notWorthIds = #ids.notWorth > 0 and ids.notWorth or nil
   g.farIds = #ids.far > 0 and ids.far or nil
   return g, of
+end
+
+-- Elite, group and dungeon quests in a new plan (Route.ELITE_EASY_BELOW),
+-- for the diagnostics and what the plan left out: built (Route:Build),
+-- stops (the plan's, by id), sel (Route.Select's info.onWay). Returns {
+-- elite = { way, notWorth, far, notEasy, and the ids of each: wayIds...
+-- (GREEN_IDS at most) }, dungeon = the same without notEasy } (a group
+-- quest counts as elite), { [kind] = quests only on the way not taken,
+-- available now (not a follow-up still to open): what the plan left out,
+-- by their own kind }, and { [q] = "way" / "notWorth" / "far" }.
+function Route.OnWayOf(built, stops, sel)
+  local out = { elite = { way = 0, notWorth = 0, far = 0, notEasy = 0 }, dungeon = { way = 0, notWorth = 0, far = 0 } }
+  local inPlan, of, left = {}, {}, {}
+  for _, s in pairs(stops) do inPlan[s.q] = true end
+  local function note(e, why, q)
+    e[why] = e[why] + 1
+    local key = why .. "Ids"
+    e[key] = e[key] or {}
+    if #e[key] < Route.GREEN_IDS then e[key][#e[key] + 1] = q end
+  end
+  local first, predicted, order = {}, {}, {}
+  for _, s in ipairs(built.stops or {}) do
+    if s.onWay and s.onWay ~= "green" then
+      if not first[s.q] then first[s.q] = s; order[#order + 1] = s.q end
+      if s.kind == "pickup" and s.predicted then predicted[s.q] = true end
+    end
+  end
+  table.sort(order)
+  for _, q in ipairs(order) do
+    local s = first[q]
+    local why = (inPlan[q] or (type(sel) == "table" and sel[q] == "way")) and "way" or (type(sel) == "table" and sel[q] == "notWorth" and "notWorth") or "far"
+    of[q] = why
+    note(out[s.onWay] or out.elite, why, q)
+    if why ~= "way" and not predicted[q] then
+      local k = s.questKind or s.onWay
+      left[k] = (left[k] or 0) + 1
+    end
+  end
+  local hard = {}
+  for q in pairs(type(built.notEasy) == "table" and built.notEasy or {}) do hard[#hard + 1] = q end
+  table.sort(hard)
+  for _, q in ipairs(hard) do note(out.elite, "notEasy", q) end
+  return out, left, of
 end
 
 -- The stops the steer leaves out of the pool (Route.SteerWhy): a quest to
@@ -5282,6 +5437,9 @@ function Route:NewPlan(built, yield, opts)
   end
   local greens, greenOf = Route.GreensOf(built, stops, info.green)
   if greens.left > 0 then excluded.green = greens.left end
+  -- Elite, group and dungeon quests only on the way and not taken: counted by their kind.
+  local ways, wayLeft, wayOf = Route.OnWayOf(built, stops, info.onWay)
+  for k, n in pairs(wayLeft) do excluded[k] = (excluded[k] or 0) + n end
   local nNotes = 0
   for _ in pairs(steerWhy) do nNotes = nNotes + 1 end
   if nNotes > 0 then excluded.notes = nNotes end
@@ -5289,7 +5447,7 @@ function Route:NewPlan(built, yield, opts)
   local lb = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
     cap = num(self:Option("levelCap")) or 0, skipped = skipped, minutes = info.minutes, green = greenOf,
-    greenBelow = greens.below, notes = steerWhy }
+    greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
   if not opts.dryRun then self.lastBuild = lb end
@@ -5301,7 +5459,7 @@ function Route:NewPlan(built, yield, opts)
     steps = numberSteps(steps), localOrder = ids(steps),
     excluded = excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
     levelCap = num(self:Option("levelCap")) or 0,
-    greenBelow = greens.below, greens = greens,
+    greenBelow = greens.below, greens = greens, onWayKinds = ways,
     professionSkipped = built.professionSkipped,
     chainLeftOut = built.chainLeftOut,
     horizon = horizon, speed = speed, riding = riding,
@@ -5454,15 +5612,44 @@ Route.NEARBY_YARDS = 600      -- quest givers this close count as nearby
 Route.NEARBY_MAX = 8          -- ...and that many at most, the nearest first
 local NEARBY_NOT_EXPECTED = { minLevel = true, maxLevel = true, race = true, class = true, red = true }
 
+-- Why a quest of a kind (QuestHelp.Kind) is not in the route, in `texts`
+-- (L; ns.Locales.en for the diagnostics): raid and pvp quests are never
+-- planned, elite and group quests only when easy and on the way (notEasy:
+-- the levels above the character of one that is not easy, below it < 0),
+-- dungeon quests only on the way. nil for a normal quest.
+local KIND_WHY = { elite = "ROUTE_WHY_ELITE", group = "ROUTE_WHY_GROUP", dungeon = "ROUTE_WHY_DUNGEON", raid = "ROUTE_WHY_RAID",
+  pvp = "ROUTE_WHY_PVP" }
+function Route.KindReason(kind, notEasy, texts)
+  texts = texts or L
+  local key = KIND_WHY[kind]
+  if not key then return nil end
+  if num(notEasy) and (kind == "elite" or kind == "group") then
+    return string.format(texts[key .. "_HARD"], Route.LevelsText(notEasy, texts), Route.ELITE_EASY_BELOW)
+  end
+  return texts[key]
+end
+
+-- "2 levels below you", "1 level above you", "your level" (rel: levels above the character).
+function Route.LevelsText(rel, texts)
+  texts = texts or L
+  rel = num(rel) or 0
+  if rel == 0 then return texts.ROUTE_LEVELS_SAME end
+  local key = rel < 0 and "ROUTE_LEVELS_BELOW" or "ROUTE_LEVELS_ABOVE"
+  if abs(rel) == 1 then key = key .. "_ONE" end
+  return string.format(texts[key], abs(rel))
+end
+
 -- The route's rule that left quest `id` out of plan `r`, from the last
 -- build (self.lastBuild, in memory only), or nil when the build never had it.
 function Route:RouteReason(r, id, rel)
   local lb = self.lastBuild
   if not lb then return "not in this plan (plan again to see why)" end
   local why = lb.excludedIds[id]
+  local en = ns.Locales and ns.Locales.en or L
   if lb.notes and lb.notes[id] then return "left out by your steering (" .. tostring(lb.notes[id]) .. ")" end
   if why == "hard" then return string.format("level limit (+%d, limit +%d)", rel or 0, lb.cap or 0) end
   if why == "failed" then return "failed" end
+  if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en) end
   if why then return why .. " (option off)" end
   local s
   for _, st in ipairs(lb.stops or {}) do
@@ -5475,13 +5662,22 @@ function Route:RouteReason(r, id, rel)
     return "in the plan, since done or removed"
   end
   for _, e in ipairs(lb.left or {}) do if e.q == id then return "not grouped (giver out of the way)" end end
-  if s.greenWay then
+  if s.onWay == "green" then
     local opt = (lb.greenBelow or 0) > 0 and string.format("greens down to -%d", lb.greenBelow) or "greens only on the way"
     if lb.green and lb.green[id] == "notWorth" then
       return string.format("green (%+d, %s): on the way, but worth less per minute than the plan (or no room)", s.rel or rel or 0, opt)
     end
     return string.format("green (%+d, %s): not on the way (all its places within %d yd of the plan's)", s.rel or rel or 0, opt,
       Route.ON_WAY_YARDS)
+  end
+  -- An easy elite or group quest, a dungeon quest: only on the way.
+  if s.onWay then
+    local kind = s.questKind or s.onWay
+    if lb.onWay and lb.onWay[id] == "notWorth" then
+      return string.format("%s (%+d): right where you are or next to your other objectives, but worth less per minute than the plan (or no room)",
+        kind, s.rel or rel or 0)
+    end
+    return Route.KindReason(kind, nil, en)
   end
   if s.forLater then return string.format("for later (+%d): giver not within %d yd of you or a stop, or past %d", s.rel or rel or 0, Route.PASSING_YARDS, Route.PASSING_MAX) end
   if s.awayWork then
@@ -5508,8 +5704,10 @@ end
 -- order (QuestHelp:ZoneOutlook). English only (the diagnostics).
 function Route:PoolReason(r, row, rel)
   local lb = self.lastBuild or {}
-  if row.kind and not self:Option("group") then
-    return string.format("%s quest: left out with group, elite and dungeon quests off", tostring(row.kind))
+  if row.kind then
+    local hard = (row.kind == "elite" or row.kind == "group") and (num(rel) or 0) > -Route.ELITE_EASY_BELOW
+    return Route.KindReason(row.kind, hard and (num(rel) or 0) or nil, ns.Locales and ns.Locales.en or L)
+      or (tostring(row.kind) .. " quest")
   end
   local cap = lb.cap or num(self:Option("levelCap")) or 0
   if cap > 0 and rel > cap then
@@ -5539,9 +5737,11 @@ function Route:NearbyLeftOut(r, built, at)
     local id = num(row.id)
     -- Only what a player would expect to be offered: not a quest for another
     -- level, race or class, nor a red one, nor a grey one with grey quests
-    -- off, nor a green one the option leaves to the on-the-way rule.
+    -- off, nor a green one the option leaves to the on-the-way rule, nor one
+    -- that can't be done alone (raid, pvp; elite, group and dungeon quests
+    -- only on the way).
     local expected = not (row.fail and NEARBY_NOT_EXPECTED[row.fail]) and not (row.grey and not greyOn)
-      and not greenWay(num(row.level), level, greenBelow)
+      and not greenWay(num(row.level), level, greenBelow) and not row.kind
       and not (r.steer and Route.SteerWhy(r.steer, namedPlace(row.at) or {}, id))
     if id and expected and not (r.stops["p" .. id] or r.stops["o" .. id] or r.stops["t" .. id]) then
       local p = namedPlace(row.at)
@@ -5575,7 +5775,7 @@ function Route.ContinentElsewhere(r, stops)
     local cont = r.at and r.at.cont
     local by, list = {}, {}
     for _, s in ipairs(stops) do
-      if cont and s.cont and s.cont ~= cont and not quests[s.q] and not passingOnly(s) and not s.outsidePool and not s.greenWay then
+      if cont and s.cont and s.cont ~= cont and not quests[s.q] and not passingOnly(s) and not s.outsidePool and not s.onWay then
         local name = s.contName or "?"
         local e = by[name]
         if not e then e = { continent = name, qs = {}, hand = {}, quests = 0, toHandIn = 0 }; by[name] = e; list[#list + 1] = e end
@@ -5845,7 +6045,9 @@ function Route:Payload(r)
       xpEstimated = s.xpEst, levelsAbove = s.rel, worth = s.value, complete = s.complete, started = s.started,
       minutes = num(s.minutes) and round1(s.minutes + (not s.pickOnly and num(s.guess) or 0)) or nil,
       predicted = s.predicted or nil, opensAfter = s.predicted and s.afterTurnin or nil, pickOnly = s.pickOnly or nil,
-      forLater = s.forLater or nil, greenOnWay = s.greenWay or nil,
+      forLater = s.forLater or nil, onWay = s.onWay or nil,
+      -- (The same for an older app: it knew only green quests on the way.)
+      greenOnWay = s.onWay == "green" or nil,
       workElsewhere = type(s.awayWork) == "table" and (tostring(s.awayWork.zone or "?") .. " (" .. tostring(s.awayWork.contName or "?") .. ")") or nil,
       nearestFlight = nearFlight(s, r.flights), zoneOrder = s.zone and zoneOrder[s.zone] or nil,
       needs = needForAI(r, s, areas),
@@ -6389,9 +6591,9 @@ end
 
 -- reason: for a quest picked up ("accepted"), why the route leaves it out
 -- when known (Route:AddQuest), so the note can say what would include it.
-local function markStale(r, why, detail, reason)
+local function markStale(r, why, detail, reason, qlevel)
   if r.stale then return end
-  r.stale = { why = why, detail = detail, reason = reason, at = now() }
+  r.stale = { why = why, detail = detail, reason = reason, at = now(), qlevel = num(qlevel) }
 end
 
 local pendingRemoval = {}
@@ -6442,7 +6644,7 @@ function Route:OnLogChanged(newLevel)
         else
           -- Re-sorting off (AddQuest not asked): the options alone say why.
           if not resort then why = self:OptionsLeaveOut(q) end
-          markStale(r, "accepted", q.title, why)
+          markStale(r, "accepted", q.title, why, q.level)
         end
       end
     end
@@ -6665,7 +6867,7 @@ end
 
 -- Adds the quests a look found (see above) as the next steps, nearest first.
 function Route:AddLooked(r, rows)
-  local opts = { group = self:Option("group"), grey = self:Option("grey") }
+  local opts = { grey = self:Option("grey") }
   local level = num(safe(UnitLevel, "player")) or 1
   local cap = num(self:Option("levelCap")) or 0
   local greenBelow = num(self:Option("greenBelow")) or 0
@@ -6676,8 +6878,10 @@ function Route:AddLooked(r, rows)
     local id = num(row.id)
     if id and not (r.stops["p" .. id] or r.stops["o" .. id] or r.stops["t" .. id]) and not log[id] and not completed(id)
       and not (r.hintDismissed and r.hintDismissed[id]) then
-      local why = leftOutWhy(row.kind, row.grey, opts)
-      -- (A green quest below the option's floor: only a plan takes it, on the way.)
+      local why = leftOutWhy(row.kind, row.grey, opts, row.level, level)
+      -- (An elite, group or dungeon quest, a green one below the option's
+      -- floor: only a plan takes it, on the way.)
+      if not why and row.kind then why = row.kind end
       if not why and greenWay(num(row.level), level, greenBelow) then why = "green" end
       -- A profession it cannot plan (Route:ProfessionBlock), as a plan leaves it out.
       if not why and self:ProfessionBlock(id) then why = "profession" end
@@ -6883,19 +7087,21 @@ function Route:Resort(trigger)
 end
 
 -- Why the route's options leave a quest of the log out, or nil: "failed",
--- its group kind ("group", "elite", "dungeon", "raid") with that option off,
--- "grey" with grey quests off (a complete quest is handed in whatever its
--- colour), "levelCap" above the level limit (unless complete), as at planning.
+-- its kind ("group", "elite", "dungeon", "raid", "pvp": a plan takes an
+-- elite, group or dungeon quest only on the way, a raid or pvp quest never),
+-- "grey" with grey quests off, "levelCap" above the level limit, as at
+-- planning (a complete quest is handed in whatever its kind and colour).
 -- toPickUp: q is a quest to pick up, not one in the log: then also "green",
 -- a green quest below the option's floor (planned only on the way, and when
 -- worth it: Route.GREEN_FLOORS). A quest in the log is never "green".
 function Route:OptionsLeaveOut(q, level, toPickUp)
   if q.failed then return "failed" end
   level = num(level) or num(safe(UnitLevel, "player")) or 1
-  local opts = { group = self:Option("group"), grey = self:Option("grey") }
-  local kind = ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
+  local opts = { grey = self:Option("grey") }
+  local kind = not q.complete and ns.QuestHelp and ns.QuestHelp.Kind and ns.QuestHelp.Kind(q.id, q.group) or nil
+  if kind then return kind end
   local grey = not q.complete and isGrey(q.level, level)
-  local why = leftOutWhy(kind, grey, opts)
+  local why = leftOutWhy(nil, grey, opts)
   if why then return why end
   local cap = num(self:Option("levelCap")) or 0
   local rel = q.level and q.level > 0 and q.level - level or 0
@@ -7768,9 +7974,9 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD", profession = "ROUTE_EX_PROFESSION",
+  pvp = "ROUTE_EX_PVP", grey = "ROUTE_EX_GREY", failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD", profession = "ROUTE_EX_PROFESSION",
   green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "green", "grey", "failed" }
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -7851,8 +8057,12 @@ function Route:StaleText(r)
     local title = tostring(s.detail)
     local reason = s.reason
     if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
-    if reason == "group" or reason == "elite" or reason == "dungeon" or reason == "raid" then
-      return string.format(L.ROUTE_STALE_ACCEPTED_GROUP, title, L.ROUTE_OPT_GROUP)
+    if KIND_WHY[reason] then
+      -- (An elite or group quest: not easy, or not on the way.)
+      local level = num(safe(UnitLevel, "player")) or r.level
+      local rel = num(s.qlevel) and s.qlevel > 0 and level and s.qlevel - level or nil
+      local hard = (reason == "elite" or reason == "group") and rel ~= nil and rel > -Route.ELITE_EASY_BELOW
+      return string.format(L.ROUTE_STALE_ACCEPTED_KIND, title, Route.KindReason(reason, hard and rel or nil))
     end
     if reason == "levelCap" then return string.format(L.ROUTE_STALE_ACCEPTED_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
     if reason == "failed" then return string.format(L.ROUTE_STALE_ACCEPTED_FAILED, title) end
@@ -7985,6 +8195,41 @@ function Route.GreensText(r)
     below, below > 0 and string.format("down to -%d, lower only on the way", below) or "only on the way",
     num(g.have) or 0, num(g.floor) or 0, num(g.way) or 0, num(g.notWorth) or 0, ids(g.notWorthIds, g.notWorth),
     num(g.far) or 0, ids(g.farIds, g.far))
+end
+
+-- Every quest only on the way (Route.Select's on-the-way pass), for the
+-- diagnostics: the green quests (Route.GreensText), then elite (and group)
+-- and dungeon quests (a kind with none left out) taken, near but not worth
+-- it, not near, and elite ones not easy, each with a few quest ids:
+-- "green: option 0 (...); elite: taken
+-- 1 (6105); near but not worth it: 0; not near: 2 (6107, 6108); not easy
+-- (needs 4 below): 1 (6110); dungeon: taken 0; ...".
+function Route.OnWayText(r)
+  if type(r) ~= "table" then return nil end
+  local parts = {}
+  local g = Route.GreensText(r)
+  if g then parts[#parts + 1] = "green: " .. g end
+  local function ids(list, n)
+    if type(list) ~= "table" or #list == 0 then return "" end
+    local out = {}
+    for i, q in ipairs(list) do out[i] = tostring(q) end
+    return " (" .. table.concat(out, ", ") .. ((n or 0) > #list and ", ..." or "") .. ")"
+  end
+  local k = type(r.onWayKinds) == "table" and r.onWayKinds or {}
+  for _, name in ipairs({ "elite", "dungeon" }) do
+    local e = k[name]
+    local any = type(e) == "table" and ((num(e.way) or 0) + (num(e.notWorth) or 0) + (num(e.far) or 0) + (num(e.notEasy) or 0)) > 0
+    if any then
+      local text = string.format("%s: taken %d%s; near but not worth it: %d%s; not near: %d%s", name, num(e.way) or 0, ids(e.wayIds, e.way),
+        num(e.notWorth) or 0, ids(e.notWorthIds, e.notWorth), num(e.far) or 0, ids(e.farIds, e.far))
+      if name == "elite" then
+        text = text .. string.format("; not easy (needs %d below): %d%s", Route.ELITE_EASY_BELOW, num(e.notEasy) or 0, ids(e.notEasyIds, e.notEasy))
+      end
+      parts[#parts + 1] = text
+    end
+  end
+  if #parts == 0 then return nil end
+  return table.concat(parts, "; ")
 end
 
 -- Measuring the time model (/ia datos) ----------------------------------------------------
@@ -8582,10 +8827,11 @@ function Route:Diagnostics()
       num(sa.pool) or 0)
   end
   -- Green quests (Route.GREEN_FLOORS): the option, the colours where green
-  -- begins (2 to 5 levels below), and what the plan did with them.
+  -- begins (2 to 5 levels below); and what the plan did with every quest
+  -- only on the way (green, elite, dungeon).
   d.greenBelow = num(self:Option("greenBelow")) or 0
   d.greenCheck = Route.GreenCheck(num(safe(UnitLevel, "player")) or r.level)
-  d.greens = Route.GreensText(r)
+  d.onWay = Route.OnWayText(r)
   d.tooHard = r.excluded and r.excluded.hard or 0
   -- The first stops of the order with their worth, to understand an order.
   local first = {}

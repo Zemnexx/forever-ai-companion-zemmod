@@ -224,7 +224,7 @@ test('grey as the player sees it (level 48): a level 39 follow-up is predicted w
   assert.equal(out.noQuestie, out.check);
 });
 
-test('a quest picked up that the route leaves out: the note says which option includes it, in both languages, with re-sorting on or off', () => {
+test('a quest picked up that the route leaves out: the note says which option includes it, or why the route leaves it out, in both languages, with re-sorting on or off', () => {
   const run = (locale, resort) => json(`
     ns.Route:SetOption("resort", ${resort})
     local r = PLAN(true)
@@ -234,7 +234,7 @@ test('a quest picked up that the route leaves out: the note says which option in
     r.stale = nil
     ACCEPT(96001, "Far Too Hard", 51)
     a.cap = ns.Route:StaleText(r)
-    -- A group quest (the game's tag).
+    -- A group quest (the game's tag), at the character's level: not easy.
     r.stale = nil
     TAGS[96002] = { tagID = 1 }
     ACCEPT(96002, "Bring Friends", 48)
@@ -246,13 +246,13 @@ test('a quest picked up that the route leaves out: the note says which option in
     assert.equal(en.grey, 'Out of date: you picked up Small Change, a grey quest. The route leaves grey quests out: turn on "Grey quests" in the route\'s options and plan again to include it.', String(resort));
     assert.equal(en.diag, 'accepted (grey)');
     assert.equal(en.cap, 'Out of date: you picked up Far Too Hard, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it.');
-    assert.equal(en.group, 'Out of date: you picked up Bring Friends. The route leaves quests of its kind out: turn on "Group, elite, dungeon and raid quests" in the route\'s options and plan again to include it.');
+    assert.equal(en.group, 'Out of date: you picked up Bring Friends. The route plans quests you can do alone: group quest and not easy (your level, needs 4).');
     assert.equal(en.groupDiag, 'accepted (group)');
   }
   const es = run('esES', true);
   assert.equal(es.grey, 'Desactualizada: recogiste Small Change, una misión gris. La ruta deja fuera las misiones grises: activa "Misiones grises" en las opciones de la ruta y planea de nuevo para incluirla.');
   assert.equal(es.cap, 'Desactualizada: recogiste Far Too Hard, por encima del límite de "Misiones más difíciles de la ruta". Sube el límite y planea de nuevo para incluirla.');
-  assert.equal(es.group, 'Desactualizada: recogiste Bring Friends. La ruta deja fuera las misiones de su tipo: activa "Misiones de grupo, élite, mazmorra y banda" en las opciones de la ruta y planea de nuevo para incluirla.');
+  assert.equal(es.group, 'Desactualizada: recogiste Bring Friends. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (tu nivel, necesita 4).');
 });
 
 test('the pool: the eighth best is in it from anywhere on the continent, the same set from two places', () => {

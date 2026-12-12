@@ -136,7 +136,6 @@ test('plan notes: the folded toggle names only the parts that have something, in
     -- One zone and nothing else.
     r.advice, r.pickedUp, r.added = nil, 0, nil
     r.outlook = { { other = true, name = "Zone 1", quests = 3 } }
-    ns.Route:SetOption("group", true)
     ns.Route:SetOption("grey", true)
     r.excluded = {}
     a.oneZone = label()
@@ -156,8 +155,10 @@ test('plan notes: the folded toggle names only the parts that have something, in
 
 test('plan notes: nothing to show hides the toggle, even when saved open; the steps start under the stale line', () => {
   const out = json(HELPERS + `
-    ns.Route:SetOption("group", true)
     ns.Route:SetOption("grey", true)
+    -- (No group or dungeon quest: the route leaves those out whatever the options.)
+    QUESTS[130] = nil
+    for i, e in ipairs(LOG) do if e.id == 861 then table.remove(LOG, i) break end end
     local r = PLAN(true)
     r.outlook, r.advice = nil, nil
     ns.Core:CharData().routeTracker = { notesOpen = true }
