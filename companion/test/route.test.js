@@ -1076,24 +1076,34 @@ test('the level limit: +1, +2 (default), +3 or any; a complete quest is always h
     for _, cap in ipairs({ 1, 2, 3, 0, false }) do
       if cap then ns.Route:SetOption("levelCap", cap) else ns.Core:CharData() ; ns.db.routeOptions.levelCap = nil end
       local built = ns.Route:Build()
-      local lv = {}
-      for _, s in ipairs(built.stops) do if s.kind ~= "turnin" or s.complete then lv[#lv + 1] = s.lvl end end
+      -- (Above the limit by LATER_LEVELS at most: only on the way, "above", in a list of their own.)
+      local lv, above = {}, {}
+      for _, s in ipairs(built.stops) do
+        if s.kind ~= "turnin" or s.complete then
+          if s.onWay == "above" then above[#above + 1] = s.lvl else lv[#lv + 1] = s.lvl end
+        end
+      end
       table.sort(lv)
+      table.sort(above)
       a.list = a.list or {}
-      a.list[#a.list + 1] = { cap = tostring(cap), hard = built.excluded.hard or 0, grey = built.excluded.grey or 0, levels = lv,
+      a.list[#a.list + 1] = { cap = tostring(cap), hard = built.excluded.hard or 0, grey = built.excluded.grey or 0, levels = lv, above = above,
         done = (function() for _, s in ipairs(built.stops) do if s.id == "t3100" then return true end end return false end)() }
     end
     local r = PLAN(true)
     a.left = ns.Route:ExcludedText(r)
     RESULT = ns.Json.Encode(a)`);
   // Grey (35 and under at 45: the grey level) is a separate reason, as before; 36 is green.
+  // Quests in the log above the limit by 4 at most (LATER_LEVELS) are kept for the on-the-way
+  // pass ("above"); the level 50 one (+5) is too hard whatever the limit below +5.
   const [c1, c2, c3, any, byDefault] = out.list;
-  assert.deepEqual(c1, { cap: '1', hard: 5, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 50], done: true });
-  assert.deepEqual(c2, { cap: '2', hard: 3, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 50], done: true });
-  assert.deepEqual(c3, { cap: '3', hard: 2, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 50], done: true });
-  assert.deepEqual(any, { cap: '0', hard: 0, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 50], done: true });
-  assert.equal(byDefault.hard, 3, 'the default is +2');
-  assert.equal(out.left, 'Left out: 3 too hard for now, 1 grey.');
+  assert.deepEqual(c1, { cap: '1', hard: 1, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 50], above: [47, 47, 48, 49], done: true });
+  assert.deepEqual(c2, { cap: '2', hard: 1, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 50], above: [48, 49], done: true });
+  assert.deepEqual(c3, { cap: '3', hard: 1, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 50], above: [49], done: true });
+  assert.deepEqual(any, { cap: '0', hard: 0, grey: 1, levels: [36, 41, 44, 45, 45, 46, 46, 47, 47, 48, 49, 50, 50], above: [], done: true });
+  assert.equal(byDefault.hard, 1, 'the default is +2');
+  // The plan: the level 48 quest's objective is 400 yd from the level 46 one's (ON_WAY_YARDS):
+  // taken on the way ("above"); 49 (near, not worth it) and 50 are too hard, as before.
+  assert.equal(out.left, 'Left out: 2 too hard for now, 1 grey.');
 });
 
 test('the time model on fixed numbers: the work at each stop, a leg on foot, and the experience estimate', () => {
@@ -1225,7 +1235,7 @@ test('the level limit\'s button cycles +1, +2, +3, any; the diagnostics show the
     'Hardest quests: my level +2', 'Hardest quests: my level +3', 'Hardest quests: any level', 'Hardest quests: my level +1', 'Hardest quests: my level +2',
   ]);
   assert.equal(out.cap, 2);
-  assert.equal(out.hard, 3);
+  assert.equal(out.hard, 2, 'the level 48 quest taken on the way (400 yd from an objective of the plan)');
   assert.ok(out.worth.length >= 3);
   assert.match(out.worth[0], /^[opt]\d+ [\d.]+ xp\/min \(\d+ xp( est\.)?, [+-]\d+ levels, [\d.]+ min work\)$/);
 });

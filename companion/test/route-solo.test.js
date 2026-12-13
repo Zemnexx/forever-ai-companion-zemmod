@@ -48,7 +48,7 @@ const WORLD = `
 //   3107 Elite Six Long (24): within 100 yd, but 60 creatures: not worth it;
 //   3108 Elite Six Far (24): at (20, 80): not on the way;
 //   3109 Elite Six By The Givers (24): within 120 yd of the camp's pick-ups and
-//     hand-ins (50, 50), 370 yd from its objectives and 800 yd from the character: not on the way;
+//     hand-ins (50, 50), 520 yd or more from its objectives and 720 yd from the character: not on the way;
 //   3110 Green By The Givers (25, 5 below, not elite): the same places: a green
 //     quest's anchors are every stop of the plan, so it is.
 const ELITES = `
@@ -57,8 +57,8 @@ const ELITES = `
   QUEST(3106, "Elite Six", 24, 59, 52, 60, 52)
   QUEST(3107, "Elite Six Long", 24, 59, 48, 60, 48, 60)
   QUEST(3108, "Elite Six Far", 24, 20, 80, 21, 80)
-  QUEST(3109, "Elite Six By The Givers", 24, 50, 52, 51, 52)
-  QUEST(3110, "Green By The Givers", 25, 50, 53, 51, 53)
+  QUEST(3109, "Elite Six By The Givers", 24, 48, 52, 47, 52)
+  QUEST(3110, "Green By The Givers", 25, 48, 53, 47, 53)
   for _, id in ipairs({ 3102, 3104, 3106, 3107, 3108, 3109 }) do TAGS[id] = { tagID = 0, isElite = true } end
 `;
 
@@ -323,6 +323,6 @@ test('the AI is told which quests are on the way and why; the request marks them
   assert.ok(msg.includes('"onWay":"green"'));
   const sys = buildRouteSystem('en');
   assert.match(sys, /Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon"\. A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it/);
-  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\) or "dungeon" \(a dungeon quest\)/);
+  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a dungeon quest\) or "above"/);
   assert.match(sys, /raid and pvp: never planned/);
 });

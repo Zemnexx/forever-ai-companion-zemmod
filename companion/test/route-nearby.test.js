@@ -72,7 +72,7 @@ test('for later: quests 3-4 levels above from a giver close by are picked up, no
   assert.equal(en.p603, false, 'red (+5) is never offered');
   assert.equal(en.hard, 1, 'only the one not picked up counts as too hard');
   assert.match(en.sub, /For later: 3 levels above you/);
-  assert.match(en.details, /For later: 3 levels above you\. Picked up because you pass its quest giver; its objective is not planned until it is within your level limit\./);
+  assert.match(en.details, /For later: 3 levels above you\. Picked up because you pass its quest giver; until it is within your level limit, its objective is planned only when it is right where you are or next to your other objectives\./);
   assert.deepEqual(en.payload, ['p600', 'p601']);
   assert.equal(en.diag, 2);
   const es = run('esES');

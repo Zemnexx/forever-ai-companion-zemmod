@@ -48,13 +48,13 @@ const WORLD = `
 
 // Green quests around the camp by the character (level 25, 5 below, unless said):
 //   3101 Green A: every place within 60 yd of the camp's (giver 52.5, 51; creatures 55, 51): on the way, worth it;
-//   3102 Green B: within 280 yd of Green A's places, 320 yd or more from the camp's and the character: not on the way;
+//   3102 Green B: within 380 yd of Green A's places, 420 yd or more from the camp's and the character: not on the way;
 //   3103 Green Low (23, 7 below): Green A's places, but less experience: near, not worth it;
 //   3104 Green Far End: by the camp, handed in at (20, 50), 1,200 yd away: not on the way;
 //   3105 Green Far: at (20, 80): not on the way.
 const GREENS = `
   QUEST(3101, "Green A", 1440, 25, 52.5, 51, 55, 51)
-  QUEST(3102, "Green B", 1440, 25, 52.5, 58, 55, 58)
+  QUEST(3102, "Green B", 1440, 25, 52.5, 60.5, 55, 60.5)
   QUEST(3103, "Green Low", 1440, 23, 52.5, 51, 55, 51)
   QUEST(3104, "Green Far End", 1440, 25, 53, 51, 55, 51, 20, 50)
   QUEST(3105, "Green Far", 1440, 25, 20, 80)
@@ -89,7 +89,7 @@ test('by default a green quest is taken only on the way and when worth it: near 
   assert.equal(en.option, 0);
   assert.equal(en.line, 'green: option 0 (only on the way); taken: 0 you have, 0 by the floor, 1 on the way; near but not worth it: 1 (p3103); '
     + 'not near: 3 (p3102, p3104, p3105)');
-  assert.equal(en.whyB, 'green (-5, greens only on the way): not on the way (all its places within 300 yd of the plan\'s)');
+  assert.equal(en.whyB, 'green (-5, greens only on the way): not on the way (all its places within 400 yd of the plan\'s)');
   assert.equal(en.whyLow, 'green (-7, greens only on the way): on the way, but worth less per minute than the plan (or no room)');
   assert.equal(en.notes, 'Left out: 4 green, only taken on the way (option "Green quests").');
   assert.equal(en.beyond, false, '"Not in this route" counts no green the option leaves out');
