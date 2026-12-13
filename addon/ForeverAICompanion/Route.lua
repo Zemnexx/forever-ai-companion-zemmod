@@ -5832,6 +5832,13 @@ function Route.RepReason(gate, texts)
   gate = type(gate) == "table" and gate or {}
   if gate.hostile then return texts.ROUTE_WHY_REP_HOSTILE end
   local QH = ns.QuestHelp
+  -- Its giver (or hand-in NPC) is of a faction the character is Unfriendly or worse with.
+  if gate.giver or gate.ender then
+    local fname = QH and QH.FactionName and QH.FactionName(gate.faction) or ("#" .. tostring(gate.faction or "?"))
+    local now = QH and QH.StandingWord and QH.StandingWord(gate.have) or tostring(gate.have or "?")
+    local neutral = QH and QH.StandingWord and QH.StandingWord(0) or "0"
+    return string.format(gate.ender and texts.ROUTE_WHY_REP_ENDER or texts.ROUTE_WHY_REP_GIVER, tostring(gate.name or gate.npc or "?"), fname, now, neutral)
+  end
   local name = QH and QH.FactionName and QH.FactionName(gate.faction) or ("#" .. tostring(gate.faction or "?"))
   local word = QH and QH.StandingWord and QH.StandingWord(gate.need) or tostring(gate.need or "?")
   return string.format(gate.below and texts.ROUTE_WHY_REP_MAX or texts.ROUTE_WHY_REP_MIN, name, word)
@@ -5849,7 +5856,8 @@ function Route.RepLeftList(repLeft)
   local out = { n = #ids, list = {} }
   for i = 1, math.min(#ids, Route.REP_KEPT) do
     local g = repLeft[ids[i]]
-    out.list[i] = { q = ids[i], faction = g.faction, need = g.need, have = g.have, below = g.below, hostile = g.hostile }
+    out.list[i] = { q = ids[i], faction = g.faction, need = g.need, have = g.have, below = g.below, hostile = g.hostile,
+      giver = g.giver, ender = g.ender, name = g.name, npc = g.npc, base = g.base }
   end
   return out
 end
@@ -5858,8 +5866,9 @@ end
 -- REP_KEPT: id, faction, what it needs and what the character has) and the
 -- quests their givers didn't offer, still held (up to REP_KEPT: id, the
 -- giver's id, when): "left out: 2 (81855 Argent Dawn at least Friendly
--- (3000), have Neutral (1200); ...); not offered: 1 (81860 by 15000 at
--- 2026-12-13 10:00)", or nil.
+-- (3000), have Neutral (1200); 4101 giver Furze: Timbermaw Hold Hostile
+-- (-3500), its base); not offered: 1 (81860 by 15000 at 2026-12-13 10:00)",
+-- or nil.
 function Route.ReputationText(r)
   local QH = ns.QuestHelp
   local function standing(v)
@@ -5874,6 +5883,10 @@ function Route.ReputationText(r)
     for _, e in ipairs(type(rl.list) == "table" and rl.list or {}) do
       if e.hostile then
         items[#items + 1] = string.format("%d with a faction hostile to you", e.q)
+      elseif e.giver or e.ender then
+        local name = QH and QH.FactionName and QH.FactionName(e.faction) or ("#" .. tostring(e.faction))
+        items[#items + 1] = string.format("%d %s %s: %s %s, %s", e.q, e.ender and "ender" or "giver", tostring(e.name or e.npc), name,
+          standing(e.have), e.base and "its base" or "the game's")
       else
         local name = QH and QH.FactionName and QH.FactionName(e.faction) or ("#" .. tostring(e.faction))
         items[#items + 1] = string.format("%d %s %s %s, have %s", e.q, name, e.below and "below" or "at least", standing(e.need), standing(e.have))

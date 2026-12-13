@@ -2,7 +2,7 @@
 // window's fake frames (as send.test.js has them), a small world of zones
 // with positions in yards, a quest log, QuestieDB, flight points, the
 // hearthstone, the map waypoint and the invisible voice.
-export const ROUTE_FILES = ['Locale.lua', 'Json.lua', 'Collect.lua', 'QuestHelp.lua', 'Uplink.lua', 'Voice.lua', 'Live.lua',
+export const ROUTE_FILES = ['Locale.lua', 'Json.lua', 'Collect.lua', 'FactionData.lua', 'QuestHelp.lua', 'Uplink.lua', 'Voice.lua', 'Live.lua',
   'Chats.lua', 'Personas.lua', 'UI.lua', 'Button.lua', 'Notify.lua', 'Plugins.lua', 'FlightData.lua', 'GroundData.lua', 'Route.lua',
   'RouteUI.lua', 'Core.lua'];
 

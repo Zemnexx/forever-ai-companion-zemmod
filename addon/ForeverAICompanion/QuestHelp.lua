@@ -300,8 +300,9 @@ local function player(db)
   local _, _, raceId = UnitRace("player")
   local races, classes = db and db.enum.raceMaskById, db and db.enum.classKeys
   p.raceBit = type(races) == "table" and num(races[raceId]) or nil
-  local _, classToken = UnitClass("player")
+  local _, classToken, classId = UnitClass("player")
   p.classBit = type(classes) == "table" and num(classes[classToken]) or nil
+  p.raceId, p.classId = num(raceId), num(classId)
   local faction = UnitFactionGroup and UnitFactionGroup("player")
   p.faction = (faction == "Alliance" and "A") or (faction == "Horde" and "H") or nil
   p.completed, p.completedCount = completedSet()
@@ -479,7 +480,115 @@ function QuestHelp.FactionName(factionId)
     local ok, name = pcall(GetFactionInfoByID, factionId)
     if ok and type(name) == "string" and name ~= "" then return name end
   end
+  -- (A faction the game says nothing of: its name in the game's tables, FactionData.)
+  local fd = ns.FactionData
+  local f = type(fd) == "table" and type(fd.factions) == "table" and fd.factions[factionId]
+  if type(f) == "table" and type(f[1]) == "string" and f[1] ~= "" then return f[1] end
   return nil
+end
+
+-- The giver rule ---------------------------------------------------------------------
+-- An NPC of a faction with a reputation won't deal with a character
+-- Unfriendly or worse with it (a raw standing below 0): no quest from it, no
+-- hand-in to it. The NPC's faction template is QuestieDB's npc "factionID";
+-- FactionData (the game's FactionTemplate and Faction tables, made by
+-- companion/scripts/faction-data.js) says whose reputation it is. The
+-- standing is the game's when it gives one (repValue), else the faction's
+-- base for the character's race and class (QuestHelp.FactionBase). A
+-- template not in FactionData (a faction with no reputation) never refuses.
+
+-- A signed 32-bit half of a mask, as the table gives it, made unsigned.
+local function unsigned(v)
+  v = num(v) or 0
+  if v < 0 then v = v + 4294967296 end
+  return v
+end
+
+-- A faction's base reputation for a race and class (UnitRace's and
+-- UnitClass's third returns): the first of its entries that fits (a race
+-- fits when its bit is in the race mask, or the race mask is 0 and the class
+-- mask is not; a class fits when its bit is in the class mask, or the class
+-- mask is 0), else 0. nil for a faction FactionData doesn't have.
+function QuestHelp.FactionBase(faction, raceId, classId)
+  local fd = ns.FactionData
+  local f = type(fd) == "table" and type(fd.factions) == "table" and fd.factions[faction]
+  if type(f) ~= "table" then return nil end
+  raceId, classId = num(raceId), num(classId)
+  for i = 2, #f do
+    local e = f[i]
+    if type(e) == "table" then
+      local lo, hi, cls = unsigned(e[1]), unsigned(e[2]), unsigned(e[3])
+      local raceFits = false
+      if raceId and raceId >= 1 and raceId <= 64 then
+        if raceId <= 32 then raceFits = hasBit(lo, 2 ^ (raceId - 1)) else raceFits = hasBit(hi, 2 ^ (raceId - 33)) end
+      end
+      if not raceFits and lo == 0 and hi == 0 and cls ~= 0 then raceFits = true end
+      local classFits = cls == 0 or (classId ~= nil and classId >= 1 and classId <= 32 and hasBit(cls, 2 ^ (classId - 1))) or false
+      if raceFits and classFits then return num(e[4]) or 0 end
+    end
+  end
+  return 0
+end
+
+-- The character's race and class ids (UnitRace's, UnitClass's third returns).
+local function raceAndClass()
+  local raceId, classId
+  if UnitRace then
+    local ok, _, _, r = pcall(UnitRace, "player")
+    if ok then raceId = num(r) end
+  end
+  if UnitClass then
+    local ok, _, _, c = pcall(UnitClass, "player")
+    if ok then classId = num(c) end
+  end
+  return raceId, classId
+end
+
+-- Does NPC npc refuse the character for their reputation with its faction?
+-- { npc, faction, have, base (true: the faction's base, the game gave no
+-- standing) }, or nil.
+local function npcRefuses(db, npc, raceId, classId)
+  local fd = ns.FactionData
+  if type(fd) ~= "table" or type(fd.templates) ~= "table" then return nil end
+  local template = num(get(db.npc, npc, "factionID"))
+  local faction = template and fd.templates[template]
+  if not faction then return nil end
+  local have, base = repValue(faction), false
+  if have == nil then have, base = QuestHelp.FactionBase(faction, raceId, classId), true end
+  if num(have) and have < 0 then return { npc = npc, faction = faction, have = have, base = base } end
+  return nil
+end
+
+-- Every NPC of `npcs` refuses: the first one's refusal, with its name; nil
+-- when one deals with the character, or there is none.
+local function allRefuse(db, npcs, raceId, classId)
+  local first
+  for _, npc in ipairs(npcs) do
+    local r = npcRefuses(db, npc, raceId, classId)
+    if not r then return nil end
+    first = first or r
+  end
+  if first then
+    local name = get(db.npc, first.npc, "name")
+    first.name = type(name) == "string" and name or nil
+  end
+  return first
+end
+
+-- The NPCs of a quest's startedBy or finishedBy (group 1) that a character
+-- of faction ("A" / "H") can deal with by their side (friendlyToFaction),
+-- or nil when an object or an item also starts or ends it (not affected).
+local function questNpcs(db, by, faction)
+  if type(by) ~= "table" then return nil end
+  if next(list(by[2])) ~= nil or next(list(by[3])) ~= nil then return nil end
+  local out = {}
+  for _, npc in ipairs(list(by[1])) do
+    if num(npc) then
+      local friendly = get(db.npc, npc, "friendlyToFaction")
+      if type(friendly) ~= "string" or not faction or friendly:find(faction, 1, true) then out[#out + 1] = npc end
+    end
+  end
+  return #out > 0 and out or nil
 end
 
 -- A reputation a quest needs that the character does not have (QuestieDB's
@@ -508,7 +617,17 @@ end
 function QuestHelp.RepGate(id)
   local db = database()
   if not db or not num(id) then return nil end
-  return repGate(db, id, false)
+  local gate = repGate(db, id, false)
+  if gate then return gate end
+  -- Its enders (the giver rule): every one refuses the character.
+  local faction = UnitFactionGroup and select(2, pcall(UnitFactionGroup, "player"))
+  local side = (faction == "Alliance" and "A") or (faction == "Horde" and "H") or nil
+  local npcs = questNpcs(db, get(db.quest, id, "finishedBy"), side)
+  if not npcs then return nil end
+  local raceId, classId = raceAndClass()
+  local r = allRefuse(db, npcs, raceId, classId)
+  if r then r.ender = true end
+  return r
 end
 
 local function knowsSpell(id)
@@ -669,6 +788,19 @@ local CHECKS = {
     local pass = v ~= nil and v < (num(rep[2]) or 0)
     if not pass and c.p.repOut then c.p.repOut[c.id] = { faction = rep[1], need = num(rep[2]) or 0, have = v, below = true } end
     return pass, explain and string.format("faction %s below %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
+  end },
+  -- Every quest giver of it is of a reputation faction the character is
+  -- Unfriendly or worse with (the giver rule): none will offer it.
+  { key = "giverRep", run = function(c, explain)
+    local npcs = questNpcs(c.db, get(c.Q, c.id, "startedBy"), c.p.faction)
+    if not npcs then return true end
+    local r = allRefuse(c.db, npcs, c.p.raceId, c.p.classId)
+    if r then
+      r.giver = true
+      if c.p.repOut then c.p.repOut[c.id] = r end
+    end
+    return r == nil, explain and r and string.format("giver %s of faction %s at %s (%s)", tostring(r.name or r.npc), tostring(r.faction),
+      tostring(r.have), r.base and "its base" or "the game's") or nil
   end },
   { key = "hostileRep", run = function(c)
     local pass = not needsHostileRep(get(c.Q, c.id, "objectives"))

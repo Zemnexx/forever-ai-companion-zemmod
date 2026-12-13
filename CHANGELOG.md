@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.23.0 (addon 1.29.0)
+## 2.23.0 (addon 1.29.1)
 
 ### Changed
 
@@ -10,7 +10,16 @@
   - **The view says why.** The left-out line counts "need reputation" and "not offered by their giver", and a quest's reason says "needs reputation you don't have (Argent Dawn at least Friendly)" or "its giver didn't offer it to you when you were there (a requirement the data doesn't show, often reputation)".
   - `/ia datos`: a `reputation` line lists quests left out for reputation (faction, needed and have) and those learned as not offered.
 
-Tested against a stand-in only. Not covered: a quest giver of a faction you are Unfriendly or worse with, when Questie's data names no reputation requirement. Telling that needs a table of the game's factions the addon doesn't have, and such a giver opens no window to learn from.
+Tested against a stand-in only. A quest giver of a faction you are Unfriendly or worse with, when Questie's data names no reputation requirement, is covered in 1.29.1.
+
+### Fixed (addon 1.29.1, from the owner's example)
+
+- **A quest giver who won't deal with you is no longer a stop.** The route planned "Encroaching Corruption" from Furze, a Timbermaw Hold furbolg in Felwood, while the player had never met that faction. The game starts every character at -3500 with Timbermaw Hold, below Neutral, and its quest givers won't talk to you until you are Neutral. Questie's data names no reputation requirement on the quest, and the giver opens no window to learn from.
+  - **A table from the game's own faction data** (`FactionData.lua`, made from the FactionTemplate and Faction tables as wago.tools serves them for build 1.60.1.71346) tells the route which reputation faction each giver belongs to, and where each race and class starts with it.
+  - **The rule:** a quest is skipped when every one of its givers is of a reputation faction you are below Neutral with: your standing as the game reports it, or where your race and class start when you haven't met the faction. One giver who will deal with you is enough. A quest in your log whose every hand-in NPC is of such a faction is neither planned nor handed in.
+  - **The reason** reads "its giver Furze is of Timbermaw Hold, which is Hostile to you: it won't offer quests until you are Neutral". The `reputation` line in `/ia datos` lists these, and says whether the standing was the game's or the starting one.
+
+Tested against a stand-in only. To check in the game: `/ia datos` near Furze should list the quest under `reputation` with "its base". If it says "the game's" with a standing of 0, this client reports factions never met as Neutral, and the rule needs another look.
 
 ## 2.22.0 (addon 1.28.0)
 

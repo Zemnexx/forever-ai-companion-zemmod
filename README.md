@@ -168,7 +168,7 @@ The **AI Quest Route** button in the window's top bar (or `/ia route`) plans abo
 - **A small tracker** stays on screen with the current step and the next four. It has its own Plan and Skip controls, and you can move and lock it.
 - **Steps check themselves off** from what happens in the game, in any order. The current step sets the game's map waypoint, and "Show on map" points it at any other step.
 - **The order comes twice.** The addon orders the stops at once by itself. The AI is then asked for a better order with a short reason and directions for each step, and its answer is checked before it is shown: an order that gives clearly less experience per hour than the addon's own (a fifth less) is not used, a quest, place or flight point it invents is dropped, the order within a quest is repaired, and a flight you can take is put in if it left one out. If the AI does not answer, the addon's own order stays.
-- **Around your level, and only what you can do alone:** quests more than two levels above you are left out until you are closer (you can change the limit), and so are grey quests unless you turn them on. Raid and PvP quests are never planned. An elite quest only comes in when it is at least 4 levels below you, right where you are or next to objectives you are already doing, and worth the time; a dungeon quest only when you are in that dungeon or next to its objectives. Repeatable quests are skipped (an option, on by default; with it off, a repeatable quest is planned only the first time, while it still gives its experience); daily and weekly quests never. Profession quests whose work is crafting or gathering are left to you. Quests that need reputation you don't have are skipped, including those a quest giver doesn't offer you when you open its window. Handing in a quest you have completed always stays.
+- **Around your level, and only what you can do alone:** quests more than two levels above you are left out until you are closer (you can change the limit), and so are grey quests unless you turn them on. Raid and PvP quests are never planned. An elite quest only comes in when it is at least 4 levels below you, right where you are or next to objectives you are already doing, and worth the time; a dungeon quest only when you are in that dungeon or next to its objectives. Repeatable quests are skipped (an option, on by default; with it off, a repeatable quest is planned only the first time, while it still gives its experience); daily and weekly quests never. Profession quests whose work is crafting or gathering are left to you. Quests that need reputation you don't have are skipped, including those whose giver won't deal with you and those a quest giver doesn't offer you when you open its window. Handing in a quest you have completed always stays.
 - **The most experience for your time:** the route looks at every quest you can pick up on your continent (and on the other, see below), inside your level limit and options, wherever you stand, and estimates each one's time: the travel there (walking, mounted, flights) and its objectives. It then fills about two hours with the most experience per minute; a zone a flight away with several good quests can beat a few poor ones next to you. Lower content goes first when the value is close. A trip worth less than half the plan's experience per minute is left out once the plan has an hour of questing; a quest to hand in left out this way shows under "To hand in elsewhere". The view shows the estimate ("about 110 min, about 41,000 XP").
 - **Chains planned ahead:** when the route hands in a quest that opens a follow-up, the follow-up is planned right after it ("opens when ... is handed in"), up to two links deep.
 - **Across the sea when it pays:** the route also weighs the other continent's quests, and those in your log there. It takes a zeppelin or boat (or your hearthstone, when it is bound there and ready) when the work across is worth the trip, at most there and back. The crossing counts the way to the tower or dock, about 5 minutes of waiting and the ride, and is a step of its own that checks itself off when you land.
@@ -456,6 +456,7 @@ addon/ForeverAICompanion/   Addon (Lua 5.1, modern client, interface 16001)
   Plugins.lua               Other addons asking the app through this one (ForeverAICompanionAPI)
   FlightData.lua            The game's flight network for the route (generated: scripts/flight-data.js)
   GroundData.lua            Zone crossings and walking factors for the route (generated: scripts/ground-data.js)
+  FactionData.lua           The game's reputation factions, for quest givers that won't deal with you (generated: scripts/faction-data.js)
   Route.lua                 The quest route: stops, orders, check-offs, re-sorting, the map waypoint
   RouteUI.lua               The AI Quest Route view and the on-screen tracker
   Core.lua                  Events and /ia commands
@@ -499,6 +500,7 @@ companion/
   scripts/sync-armory.js    Copies the Armory addon in from its repository
   scripts/flight-data.js    Writes FlightData.lua from the game's flight tables (wago.tools)
   scripts/ground-data.js    Writes GroundData.lua from a checkout of Mapzeroth
+  scripts/faction-data.js   Writes FactionData.lua from the game's faction tables (wago.tools)
   test/                     Tests (they run the addon's real Lua)
 ```
 
@@ -592,12 +594,13 @@ Once `TRUSTED_KEYS` holds this fork's key, installed apps pick up every new rele
 3. Sign the exe. The signature covers its name, `VERSION`, size and SHA-256, so it can't be reused for another file or version. With a local key: `node scripts/sign.js release dist/ForeverAICompanion.exe --key <key.pem>`. With Key Vault: `node scripts/sign.js digest release dist/ForeverAICompanion.exe`, then `az keyvault key sign --vault-name <vault> --name faic-signing --algorithm ES256 --digest <digest>`, then `node scripts/sign.js attach release dist/ForeverAICompanion.exe <signature>`.
 4. On GitHub, **Releases → Draft a new release**, create the tag **`v` + the exact `VERSION`** (for example `v1.7.0`) and attach `dist/ForeverAICompanion.exe` and `dist/ForeverAICompanion.exe.sig` with those exact names. Don't mark it as a pre-release (pre-releases are not offered to players). The README's download link and the in-app updater always use the latest release.
 
-### Travel data
+### Game data
 
-The quest route prices travel from two generated files in the main addon. Rebuild them when Forever changes its flights or zones, then run the tests.
+The quest route works from three generated files in the main addon. Rebuild them when Forever changes its flights, zones or factions, then run the tests.
 
 - **`FlightData.lua`**: the flight points and the path of each direct flight, from the game's own tables (`TaxiNodes`, `TaxiPath`, `TaxiPathNode`) for WoW: Forever, as [wago.tools](https://wago.tools) serves them. `node scripts/flight-data.js [build]` (default 1.60.1.71309). A flight's time is its path's length at 30 yards per second; that matched 266 flight legs timed in the game to within 1%.
 - **`GroundData.lua`**: where zones connect on foot and how much longer than a straight line each zone's roads are, from [Mapzeroth](https://github.com/tr0tsky0/Mapzeroth) by tr0tsky (MIT license; its notice is kept in the file). `node scripts/ground-data.js <path to a Mapzeroth checkout>`.
+- **`FactionData.lua`**: which reputation faction each kind of NPC belongs to, and where each race and class starts with it, from the game's own tables (`FactionTemplate`, `Faction`) as wago.tools serves them. `node scripts/faction-data.js [build]` (default 1.60.1.71346), or `--from <folder>` with the tables already downloaded. The route uses it to skip a quest whose giver won't deal with you.
 
 ### Contributing
 
