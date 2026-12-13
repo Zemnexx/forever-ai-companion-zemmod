@@ -1196,6 +1196,9 @@ function Route:Build(yield)
   local excluded, stops, seen, excludedIds, professionSkipped = {}, {}, {}, {}, {}
   -- Elite and group quests left out as not easy: { [id] = levels above the character }.
   local notEasy = {}
+  -- Left out for a reputation ({ [id] = { faction, need, have, below, hostile } },
+  -- QuestHelp's rules) and because their giver didn't offer them ({ [id] = record }).
+  local repLeft, offerLeft = {}, {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
       professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by,
@@ -1226,6 +1229,12 @@ function Route:Build(yield)
     if q.failed then why = "failed"
     elseif not q.complete then why, way, hard = leftOutWhy(kind, grey, opts, q.level, level) end
     if hard then notEasy[id] = rel end
+    -- A reputation its giver or ender needs that the character has lost
+    -- (QuestHelp.RepGate): not planned, nor handed in, whatever it is.
+    if not why and ns.QuestHelp and ns.QuestHelp.RepGate then
+      local okGate, gate = pcall(ns.QuestHelp.RepGate, id)
+      if okGate and type(gate) == "table" then why, repLeft[id] = "rep", gate end
+    end
     -- A profession it cannot plan (Route:ProfessionBlock), unless it is complete.
     if not why and not q.complete then
       local need = self:ProfessionBlock(id, { header = q.header, goal = logGoal(q) })
@@ -1308,6 +1317,20 @@ function Route:Build(yield)
       end
     end
     yield()
+  end
+  -- The current zone's quests (and the log's zones') that the reputation
+  -- rules or a giver's refusal left out (QuestHelp:ForRoute): counted.
+  for id, gate in pairs(help and type(help.repOut) == "table" and help.repOut or {}) do
+    if num(id) and not log[id] and not completed(id) and not excludedIds[id] then
+      exclude("rep", id)
+      repLeft[id] = gate
+    end
+  end
+  for id, rec in pairs(help and type(help.offerOut) == "table" and help.offerOut or {}) do
+    if num(id) and not log[id] and not completed(id) and not excludedIds[id] then
+      exclude("notOffered", id)
+      offerLeft[id] = rec
+    end
   end
   -- What the quests in the log need (QuestHelp:Needs), for the shared work.
   local needs, here = {}, Route.Here()
@@ -1483,6 +1506,7 @@ function Route:Build(yield)
   local loading = not help and ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
     level = level, greenBelow = greenBelow, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats, notEasy = notEasy,
+    repLeft = repLeft, offerLeft = offerLeft,
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil }
@@ -5602,7 +5626,8 @@ function Route:NewPlan(built, yield, opts)
   local lb = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
     cap = num(self:Option("levelCap")) or 0, skipped = skipped, minutes = info.minutes, green = greenOf,
-    greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {} }
+    greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, repLeft = built.repLeft or {},
+    offerLeft = built.offerLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
   if not opts.dryRun then self.lastBuild = lb end
@@ -5615,6 +5640,7 @@ function Route:NewPlan(built, yield, opts)
     excluded = excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
     levelCap = num(self:Option("levelCap")) or 0,
     greenBelow = greens.below, greens = greens, onWayKinds = ways,
+    repLeft = Route.RepLeftList(built.repLeft),
     professionSkipped = built.professionSkipped,
     chainLeftOut = built.chainLeftOut,
     horizon = horizon, speed = speed, riding = riding,
@@ -5796,6 +5822,79 @@ function Route.AboveReason(rel, cap, texts)
   return string.format(texts.ROUTE_WHY_ABOVE, num(rel) or 0, num(cap) or 0)
 end
 
+-- Why a quest needs a reputation the character does not have, in `texts`
+-- (L; ns.Locales.en for the diagnostics): gate = { faction, need, have,
+-- below, hostile } (QuestHelp's rules). "needs reputation you don't have
+-- (Argent Dawn at least Friendly)", the faction's name and the game's word
+-- for the standing where known.
+function Route.RepReason(gate, texts)
+  texts = texts or L
+  gate = type(gate) == "table" and gate or {}
+  if gate.hostile then return texts.ROUTE_WHY_REP_HOSTILE end
+  local QH = ns.QuestHelp
+  local name = QH and QH.FactionName and QH.FactionName(gate.faction) or ("#" .. tostring(gate.faction or "?"))
+  local word = QH and QH.StandingWord and QH.StandingWord(gate.need) or tostring(gate.need or "?")
+  return string.format(gate.below and texts.ROUTE_WHY_REP_MAX or texts.ROUTE_WHY_REP_MIN, name, word)
+end
+
+-- The quests a plan left out for reputation, for the diagnostics: { n, list
+-- = up to REP_KEPT of { q, faction, need, have, below, hostile } }, or nil.
+Route.REP_KEPT = 5
+function Route.RepLeftList(repLeft)
+  if type(repLeft) ~= "table" then return nil end
+  local ids = {}
+  for q in pairs(repLeft) do if num(q) then ids[#ids + 1] = q end end
+  if #ids == 0 then return nil end
+  table.sort(ids)
+  local out = { n = #ids, list = {} }
+  for i = 1, math.min(#ids, Route.REP_KEPT) do
+    local g = repLeft[ids[i]]
+    out.list[i] = { q = ids[i], faction = g.faction, need = g.need, have = g.have, below = g.below, hostile = g.hostile }
+  end
+  return out
+end
+
+-- For the diagnostics: the quests the plan left out for reputation (up to
+-- REP_KEPT: id, faction, what it needs and what the character has) and the
+-- quests their givers didn't offer, still held (up to REP_KEPT: id, the
+-- giver's id, when): "left out: 2 (81855 Argent Dawn at least Friendly
+-- (3000), have Neutral (1200); ...); not offered: 1 (81860 by 15000 at
+-- 2026-12-13 10:00)", or nil.
+function Route.ReputationText(r)
+  local QH = ns.QuestHelp
+  local function standing(v)
+    if not num(v) then return "none" end
+    local word = QH and QH.StandingWord and QH.StandingWord(v)
+    return word and word ~= tostring(v) and string.format("%s (%d)", word, v) or tostring(v)
+  end
+  local parts = {}
+  local rl = type(r) == "table" and r.repLeft or nil
+  if type(rl) == "table" and num(rl.n) then
+    local items = {}
+    for _, e in ipairs(type(rl.list) == "table" and rl.list or {}) do
+      if e.hostile then
+        items[#items + 1] = string.format("%d with a faction hostile to you", e.q)
+      else
+        local name = QH and QH.FactionName and QH.FactionName(e.faction) or ("#" .. tostring(e.faction))
+        items[#items + 1] = string.format("%d %s %s %s, have %s", e.q, name, e.below and "below" or "at least", standing(e.need), standing(e.have))
+      end
+    end
+    parts[#parts + 1] = string.format("left out: %d%s%s", rl.n, #items > 0 and (" (" .. table.concat(items, "; ")) or "",
+      #items > 0 and ((rl.n > #items and "; ...)") or ")") or "")
+  end
+  local no = QH and QH.NotOfferedList and QH.NotOfferedList() or {}
+  if #no > 0 then
+    local items = {}
+    for i = 1, math.min(#no, Route.REP_KEPT) do
+      local e = no[i]
+      items[i] = string.format("%d by %s at %s", e.q, tostring(e.npc), date and date("%Y-%m-%d %H:%M", e.at) or tostring(e.at))
+    end
+    parts[#parts + 1] = string.format("not offered: %d (%s%s)", #no, table.concat(items, "; "), #no > #items and "; ..." or "")
+  end
+  if #parts == 0 then return nil end
+  return table.concat(parts, "; ")
+end
+
 -- "2 levels below you", "1 level above you", "your level" (rel: levels above the character).
 function Route.LevelsText(rel, texts)
   texts = texts or L
@@ -5817,6 +5916,8 @@ function Route:RouteReason(r, id, rel)
   if why == "hard" then return string.format("level limit (+%d, limit +%d)", rel or 0, lb.cap or 0) end
   if why == "failed" then return "failed" end
   if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en) end
+  if why == "rep" then return Route.RepReason(lb.repLeft and lb.repLeft[id], en) end
+  if why == "notOffered" then return en.ROUTE_WHY_NOT_OFFERED end
   if why then return why .. " (option off)" end
   local s
   for _, st in ipairs(lb.stops or {}) do
@@ -8165,11 +8266,11 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  pvp = "ROUTE_EX_PVP", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
+  pvp = "ROUTE_EX_PVP", rep = "ROUTE_EX_REP", notOffered = "ROUTE_EX_NOT_OFFERED", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
   weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
   failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat", "daily",
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "rep", "notOffered", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat", "daily",
   "weekly", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
@@ -8982,6 +9083,8 @@ function Route:Diagnostics()
   local skip = self:Option("repeatables") and true or false
   d.repeatable = string.format("option %s (%s); %s", skip and "on" or "off", skip and "every repeatable quest skipped" or "first times planned",
     ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or "none found")
+  -- Reputation: the quests the plan left out for it, and those their givers didn't offer.
+  d.reputation = Route.ReputationText(r)
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)

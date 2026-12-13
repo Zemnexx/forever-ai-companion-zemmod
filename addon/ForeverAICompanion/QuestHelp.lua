@@ -294,7 +294,9 @@ local function continentNames()
 end
 
 local function player(db)
-  local p = { level = UnitLevel("player") or 1 }
+  -- (repOut, offerOut: the quests the reputation rules and the givers'
+  -- refusals left out, read by the route.)
+  local p = { level = UnitLevel("player") or 1, repOut = {}, offerOut = {} }
   local _, _, raceId = UnitRace("player")
   local races, classes = db and db.enum.raceMaskById, db and db.enum.classKeys
   p.raceBit = type(races) == "table" and num(races[raceId]) or nil
@@ -450,6 +452,65 @@ local function needsHostileRep(objectives)
   return false
 end
 
+-- Reputation, in words for the player ----------------------------------------------
+-- The standing a reputation value is in (1 Hated ... 8 Exalted), by the
+-- game's thresholds; and its word, the game's FACTION_STANDING_LABELn.
+QuestHelp.STANDING_AT = { -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }
+function QuestHelp.StandingOf(value)
+  local v = num(value)
+  if not v then return nil end
+  local at = 1
+  for i, min in ipairs(QuestHelp.STANDING_AT) do if v >= min then at = i end end
+  return at
+end
+function QuestHelp.StandingWord(value)
+  local n = QuestHelp.StandingOf(value)
+  local word = n and _G and _G["FACTION_STANDING_LABEL" .. n]
+  if type(word) == "string" and word ~= "" then return word end
+  return value ~= nil and tostring(value) or nil
+end
+function QuestHelp.FactionName(factionId)
+  if not num(factionId) then return nil end
+  if C_Reputation and C_Reputation.GetFactionDataByID then
+    local ok, d = pcall(C_Reputation.GetFactionDataByID, factionId)
+    if ok and type(d) == "table" and type(d.name) == "string" and d.name ~= "" then return d.name end
+  end
+  if GetFactionInfoByID then
+    local ok, name = pcall(GetFactionInfoByID, factionId)
+    if ok and type(name) == "string" and name ~= "" then return name end
+  end
+  return nil
+end
+
+-- A reputation a quest needs that the character does not have (QuestieDB's
+-- requiredMinRep / requiredMaxRep): { faction, need, have, below (true for
+-- a maximum) }, or nil. unknownFails: a standing the game doesn't give
+-- counts as not having it (the quests to pick up); else it is no reason
+-- (a quest in the log: never left out on doubt).
+local function repGate(db, id, unknownFails)
+  local minRep = get(db.quest, id, "requiredMinRep")
+  if pairSet(minRep) then
+    local v = repValue(minRep[1])
+    local need = num(minRep[2]) or 0
+    if (v == nil and unknownFails) or (v ~= nil and v < need) then return { faction = minRep[1], need = need, have = v } end
+  end
+  local maxRep = get(db.quest, id, "requiredMaxRep")
+  if pairSet(maxRep) then
+    local v = repValue(maxRep[1])
+    local need = num(maxRep[2]) or 0
+    if (v == nil and unknownFails) or (v ~= nil and v >= need) then return { faction = maxRep[1], need = need, have = v, below = true } end
+  end
+  return nil
+end
+
+-- For a quest in the log (Route:Build): a reputation its quest giver or
+-- ender needs that the character has lost, or nil (unknown standing: none).
+function QuestHelp.RepGate(id)
+  local db = database()
+  if not db or not num(id) then return nil end
+  return repGate(db, id, false)
+end
+
 local function knowsSpell(id)
   if IsPlayerSpell then return IsPlayerSpell(id) and true or false end
   if IsSpellKnown then return IsSpellKnown(id) and true or false end
@@ -591,24 +652,42 @@ local CHECKS = {
     local q = num(get(c.Q, c.id, "availableUntilCompleted")) or 0
     return not (q ~= 0 and c.p.completed[q]), explain and q ~= 0 and ("until " .. idsText({ q }, c.p)) or nil
   end },
+  -- (A quest left out for reputation is kept in p.repOut, for the route's
+  -- count and its reasons: Route:Build.)
   { key = "minRep", run = function(c, explain)
     local rep = get(c.Q, c.id, "requiredMinRep")
     if not pairSet(rep) then return true end
     local v = repValue(rep[1])
-    return v ~= nil and v >= (num(rep[2]) or 0), explain and string.format("faction %s at least %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
+    local pass = v ~= nil and v >= (num(rep[2]) or 0)
+    if not pass and c.p.repOut then c.p.repOut[c.id] = { faction = rep[1], need = num(rep[2]) or 0, have = v } end
+    return pass, explain and string.format("faction %s at least %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
   end },
   { key = "maxRep", run = function(c, explain)
     local rep = get(c.Q, c.id, "requiredMaxRep")
     if not pairSet(rep) then return true end
     local v = repValue(rep[1])
-    return v ~= nil and v < (num(rep[2]) or 0), explain and string.format("faction %s below %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
+    local pass = v ~= nil and v < (num(rep[2]) or 0)
+    if not pass and c.p.repOut then c.p.repOut[c.id] = { faction = rep[1], need = num(rep[2]) or 0, have = v, below = true } end
+    return pass, explain and string.format("faction %s below %s, have %s", tostring(rep[1]), tostring(rep[2]), tostring(v)) or nil
   end },
-  { key = "hostileRep", run = function(c) return not needsHostileRep(get(c.Q, c.id, "objectives")), "reputation with a hostile faction" end },
+  { key = "hostileRep", run = function(c)
+    local pass = not needsHostileRep(get(c.Q, c.id, "objectives"))
+    if not pass and c.p.repOut then c.p.repOut[c.id] = { hostile = true } end
+    return pass, "reputation with a hostile faction"
+  end },
   { key = "requiredSpell", run = function(c, explain)
     local spell = num(get(c.Q, c.id, "requiredSpell")) or 0
     if spell == 0 then return true end
     local known = knowsSpell(abs(spell))
     return known ~= nil and known == (spell > 0), explain and ("spell " .. spell .. (known == nil and " (unknown)" or (known and " known" or " not known"))) or nil
+  end },
+  -- Its giver did not offer it when the character was there (learned from
+  -- the game: QuestHelp:NoteOffered), and nothing changed since.
+  { key = "notOffered", run = function(c, explain)
+    if c.p.ignoreOffered then return true end
+    local rec = QuestHelp.NotOffered(c.id, c.p)
+    if rec and c.p.offerOut then c.p.offerOut[c.id] = rec end
+    return rec == nil, explain and rec and string.format("its giver (%s) didn't offer it on %s", tostring(rec.npc), date and date("%Y-%m-%d %H:%M", rec.at) or tostring(rec.at)) or nil
   end },
   { key = "questie", run = function(c) return not (c.p.gate and not c.p.gate(c.id)), "Questie hides it" end },
   { key = "name", run = function(c)
@@ -1090,7 +1169,7 @@ if runner then
   runner:SetScript("OnEvent", function(_, event)
     -- A quest giver's window: the quests that come round again are noted (QuestHelp.Repeatable).
     if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
-      local ok, err = pcall(QuestHelp.NoteOffered, QuestHelp)
+      local ok, err = pcall(QuestHelp.NoteOffered, QuestHelp, event)
       if not ok then QuestHelp.lastError = tostring(err) end
       return
     end
@@ -1272,12 +1351,164 @@ local function seenStore(create)
   return s
 end
 
--- A quest giver's window is open (GOSSIP_SHOW, QUEST_GREETING): the quests it
--- offers or takes back that come round again are noted, daily or weekly
--- when its frequency says so. Returns how many were new.
-function QuestHelp:NoteOffered()
+-- Quests a giver did not offer ---------------------------------------------------------
+-- A quest the route thinks the character can pick up (available()) that its
+-- giver's window does not list was held back by something the data doesn't
+-- show (a reputation, often). Kept per character (questsNotOffered: { [id] =
+-- { npc, level, rep, at } }) and left out of the route until the level or
+-- the reputations change (QuestHelp.RepPrint), or NOT_OFFERED_SECONDS pass:
+-- the player can pass the giver again. A quest the window lists drops its
+-- record. (QUEST_DETAIL is not used: it also opens for one quest picked in
+-- a gossip list, and would make the others look not offered. A giver the
+-- character can't talk to, Unfriendly or worse, opens no window: nothing
+-- is learned there.)
+QuestHelp.NOT_OFFERED_KEPT = 100
+QuestHelp.NOT_OFFERED_SECONDS = 24 * 3600
+
+local function offeredStore(create)
+  local data = ns.Core and ns.Core.CharData and ns.Core:CharData()
+  if type(data) ~= "table" then return nil end
+  if type(data.questsNotOffered) ~= "table" then
+    if not create then return nil end
+    data.questsNotOffered = {}
+  end
+  return data.questsNotOffered
+end
+
+-- A cheap fingerprint of the character's reputations: how many rows the
+-- reputation list shows and the sum of their values ("12:45210"). Any
+-- reputation gained or lost changes it (folding a header too: a quest then
+-- comes back early). false when the game gives no list.
+function QuestHelp.RepPrint()
+  local n, sum = 0, 0
+  if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+    local ok, count = pcall(C_Reputation.GetNumFactions)
+    for i = 1, ok and num(count) or 0 do
+      local okD, d = pcall(C_Reputation.GetFactionDataByIndex, i)
+      if okD and type(d) == "table" and num(d.currentStanding) then n, sum = n + 1, sum + d.currentStanding end
+    end
+  elseif GetNumFactions and GetFactionInfo then
+    local ok, count = pcall(GetNumFactions)
+    for i = 1, ok and num(count) or 0 do
+      local okF, _, _, _, _, _, value = pcall(GetFactionInfo, i)
+      if okF and num(value) then n, sum = n + 1, sum + value end
+    end
+  else
+    return false
+  end
+  return string.format("%d:%d", n, sum)
+end
+
+local function clock() return time and time() or 0 end
+
+-- The record that quest `id`'s giver did not offer it, while it still
+-- holds (same level, same reputations, within NOT_OFFERED_SECONDS), or nil;
+-- one that no longer holds is dropped. p: player() (its level, and the
+-- fingerprint worked out once for it).
+function QuestHelp.NotOffered(id, p)
+  local store = offeredStore(false)
+  local rec = store and store[id]
+  if type(rec) ~= "table" then return nil end
+  local level = p and p.level or characterLevel()
+  local fp
+  if p then
+    if p.repPrint == nil then p.repPrint = QuestHelp.RepPrint() end
+    fp = p.repPrint
+  else
+    fp = QuestHelp.RepPrint()
+  end
+  if rec.level ~= level or (rec.rep or false) ~= (fp or false) or clock() - (num(rec.at) or 0) >= QuestHelp.NOT_OFFERED_SECONDS then
+    store[id] = nil
+    return nil
+  end
+  return rec
+end
+
+-- The NPC (or object) whose window is open: "npc" or "object", and its id
+-- (UnitGUID("npc"): Creature-0-server-instance-zone-ID-spawn).
+local function windowGiver()
+  if not UnitGUID then return nil end
+  local ok, guid = pcall(UnitGUID, "npc")
+  if not ok or type(guid) ~= "string" then return nil end
+  local parts = {}
+  for part in guid:gmatch("[^-]+") do parts[#parts + 1] = part end
+  local id = tonumber(parts[6])
+  if not id then return nil end
+  if parts[1] == "GameObject" then return "object", id end
+  if parts[1] == "Creature" or parts[1] == "Vehicle" then return "npc", id end
+  return nil
+end
+QuestHelp.WindowGiver = windowGiver
+
+-- The giver's window lists `offered` ({ [id] = true }): the quests QuestieDB
+-- says it starts (its questStarts, else the current zone's quests it gives)
+-- that the route thinks the character can pick up, not grey, and that the
+-- window does not list are recorded; those it lists lose any record.
+-- Returns how many were recorded.
+function QuestHelp:LearnNotOffered(offered)
+  local kind, giver = windowGiver()
+  local db = index and database()
+  if not (kind and db) then return 0 end
+  local store = offeredStore(true)
+  if not store then return 0 end
+  for q in pairs(offered) do store[q] = nil end
+  local p = player(db)
+  if not p.completed then return 0 end
+  p.ignoreOffered, p.keepGrey = true, false
+  p.area = currentArea(p)
+  local entity = kind == "object" and db.object or db.npc
+  local ids, seen = {}, {}
+  for _, q in ipairs(list(get(entity, giver, "questStarts"))) do
+    if num(q) and not seen[q] then seen[q] = true; ids[#ids + 1] = q end
+  end
+  if #ids == 0 then
+    for _, q in ipairs(p.area and index.byArea[p.area] or {}) do
+      local by = get(db.quest, q, "startedBy")
+      for _, e in ipairs(type(by) == "table" and list(by[kind == "object" and 2 or 1]) or {}) do
+        if e == giver and not seen[q] then seen[q] = true; ids[#ids + 1] = q end
+      end
+    end
+  end
+  local n = 0
+  for _, q in ipairs(ids) do
+    if not offered[q] and not p.log[q] and not p.completed[q] and available(db, q, p, p.area) then
+      if p.repPrint == nil then p.repPrint = QuestHelp.RepPrint() end
+      store[q] = { npc = giver, level = p.level, rep = p.repPrint, at = clock() }
+      n = n + 1
+    end
+  end
+  -- (At most NOT_OFFERED_KEPT: the oldest go.)
+  local all = {}
+  for q, rec in pairs(store) do if type(rec) == "table" then all[#all + 1] = { q = q, at = num(rec.at) or 0 } end end
+  if #all > self.NOT_OFFERED_KEPT then
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.q < b.q end)
+    for i = 1, #all - self.NOT_OFFERED_KEPT do store[all[i].q] = nil end
+  end
+  return n
+end
+
+-- The records still holding, newest first: { { q, npc, at } }, for the diagnostics.
+function QuestHelp.NotOfferedList()
+  local store = offeredStore(false)
+  local out = {}
+  for q in pairs(store or {}) do
+    local rec = num(q) and QuestHelp.NotOffered(q)
+    if rec then out[#out + 1] = { q = q, npc = rec.npc, at = rec.at } end
+  end
+  table.sort(out, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.q < b.q end)
+  return out
+end
+
+-- A quest giver's window is open (GOSSIP_SHOW, QUEST_GREETING: the event,
+-- nil to read both): the quests it offers or takes back that come round
+-- again are noted (QuestHelp.Repeatable), and the quests it does not offer
+-- are learned (QuestHelp:LearnNotOffered) when the window's list could be
+-- read whole. Returns how many repeatable quests were new.
+function QuestHelp:NoteOffered(event)
   local added = 0
+  local offered, answered = {}, false
   local function note(id, repeatable, frequency)
+    if num(id) then offered[id] = true end
     local as = recurring(frequency) or (repeatable == true and "repeatable") or nil
     if not (num(id) and id > 0) or not as then return end
     local store = seenStore(true)
@@ -1293,23 +1524,27 @@ function QuestHelp:NoteOffered()
     store.n = (num(store.n) or 0) + 1
     added = added + 1
   end
-  if C_GossipInfo then
-    for _, fn in ipairs({ C_GossipInfo.GetAvailableQuests, C_GossipInfo.GetActiveQuests }) do
+  if event ~= "QUEST_GREETING" and C_GossipInfo then
+    for k, fn in ipairs({ C_GossipInfo.GetAvailableQuests, C_GossipInfo.GetActiveQuests }) do
       if type(fn) == "function" then
         local ok, quests = pcall(fn)
+        if k == 1 and ok and type(quests) == "table" then answered = true end
         for _, q in ipairs(ok and type(quests) == "table" and quests or {}) do
           if type(q) == "table" then note(q.questID, q.repeatable, q.frequency) end
         end
       end
     end
   end
-  if GetNumAvailableQuests and GetAvailableQuestInfo then
+  if event ~= "GOSSIP_SHOW" and GetNumAvailableQuests and GetAvailableQuestInfo then
     local ok, n = pcall(GetNumAvailableQuests)
+    local whole = ok and num(n) ~= nil
     for i = 1, ok and num(n) or 0 do
       local okInfo, _, frequency, repeatable, _, id = pcall(GetAvailableQuestInfo, i)
-      if okInfo then note(id, repeatable, frequency) end
+      if okInfo and num(id) then note(id, repeatable, frequency) else whole = false end
     end
+    if event == "QUEST_GREETING" then answered = whole end
   end
+  if event and answered then self:LearnNotOffered(offered) end
   return added
 end
 
@@ -1834,7 +2069,7 @@ function QuestHelp:ForRoute(yield, hereOnly)
     finishers[id] = finisher(db, id)
     yield()
   end
-  return { zones = zones, finishers = finishers }
+  return { zones = zones, finishers = finishers, repOut = p.repOut, offerOut = p.offerOut }
 end
 
 -- The quests to pick up in the current zone only (as ForRoute reads them,

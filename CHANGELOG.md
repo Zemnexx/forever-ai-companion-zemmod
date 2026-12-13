@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.23.0 (addon 1.29.0)
+
+### Changed
+
+- **Quests that need reputation you don't have are skipped.** Questie's data already kept such quests out of the quests to pick up; some still got into the route.
+  - **Quests already in your log:** a quest whose requirement you no longer meet is neither planned nor handed in. A faction the game says nothing about never leaves a quest of your log out.
+  - **Learned from the game.** Some of Forever's own quests have reputation gates (or other requirements) Questie's data doesn't know. When you open a quest giver's window, the addon compares the quests the giver offers you with those the route expected there. A quest the giver doesn't offer is left out until your level or your reputation changes, or a day passes, and the chat's list of quests to pick up leaves it out too.
+  - **The view says why.** The left-out line counts "need reputation" and "not offered by their giver", and a quest's reason says "needs reputation you don't have (Argent Dawn at least Friendly)" or "its giver didn't offer it to you when you were there (a requirement the data doesn't show, often reputation)".
+  - `/ia datos`: a `reputation` line lists quests left out for reputation (faction, needed and have) and those learned as not offered.
+
+Tested against a stand-in only. Not covered: a quest giver of a faction you are Unfriendly or worse with, when Questie's data names no reputation requirement. Telling that needs a table of the game's factions the addon doesn't have, and such a giver opens no window to learn from.
+
 ## 2.22.0 (addon 1.28.0)
 
 ### Added
