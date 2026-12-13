@@ -1406,17 +1406,30 @@ function QuestHelp.RepeatableText()
   return text .. string.format("; %d seen at quest givers", seen)
 end
 
+-- The route's option "Skip repeatable quests" (Route:Option("repeatables"),
+-- on by default): every repeatable quest left out, its first time too.
+function QuestHelp.SkipRepeatables()
+  local R = ns.Route
+  if R and type(R.Option) == "function" then
+    local ok, v = pcall(R.Option, R, "repeatables")
+    if ok and v ~= nil then return v and true or false end
+  end
+  return true
+end
+
 -- What kind of quest it is, for the route: "daily", "weekly", "repeat",
--- "pvp", "raid", "dungeon", "group", "elite", or nil for a normal one. The
--- repeat kinds first (QuestHelp.Repeatable: never planned, whatever else it
--- is; a repeatable quest's first time is no kind of its own; inLog: { frequency,
--- xp } for a quest in the log), then the game's quest tag (it knows the
--- quests in the log, and may know others), then a battleground's quest
--- (pvp), then the tag's elite flag and the quest log's suggested group
--- size, then Questie's own checks when Questie is loaded.
+-- "repeatable", "pvp", "raid", "dungeon", "group", "elite", or nil for a
+-- normal one. The repeat kinds first (QuestHelp.Repeatable: never planned,
+-- whatever else it is; a repeatable quest's first time is "repeatable" with
+-- the route's option "Skip repeatable quests" on, else no kind of its own;
+-- inLog: { frequency, xp } for a quest in the log), then the game's quest
+-- tag (it knows the quests in the log, and may know others), then a
+-- battleground's quest (pvp), then the tag's elite flag and the quest log's
+-- suggested group size, then Questie's own checks when Questie is loaded.
 function QuestHelp.Kind(id, suggestedGroup, inLog)
   local as = QuestHelp.Repeatable(id, inLog)
   if as == "daily" or as == "weekly" or as == "repeat" then return as end
+  if as == "first time" and QuestHelp.SkipRepeatables() then return "repeatable" end
   local elite = false
   if C_QuestLog and C_QuestLog.GetQuestTagInfo then
     local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)

@@ -111,6 +111,8 @@ const SEA = `
 
 test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and pull no crossing; the first times are planned, the repeats handed in by them', () => {
   const run = (all) => json(`
+    -- (First times planned: the option "Skip repeatable quests" off.)
+    ns.Route:SetOption("repeatables", false)
     BLOODMAGE(${all})
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
@@ -129,7 +131,7 @@ test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and
   assert.deepEqual(repeats.repeats, [false, false]);
   assert.deepEqual(repeats.built, [0, false], '0 experience, not an estimate');
   assert.ok(!repeats.worth.some((l) => /^t258[26] /.test(l)), repeats.worth.join('\n'));
-  assert.match(repeats.line, /^2 found: 2582 repeat \(questiedb\), 2586 repeat \(questiedb\); 0 seen at quest givers$/);
+  assert.match(repeats.line, /^option off \(first times planned\); 2 found: 2582 repeat \(questiedb\), 2586 repeat \(questiedb\); 0 seen at quest givers$/);
   const all = run(true);
   assert.equal(all.cross, 1, 'the first times are worth the crossing');
   assert.deepEqual(all.firsts, [true, true, true]);
@@ -137,7 +139,7 @@ test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and
   assert.deepEqual(all.t2582, [0, false, 0]);
   assert.equal(all.stv, 3 * 4700, 'Zones ahead counts the first times\' experience only');
   assert.equal(all.excluded.repeat, undefined, 'complete: handed in, not left out');
-  assert.match(all.line, /^5 found: 2582 repeat \(questiedb\), 2586 repeat \(questiedb\), 2583 first time \(questiedb\), 2601 first time \(questiedb\), 2603 first time \(questiedb\); 0 seen at quest givers$/);
+  assert.match(all.line, /^option off \(first times planned\); 5 found: 2582 repeat \(questiedb\), 2586 repeat \(questiedb\), 2583 first time \(questiedb\), 2601 first time \(questiedb\), 2603 first time \(questiedb\); 0 seen at quest givers$/);
 });
 
 test('the game\'s 0 experience is 0 below the level cap; at the cap, where every quest says 0, the estimate stays', () => {

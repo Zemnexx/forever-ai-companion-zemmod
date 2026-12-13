@@ -314,6 +314,10 @@ function RouteUI:BuildView()
   K.tooltip(greenBelow, L.ROUTE_OPT_GREEN_TITLE, L.ROUTE_OPT_GREEN_TIP)
   local hints = option("hints", L.ROUTE_OPT_HINTS)
   hints:SetPoint("TOPLEFT", 0, -72)
+  -- Every repeatable quest left out, its first time too (Route.DEFAULTS.repeatables: on).
+  local repeatables = option("repeatables", L.ROUTE_OPT_REPEATABLES)
+  repeatables:SetPoint("TOPLEFT", 250, -72)
+  K.tooltip(repeatables, L.ROUTE_OPT_REPEATABLES, L.ROUTE_OPT_REPEATABLES_TIP)
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
   professions:SetPoint("TOPLEFT", 0, -96)
 
@@ -341,7 +345,7 @@ function RouteUI:BuildView()
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
-    greenBelow = greenBelow, hints = hints, professions = professions,
+    greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables,
   }
   self.rows = {}
   self:PlaceSteps(notesToggle)
@@ -575,6 +579,7 @@ function RouteUI:RefreshView()
   p.resort:SetChecked(Route:Option("resort"))
   p.hints:SetChecked(Route:Option("hints"))
   p.professions:SetChecked(Route:Option("professions"))
+  p.repeatables:SetChecked(Route:Option("repeatables"))
   p.levelCap:SetText(RouteUI.LevelCapText())
   p.greenBelow:SetText(RouteUI.GreenBelowText())
   p.lock:SetChecked(trackerStore().locked and true or false)

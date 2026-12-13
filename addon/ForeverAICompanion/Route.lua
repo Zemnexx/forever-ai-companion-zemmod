@@ -64,7 +64,15 @@ Route.HOW_MAX = 220         -- characters of a step's "how to get there"
 Route.ADVICE_MAX = 320      -- characters of the advice
 
 Route.DEFAULTS = { grey = false, waypoint = true, tracker = true, resort = true, levelCap = 2, hints = true,
-  professions = true, greenBelow = 0 }
+  professions = true, greenBelow = 0, repeatables = true }
+
+-- "Skip repeatable quests" (repeatables, on by default): every repeatable
+-- quest is left out (QuestHelp.Kind's "repeatable"), its first time too;
+-- off, a first time is planned like any other quest. Either way a repeat
+-- (done before), a daily and a weekly quest are left out, and a complete
+-- repeatable quest in the log is handed in. (Some repeatable quests are
+-- handed in at the giver without being accepted first: a pick-up planned
+-- for one is a stop the player never makes.)
 
 -- The hardest quests in the route: this many levels above the character at
 -- most (0 = any level). A complete quest is always handed in, whatever its level.
@@ -5765,7 +5773,8 @@ local NEARBY_NOT_EXPECTED = { minLevel = true, maxLevel = true, race = true, cla
 -- the levels above the character of one that is not easy, below it < 0),
 -- dungeon quests only on the way. nil for a normal quest.
 local KIND_WHY = { elite = "ROUTE_WHY_ELITE", group = "ROUTE_WHY_GROUP", dungeon = "ROUTE_WHY_DUNGEON", raid = "ROUTE_WHY_RAID",
-  pvp = "ROUTE_WHY_PVP", ["repeat"] = "ROUTE_WHY_REPEAT", daily = "ROUTE_WHY_DAILY", weekly = "ROUTE_WHY_WEEKLY" }
+  pvp = "ROUTE_WHY_PVP", ["repeat"] = "ROUTE_WHY_REPEAT", daily = "ROUTE_WHY_DAILY", weekly = "ROUTE_WHY_WEEKLY",
+  repeatable = "ROUTE_WHY_REPEATABLE" }
 function Route.KindReason(kind, notEasy, texts)
   texts = texts or L
   local key = KIND_WHY[kind]
@@ -5773,6 +5782,8 @@ function Route.KindReason(kind, notEasy, texts)
   if num(notEasy) and (kind == "elite" or kind == "group") then
     return string.format(texts[key .. "_HARD"], Route.LevelsText(notEasy, texts), Route.ELITE_EASY_BELOW)
   end
+  -- (A repeatable quest's first time: by the option, named.)
+  if kind == "repeatable" then return string.format(texts[key], texts.ROUTE_OPT_REPEATABLES) end
   return texts[key]
 end
 
@@ -7251,8 +7262,8 @@ function Route:Resort(trigger)
 end
 
 -- Why the route's options leave a quest of the log out, or nil: "failed",
--- its kind ("group", "elite", "dungeon", "raid", "pvp", "repeat", "daily",
--- "weekly": a plan takes an elite, group or dungeon quest only on the way,
+-- its kind ("group", "elite", "dungeon", "raid", "pvp", "repeatable",
+-- "repeat", "daily", "weekly": a plan takes an elite, group or dungeon quest only on the way,
 -- a raid or pvp quest, a repeatable one done before, a daily or weekly one
 -- never),
 -- "grey" with grey quests off, "levelCap" above the level limit, as at
@@ -8154,11 +8165,12 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  pvp = "ROUTE_EX_PVP", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY", weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
+  pvp = "ROUTE_EX_PVP", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
+  weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
   failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeat", "daily", "weekly", "green",
-  "grey", "failed" }
+local EXCLUDED_ORDER = { "notes", "hard", "profession", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat", "daily",
+  "weekly", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -8241,6 +8253,7 @@ function Route:StaleText(r)
     local title = tostring(s.detail)
     local reason = s.reason
     if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
+    if reason == "repeatable" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEATABLE, title, L.ROUTE_OPT_REPEATABLES) end
     if reason == "repeat" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEAT, title) end
     if reason == "daily" then return string.format(L.ROUTE_STALE_ACCEPTED_DAILY, title) end
     if reason == "weekly" then return string.format(L.ROUTE_STALE_ACCEPTED_WEEKLY, title) end
@@ -8966,7 +8979,9 @@ function Route:Diagnostics()
   -- Repeatable quests: those found, each a first time, a repeat, daily or
   -- weekly, and which source said so (QuestHelp.Repeatable), to see which
   -- works on this client; with or without a plan.
-  d.repeatable = ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or nil
+  local skip = self:Option("repeatables") and true or false
+  d.repeatable = string.format("option %s (%s); %s", skip and "on" or "off", skip and "every repeatable quest skipped" or "first times planned",
+    ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or "none found")
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)

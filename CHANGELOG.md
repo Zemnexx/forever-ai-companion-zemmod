@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.22.0 (addon 1.28.0)
+
+### Added
+
+- **A route option, "Skip repeatable quests"** (Spanish: "Saltar misiones repetibles"), on by default. Some repeatable quests are handed in straight at the NPC with no accepting step (Dadanga is Hungry! in Un'Goro Crater, for example), yet the route planned a pick-up for them.
+  - **With the option on,** every repeatable quest is left out, first times included. It gets no pick-up, no "for later" or on-the-way pick-up, no work, and is not offered to the AI. The left-out line counts them, and a quest's reason names the option.
+  - **With it off,** a repeatable quest is planned the first time, as in 2.20.0.
+  - **Daily and weekly quests and repeats are skipped either way,** and a repeatable quest already complete in your log is still handed in.
+  - `/ia datos`: the `repeatable` line starts with the option's state.
+
+Tested against a stand-in only. Which repeatable quests need no accepting step can't be told from the game or Questie's data, so with the option off such a quest can still get a pick-up step.
+
 ## 2.21.0 (addon 1.27.0)
 
 ### Changed

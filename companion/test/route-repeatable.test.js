@@ -6,8 +6,10 @@
 // givers' windows, Questie, QuestieDB's fields). Done before: for a quest in
 // the log the game gives it no experience; for one to pick up the game flags
 // it completed or the addon's record of quests turned in has it. A complete
-// repeat is still handed in, at 0 experience. Each zone map is 4000 yd
-// across: one map unit is 40 yd.
+// repeat is still handed in, at 0 experience. These tests are about the first
+// time: the option "Skip repeatable quests" (on by default) is turned off in
+// them; route-repeatables-option.test.js has the option. Each zone map is
+// 4000 yd across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -68,6 +70,8 @@ const BY_YOU = `
 
 test('to pick up: a repeatable quest never done is planned; one flagged completed or in the record is not; daily and weekly never; a normal one is unaffected', () => {
   const run = (locale) => json(`
+    -- (First times planned: the option "Skip repeatable quests" off.)
+    ns.Route:SetOption("repeatables", false)
     ns.Core:CharData().questsDone = { [3603] = { t = "Recorded Errand", z = "Ashenvale", d = "2026-12-01" } }
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
@@ -103,6 +107,8 @@ test('to pick up: a repeatable quest never done is planned; one flagged complete
 
 test('in the log: a first time is planned at its experience, a repeat (no experience from the game) is not, a complete repeat is handed in at 0; daily and weekly never', () => {
   const run = (locale) => json(`
+    -- (First times planned: the option "Skip repeatable quests" off.)
+    ns.Route:SetOption("repeatables", false)
     ADD_QUEST(3611, "Again In Log", 1440, 0.31, 0.50, false, 30)
     REPEAT[3611], XP_OF[3611] = true, 0
     ADD_QUEST(3612, "Again Done", 1440, 0.31, 0.51, true, 30)
@@ -150,6 +156,8 @@ test('in the log: a first time is planned at its experience, a repeat (no experi
 
 test('each source on its own: the game, the quest log\'s frequency, a quest giver\'s window, Questie, QuestieDB; daily and weekly, a first time and a repeat', () => {
   const out = json(`
+    -- (First times planned: the option "Skip repeatable quests" off.)
+    ns.Route:SetOption("repeatables", false)
     local R, K = ns.QuestHelp.Repeatable, ns.QuestHelp.Kind
     local function both(id, inLog) local as, by = R(id, inLog); return { as or false, by or false } end
     local a = {}
@@ -229,6 +237,8 @@ test('a quest seen daily at a quest giver stays out of the next plan, also after
 
 test('picked up: a repeat, a daily and a weekly quest get an out-of-date note in both languages; a first time joins the route; the AI is told', () => {
   const run = (locale) => json(`
+    -- (First times planned: the option "Skip repeatable quests" off.)
+    ns.Route:SetOption("repeatables", false)
     local r = PLAN(true)
     local a = {}
     local function pick(id, title, key, freq)
