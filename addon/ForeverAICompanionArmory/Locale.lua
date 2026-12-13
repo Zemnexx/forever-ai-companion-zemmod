@@ -310,6 +310,8 @@ local L = {
   BUFFS = "Before you fight",
   BUFF_ON = "active",
   BUFF_OFF = "not active",
+  -- The game hides buffs from addons during a fight.
+  BUFF_IN_COMBAT = "unknown in combat",
   BUFF_NOT_COUNTED = "not part of the simulated numbers",
   COMPARED = "Rotations compared",
   BREAKDOWN_DAMAGE = "Where the damage comes from",
@@ -339,6 +341,7 @@ local L = {
   AURAS_HEADING = "Buffs seen on this character, newest first (%d):",
   AURAS_NONE = "No buffs seen on this character yet.",
   AURAS_ON = "[on now]",
+  AURAS_HIDDEN = "Which of them are on now is hidden by the game during combat.",
   -- A buff, its spell id and the most stacks seen on it.
   AURAS_STACKS = "%s (%d, up to %d)",
   COMPARED_BOTH = "%s in %s, then in %s. The bars are for %s.",

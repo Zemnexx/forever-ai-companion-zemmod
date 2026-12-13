@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.21.0 (addon 1.27.0)
+
+### Changed
+
+- **A quest you already have above your level limit is done when it's right there.** The route skipped Expedition Salvation (level 53, with the limit at +1 for a level 51 character) while the player did Alien Ecology right next to it. Its Research Equipment was 336 yards away, and the quest had been picked up "for later" on the route's own advice. Now a quest in your log up to 4 levels above the limit has its work planned when both hold:
+  - everything it still needs is in the same zone as, and within 400 yards of, where you are or an objective you're doing for another quest; its hand-in may be anywhere the plan already goes (Marshal's Refuge, for Alien Ecology);
+  - it doesn't lower the plan's experience per hour, with its work counted as harder for its level.
+
+  Quests above the limit that you don't have yet are still only picked up "for later". The step's details say why such a quest was taken, and a quest left out says "above your level limit (+2, limit +1): only planned when right where you are or next to your other objectives".
+- **"Right there" reaches 400 yards instead of 300,** for every quest taken on the way: green, elite, dungeon, and above your limit. 336 yards was "very close" in the game, and the check on experience per hour still keeps out detours.
+- `/ia datos`: the `onWay` line has an "above:" part.
+
+### Fixed
+
+- **No more "tainted" errors when the data is read in combat.** This client hides some things from addons during combat: buffs and debuffs, and most stats. The addon read them anyway and got "Auras cannot be accessed when secret while tainted by 'ForeverAICompanion'", which can also lead to blocked actions in the game's own interface.
+  - **The main addon reads only what the game shows.** It follows the client's own checks for what is hidden, with combat as the fallback. While hidden, buffs, debuffs and stats are not read, nor the target's name and type when the game hides them. The data then says "hidden by the game during combat", and carries your stats and buffs from before the fight, marked with their time ("as of 14:32, before combat"). The AI is told what that means.
+  - **The Armory waits for the fight to end.** It reads your buffs again when combat ends. The Rotation tab's "Before you fight" rows say "unknown in combat". Its combat numbers in a fight come from before it, marked with their time. Its scaling measurements skip fights, as they did.
+  - `/ia datos`: `secretsDiagnostics` shows the game's own answers about what it hides, and what the data did.
+
+Tested against a stand-in only. To check in the game: `/ia datos` in a fight (after one out of combat) should show `hidden` and `beforeCombat`, with no "Auras cannot be accessed" errors, and `secretsDiagnostics` from in and out of combat will show which of the game's checks Forever answers.
+
 ## 2.20.0 (addon 1.26.1)
 
 ### Changed

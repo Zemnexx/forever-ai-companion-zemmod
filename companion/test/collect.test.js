@@ -161,6 +161,236 @@ test('secret values (Midnight) never drop the character or the pet', () => {
   assert.deepEqual(Object.keys(snap.diagnostics).sort(), ['client', 'position']);
 });
 
+// The client's combat rules (secret values, interface 16001; its own
+// documentation: SecretPredicateAPIDocumentation.lua, SecretPredicatesDocumentation.lua).
+// While COMBAT, every aura and stat read fails with the client's message, as
+// it does for a tainted addon, and so do the reads of who the target is; each
+// call is counted in CALLS. C_Secrets answers as the documentation says; the
+// player's health comes back secret in combat (seen in the game).
+const COMBAT_WOW = `
+  COMBAT = false
+  SECRET = setmetatable({}, { __tostring = function() return "secret" end })
+  issecretvalue = function(v) return v == SECRET end
+  C_Secrets = {
+    HasSecretRestrictions = function() return true end,
+    ShouldAurasBeSecret = function() return COMBAT end,
+    ShouldUnitStatsBeSecret = function() return COMBAT end,
+    ShouldUnitIdentityBeSecret = function(unit) return COMBAT and unit == "target" end,
+    ShouldUnitHealthMaxBeSecret = function(unit) return COMBAT and unit == "target" end,
+  }
+  InCombatLockdown = function() return COMBAT end
+  UnitAffectingCombat = function() return COMBAT end
+  CALLS = {}
+  local function guarded(name, fn, message)
+    return function(...)
+      CALLS[name] = (CALLS[name] or 0) + 1
+      if COMBAT then error(name .. "(): " .. message .. " while tainted by 'ForeverAICompanion'") end
+      return fn(...)
+    end
+  end
+  local stats = {
+    UnitStat = function(u, i) return 10 * i, 12 * i end,
+    UnitArmor = function() return 900, 950 end,
+    UnitAttackPower = function() return 400, 20, 0 end,
+    UnitRangedAttackPower = function() return 300, 0, 0 end,
+    UnitDamage = function() return 50, 70 end,
+    UnitAttackSpeed = function() return 2.6 end,
+    UnitRangedDamage = function() return 3.1, 60, 90 end,
+    GetCritChance = function() return 5.5 end,
+    GetRangedCritChance = function() return 6.25 end,
+    GetSpellCritChance = function() return 2 end,
+    GetHitModifier = function() return 1 end,
+    GetSpellBonusDamage = function() return 12 end,
+    GetSpellBonusHealing = function() return 15 end,
+    GetHaste = function() return 3 end,
+    GetMasteryEffect = function() return 4 end,
+    GetDodgeChance = function() return 7.5 end,
+    GetParryChance = function() return 6 end,
+    GetBlockChance = function() return 5 end,
+    GetManaRegen = function() return 4, 1 end,
+    GetPetHitChanceModifier = function() return 1 end,
+  }
+  for name, fn in pairs(stats) do _G[name] = guarded(name, fn, "Stats cannot be accessed when secret") end
+  -- Shown in combat too: resistances and the item level.
+  UnitResistance = function(unit, i) return 0, i == 2 and 15 or 0 end
+  GetAverageItemLevel = function() return 31, 30.5 end
+  NOW = 1000
+  GetTime = function() return NOW end
+  AURAS = {
+    HELPFUL = {
+      { name = "Bien alimentado", applications = 0, expirationTime = 1600 },
+      { name = "Marca de lo Salvaje", applications = 0, expirationTime = 0 },
+      { name = "Furia", applications = 3, expirationTime = 1030 },
+    },
+    HARMFUL = { { name = "Mal de resurrección", applications = 0, expirationTime = 1300 } },
+  }
+  local message = "Auras cannot be accessed when secret"
+  C_UnitAuras = { GetAuraDataByIndex = guarded("GetAuraDataByIndex", function(unit, i, filter) return AURAS[filter][i] end, message) }
+  UnitAura = guarded("UnitAura", function() end, message)
+  -- The player's health: secret in combat.
+  local hp = { player = 820, pet = 400, target = 3000 }
+  UnitHealth = function(u) if COMBAT and u ~= "target" then return SECRET end return hp[u] end
+  UnitHealthMax = function(u) return ({ player = 1000, pet = 500, target = 6000 })[u] end
+  -- A level 53 elite as the target, who it is hidden in combat.
+  UnitExists = function(u) return u == "player" or u == "pet" or u == "target" end
+  UnitLevel = function(u) return u == "target" and 53 or 33 end
+  UnitClassification = function(u) return u == "target" and "elite" or "normal" end
+  UnitIsPlayer = function() return false end
+  UnitReaction = function() return 2 end
+  local names = { player = "Sharp", pet = "Garra", target = "Señor del Foso" }
+  local function who(name, fn)
+    local inner = guarded(name, fn, "Unit identity cannot be accessed when secret")
+    return function(u, ...) if u == "target" then return inner(u, ...) end return fn(u, ...) end
+  end
+  UnitName = who("UnitName", function(u) return names[u] end)
+  UnitCreatureType = who("UnitCreatureType", function() return "Demonio" end)
+  UnitCreatureFamily = who("UnitCreatureFamily", function(u) return u == "pet" and "Felino" or nil end)
+  UnitGUID = who("UnitGUID", function() return "Creature-0-AB12-0-CD34-9017-0000ABCDEF" end)
+  CLOCK = "14:32"
+  date = function(f, ...) if f == "%H:%M" then return CLOCK end return os.date(f, ...) end
+`;
+
+const combatRun = (script, extra = '') => JSON.parse(runLua(script, {}, ['Json.lua', 'Collect.lua'], FAKE_WOW + COMBAT_WOW + extra));
+const STATS_HIDDEN = 'hidden by the game during combat: attributes, armor, attack power, weapon damage and speed, crit, hit, '
+  + 'spell power, healing power, haste, mastery, dodge, parry, block and mana regeneration';
+
+test('in combat, auras, stats and who the target is are not read at all, and the snapshot says the game hides them', () => {
+  const out = combatRun(`
+    COMBAT = true
+    local snap = ns.Collect:Snapshot()
+    RESULT = ns.Json.Encode({ snap = snap, calls = CALLS })`);
+  const { snap } = out;
+  // (An empty table comes back as [].)
+  assert.deepEqual(out.calls, [], 'no read the game refuses in combat was made');
+  assert.deepEqual(snap.buffs, { hidden: 'hidden by the game during combat' });
+  assert.deepEqual(snap.debuffs, { hidden: 'hidden by the game during combat' });
+  // What the game still shows stays; nothing was read before the fight this session.
+  assert.deepEqual(snap.stats, { resistances: { fire: 15 }, itemLevel: 30.5, hidden: STATS_HIDDEN });
+  assert.deepEqual(snap.pet.stats, { resistances: { fire: 15 }, hidden: STATS_HIDDEN });
+  assert.equal(snap.pet.name, 'Garra');
+  assert.equal(snap.pet.hidden, 'hidden by the game during combat: healthPct');
+  assert.equal(snap.character.inCombat, true);
+  assert.equal(snap.character.healthPct, undefined);
+  assert.equal(snap.character.hidden, 'hidden by the game during combat: healthPct');
+  assert.equal(snap.target.level, 53);
+  assert.equal(snap.target.classification, 'elite');
+  assert.equal(snap.target.reaction, 'hostile');
+  assert.equal(snap.target.name, undefined);
+  assert.equal(snap.target.hidden, 'hidden by the game during combat: name, creatureType, healthPct, npcId, family');
+  // No errors for them in /ia datos, and what the game said is there.
+  for (const key of ['buffs', 'debuffs', 'stats', 'target', 'pet', 'character']) assert.equal(snap.diagnostics?.[key], undefined, key);
+  assert.deepEqual(snap.secretsDiagnostics, {
+    restrictions: true, aurasSecret: true, statsSecret: true, targetIdentitySecret: true,
+    inCombatLockdown: true, aurasHidden: true, statsHidden: true,
+  });
+});
+
+test('out of combat, auras, stats and the target are read as before', () => {
+  const out = combatRun(`
+    local snap = ns.Collect:Snapshot()
+    RESULT = ns.Json.Encode({ snap = snap, calls = CALLS })`);
+  const { snap, calls } = out;
+  assert.equal(calls.GetAuraDataByIndex, 6, 'three buffs and one debuff, each list read to its end');
+  assert.equal(calls.UnitStat, 10, 'five attributes, for the player and the pet');
+  assert.equal(calls.GetCritChance, 1);
+  assert.ok(calls.UnitName >= 1);
+  assert.equal(calls.UnitGUID, 1);
+  assert.deepEqual(snap.buffs, [
+    { name: 'Bien alimentado', minutesLeft: 10 },
+    { name: 'Marca de lo Salvaje' },
+    { name: 'Furia', stacks: 3, minutesLeft: 0.5 },
+  ]);
+  assert.deepEqual(snap.debuffs, [{ name: 'Mal de resurrección', minutesLeft: 5 }]);
+  assert.deepEqual(snap.stats, {
+    strength: 12, agility: 24, stamina: 36, intellect: 48, spirit: 60, armor: 950, attackPower: 420, rangedAttackPower: 300,
+    meleeDamage: '50-70', meleeSpeed: 2.6, rangedSpeed: 3.1, rangedDamage: '60-90', critPct: 5.5, rangedCritPct: 6.25,
+    spellCritPct: 2, hitPct: 1, spellPower: 12, healingPower: 15, hastePct: 3, masteryPct: 4, dodgePct: 7.5, parryPct: 6,
+    blockPct: 5, manaRegenPerSec: 4, manaRegenCasting: 1, resistances: { fire: 15 }, itemLevel: 30.5,
+  });
+  assert.equal(snap.character.healthPct, 82);
+  assert.equal(snap.character.hidden, undefined);
+  assert.equal(snap.pet.stats.attackPower, 420);
+  assert.equal(snap.pet.hidden, undefined);
+  assert.equal(snap.target.name, 'Señor del Foso');
+  assert.equal(snap.target.creatureType, 'Demonio');
+  assert.equal(snap.target.npcId, 9017);
+  assert.equal(snap.target.healthPct, 50);
+  assert.equal(snap.target.hidden, undefined);
+  assert.equal(snap.secretsDiagnostics.aurasHidden, false);
+  assert.equal(snap.secretsDiagnostics.statsHidden, false);
+});
+
+test('in combat, the last stats and buffs read before it go along, marked with their time', () => {
+  const out = combatRun(`
+    local r = {}
+    -- Read out of combat at 14:32 (a question, or /ia datos).
+    r.calm = ns.Collect:Snapshot()
+    -- Two minutes later, in a fight: "Furia" has run out since.
+    NOW, CLOCK, COMBAT = 1120, "14:34", true
+    r.fight = ns.Collect:Snapshot()
+    -- The fight is over: read again, and kept again for the next one.
+    NOW, CLOCK, COMBAT = 1200, "14:40", false
+    AURAS.HELPFUL = {}
+    r.after = ns.Collect:Snapshot()
+    COMBAT = true
+    r.again = ns.Collect:Snapshot()
+    RESULT = ns.Json.Encode(r)`);
+  assert.equal(out.calm.stats.beforeCombat, undefined, 'not sent out of combat');
+  const { stats, buffs, debuffs } = out.fight;
+  assert.equal(stats.hidden, STATS_HIDDEN);
+  assert.deepEqual(stats.beforeCombat, {
+    asOf: 'as of 14:32, before combat',
+    strength: 12, agility: 24, stamina: 36, intellect: 48, spirit: 60, armor: 950, attackPower: 420, rangedAttackPower: 300,
+    meleeDamage: '50-70', meleeSpeed: 2.6, rangedSpeed: 3.1, rangedDamage: '60-90', critPct: 5.5, rangedCritPct: 6.25,
+    spellCritPct: 2, hitPct: 1, spellPower: 12, healingPower: 15, hastePct: 3, masteryPct: 4, dodgePct: 7.5, parryPct: 6,
+    blockPct: 5, manaRegenPerSec: 4, manaRegenCasting: 1,
+  });
+  assert.deepEqual(stats.resistances, { fire: 15 }, 'read now, not kept');
+  assert.deepEqual(buffs, {
+    hidden: 'hidden by the game during combat',
+    beforeCombat: { asOf: 'as of 14:32, before combat', buffs: [{ name: 'Bien alimentado', minutesLeft: 8 }, { name: 'Marca de lo Salvaje' }] },
+  });
+  assert.deepEqual(debuffs, { hidden: 'hidden by the game during combat' }, 'debuffs from before the fight are not kept');
+  assert.equal(out.after.buffs, undefined);
+  assert.deepEqual(out.again.buffs.beforeCombat, { asOf: 'as of 14:40, before combat', buffs: [] }, 'no buffs before this fight');
+  assert.equal(out.again.stats.beforeCombat.asOf, 'as of 14:40, before combat');
+});
+
+test('what the game hides is asked of the client itself; combat when it cannot say; nothing on a client without secrets', () => {
+  const hidden = (extra) => combatRun(`
+    RESULT = ns.Json.Encode({ auras = ns.Collect.Hidden("auras"), stats = ns.Collect.Hidden("stats"), buffs = ns.Collect:Snapshot().buffs, calls = CALLS })`, extra);
+  // The client cannot say for auras and stats: combat decides.
+  const unsure = hidden('C_Secrets.ShouldAurasBeSecret, C_Secrets.ShouldUnitStatsBeSecret = nil, nil\nCOMBAT = true');
+  assert.deepEqual([unsure.auras, unsure.stats, unsure.calls], [true, true, []]);
+  // A PvP match or an encounter out of combat: the game's word is enough, and the wording says no more than it knows.
+  const match = hidden('C_Secrets.ShouldAurasBeSecret = function() return true end');
+  assert.deepEqual([match.auras, match.stats, match.buffs], [true, false, { hidden: 'hidden by the game' }]);
+  // A build without secret restrictions: everything is read, in combat too.
+  const open = hidden('C_Secrets.HasSecretRestrictions = function() return false end\nCOMBAT = true\nC_UnitAuras.GetAuraDataByIndex = function(u, i, f) return AURAS[f][i] end');
+  assert.deepEqual([open.auras, open.stats, open.buffs.length], [false, false, 3]);
+  // A client older than secret values: as before this change.
+  const old = hidden('C_Secrets, issecretvalue = nil, nil\nCOMBAT = true\nC_UnitAuras.GetAuraDataByIndex = function(u, i, f) return AURAS[f][i] end');
+  assert.deepEqual([old.auras, old.stats, old.buffs.length], [false, false, 3]);
+  // An answer that fails or is itself a secret counts as no answer.
+  const odd = hidden('C_Secrets.ShouldAurasBeSecret = function() error("no") end\nC_Secrets.ShouldUnitStatsBeSecret = function() return SECRET end');
+  assert.deepEqual([odd.auras, odd.stats], [false, false]);
+});
+
+test('a value that comes back secret outside combat is left out and named as hidden', () => {
+  const snap = combatRun(`RESULT = ns.Json.Encode(ns.Collect:Snapshot())`, `
+    UnitAttackPower = function() return SECRET, 0, 0 end
+    UnitName = function(u) if u == "target" then return SECRET end return "Sharp" end
+    UnitGUID = function() return SECRET end
+    UnitHealthMax = function(u) if u == "player" then return SECRET end return 500 end`);
+  assert.equal(snap.stats.attackPower, undefined);
+  assert.equal(snap.stats.hidden, 'hidden by the game: attackPower');
+  assert.equal(snap.character.hidden, 'hidden by the game: healthPct, maxHealth');
+  assert.equal(snap.target.name, undefined);
+  assert.equal(snap.target.npcId, undefined);
+  assert.equal(snap.target.hidden, 'hidden by the game: name, npcId');
+  assert.equal(snap.target.creatureType, 'Demonio');
+});
+
 test('JSON encoder turns values it cannot read into null instead of failing', () => {
   const json = runLua(`
     local broken = setmetatable({}, { __len = function() error("secret value") end })

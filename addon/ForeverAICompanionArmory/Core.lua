@@ -114,8 +114,9 @@ on(STAT_EVENTS, function(event, unit)
 end)
 
 on({ "PLAYER_REGEN_ENABLED" }, function()
-  -- The procs of the fight just over are among the buffs still on.
-  pcall(ns.Auras.Learn)
+  -- The procs of the fight just over are among the buffs still on; the
+  -- game hid the buffs during the fight, so this is when they are read.
+  pcall(ns.Auras.CombatEnded)
   ns.Calibrate.CombatEnded()
 end)
 

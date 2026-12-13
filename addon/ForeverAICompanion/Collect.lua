@@ -28,8 +28,14 @@ end
 
 -- Midnight-era clients can return "secret" values (e.g. unit health) that
 -- addons may display but not compute with. Treat them as unknown.
+-- sawSecret: one was met since put() last started a field.
+local sawSecret = false
 local function secret(v)
-  return issecretvalue and issecretvalue(v) or false
+  if issecretvalue and issecretvalue(v) then
+    sawSecret = true
+    return true
+  end
+  return false
 end
 
 local function num(v)
@@ -37,10 +43,111 @@ local function num(v)
   return v
 end
 
+-- table -> the keys put() left out because the game hid their value.
+local hiddenKeys = setmetatable({}, { __mode = "k" })
+
 -- Sets t[key] = fn(), ignoring failures, so one bad field never drops the rest.
+-- A value the game hid (secret) is left out too, and noted for noteHidden().
 local function put(t, key, fn)
+  sawSecret = false
   local ok, v = pcall(fn)
-  if ok and v ~= nil and not secret(v) then t[key] = v end
+  if ok and v ~= nil and not secret(v) then
+    t[key] = v
+    return
+  end
+  if sawSecret then
+    local list = hiddenKeys[t]
+    if not list then
+      list = {}
+      hiddenKeys[t] = list
+    end
+    list[#list + 1] = key
+  end
+end
+
+-- What the game hides from addons ---------------------------------------------
+-- This client (1.60.1) has the modern "secret values" rules. In combat (and
+-- in encounters and PvP matches) it hides auras and the character sheet's
+-- stats from addons: an aura read is refused with an error ("Auras cannot be
+-- accessed when secret while tainted"), a stat comes back secret. The
+-- client's own documentation tags them SecretWhenUnitAuraRestricted /
+-- RequiresUnitAuraAccess and SecretWhenUnitStatsRestricted, and says when
+-- they apply through C_Secrets (SecretPredicateAPIDocumentation.lua). Those
+-- reads are not made while the game hides them: the snapshot says so
+-- ("hidden"), and gives the last values read before the fight.
+local HIDDEN_COMBAT = "hidden by the game during combat"
+local HIDDEN = "hidden by the game"
+
+-- One of the game's yes/no answers, or nil when it can't be had (missing,
+-- failing, or itself a secret).
+local function ask(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, ...)
+  if not ok or v == nil or (issecretvalue and issecretvalue(v)) then return nil end
+  return v and true or false
+end
+
+-- InCombatLockdown is how addons know about combat, and is never a secret.
+local function fighting()
+  return ask(InCombatLockdown) or ask(UnitAffectingCombat, "player") or false
+end
+
+local function secrets()
+  return type(C_Secrets) == "table" and C_Secrets or nil
+end
+
+-- Whether the game hides this kind of data from addons right now: "auras" or
+-- "stats". Never on a client without secret values (no C_Secrets, no
+-- issecretvalue), nor when C_Secrets.HasSecretRestrictions() says this build
+-- has none. Otherwise when the game says they are secret now
+-- (C_Secrets.ShouldAurasBeSecret / ShouldUnitStatsBeSecret: combat,
+-- encounters, PvP matches), and in combat in any case.
+local SECRET_NOW = { auras = "ShouldAurasBeSecret", stats = "ShouldUnitStatsBeSecret" }
+local function hidden(kind)
+  local S = secrets()
+  if not S and not issecretvalue then return false end
+  if S and ask(S.HasSecretRestrictions) == false then return false end
+  if S and ask(S[SECRET_NOW[kind]]) then return true end
+  return fighting()
+end
+Collect.Hidden = hidden
+
+-- Whether the game hides this about a unit now (e.g. "ShouldUnitIdentityBeSecret",
+-- "target"): only when the game says so. What comes back secret anyway is
+-- left out by put().
+local function unitHidden(question, unit)
+  local S = secrets()
+  if not S or ask(S.HasSecretRestrictions) == false then return false end
+  return ask(S[question], unit) or false
+end
+
+local function hiddenText()
+  return fighting() and HIDDEN_COMBAT or HIDDEN
+end
+
+-- Says in t which of its values the game hid: the keys put() left out for
+-- it, then `skipped` (reads not made), as t.hidden = "hidden by the game
+-- during combat: a, b". Returns t.
+local function noteHidden(t, skipped)
+  local parts = {}
+  for _, key in ipairs(hiddenKeys[t] or {}) do parts[#parts + 1] = key end
+  hiddenKeys[t] = nil
+  if skipped then parts[#parts + 1] = skipped end
+  if #parts > 0 then t.hidden = hiddenText() .. ": " .. table.concat(parts, ", ") end
+  return t
+end
+
+-- The last stats and buffs read while the game showed them, for a question
+-- asked in a fight: { at = "14:32", values = ... } (this session only).
+local before = {}
+
+local function clock()
+  local ok, t = pcall(date, "%H:%M")
+  return ok and type(t) == "string" and t or "?"
+end
+
+local function asOf(at)
+  return "as of " .. tostring(at) .. ", before combat"
 end
 
 local function round(n, digits)
@@ -273,7 +380,8 @@ local function character()
   put(c, "inCombat", function() return UnitAffectingCombat("player") or nil end)
   put(c, "newMail", function() return HasNewMail() or nil end)
   put(c, "hardcore", function() return C_GameRules.IsHardcoreActive() or nil end)
-  return c
+  -- In combat the game hides the player's health (and often the resource).
+  return noteHidden(c)
 end
 
 -- Talents -------------------------------------------------------------------
@@ -376,7 +484,13 @@ local function range(lo, hi)
   if lo and hi then return string.format("%d-%d", floor(lo), floor(hi)) end
 end
 
+-- Resistances (UnitResistance) go with who the unit is, not with its stats:
+-- the game shows the player's and the pet's in combat too.
 local function resistances(unit)
+  if unitHidden("ShouldUnitIdentityBeSecret", unit) then
+    sawSecret = true -- put() notes it as hidden
+    return nil
+  end
   local res = {}
   for i, key in pairs(RESISTANCES) do
     local total = num(select(2, UnitResistance(unit, i)))
@@ -385,9 +499,17 @@ local function resistances(unit)
   return next(res) and res or nil
 end
 
+-- What the game hides of the stats sections while it hides stats.
+local STATS_HIDDEN = "attributes, armor, attack power, weapon damage and speed, crit, hit, spell power, "
+  .. "healing power, haste, mastery, dodge, parry, block and mana regeneration"
+
 -- A pet's combat stats.
 local function petStats()
   local s = {}
+  if hidden("stats") then
+    put(s, "resistances", function() return resistances("pet") end)
+    return noteHidden(s, STATS_HIDDEN)
+  end
   for i, key in ipairs(STAT_KEYS) do
     put(s, key, function() return num(select(2, UnitStat("pet", i))) end)
   end
@@ -397,10 +519,36 @@ local function petStats()
   put(s, "attackSpeed", function() return round(UnitAttackSpeed("pet"), 2) end)
   put(s, "hitPct", function() return round(GetPetHitChanceModifier(), 2) end)
   put(s, "resistances", function() return resistances("pet") end)
+  noteHidden(s)
   return next(s) and s or nil
 end
 
+-- What the game shows in combat too: resistances and the item level.
+local function shownInCombat(s)
+  put(s, "resistances", function() return resistances("player") end)
+  put(s, "itemLevel", function()
+    local overall, equipped = GetAverageItemLevel()
+    return round(num(equipped) or overall, 1)
+  end)
+end
+
+-- While the game hides stats: what it still shows, that the rest is hidden,
+-- and the rest as last read before the fight ("beforeCombat", with its time).
+local function statsHidden()
+  local s = {}
+  shownInCombat(s)
+  noteHidden(s, STATS_HIDDEN)
+  local kept = before.stats
+  if kept then
+    local values = { asOf = asOf(kept.at) }
+    for k, v in pairs(kept.values) do values[k] = v end
+    s.beforeCombat = values
+  end
+  return s
+end
+
 local function stats()
+  if hidden("stats") then return statsHidden() end
   local s = {}
   for i, key in ipairs(STAT_KEYS) do
     put(s, key, function() return num(select(2, UnitStat("player", i))) end)
@@ -425,12 +573,12 @@ local function stats()
   put(s, "blockPct", function() return round(GetBlockChance(), 2) end)
   put(s, "manaRegenPerSec", function() return round(GetManaRegen(), 1) end)
   put(s, "manaRegenCasting", function() return round(select(2, GetManaRegen()), 1) end)
-  put(s, "resistances", function() return resistances("player") end)
-  put(s, "itemLevel", function()
-    local overall, equipped = GetAverageItemLevel()
-    return round(num(equipped) or overall, 1)
-  end)
-  return s
+  -- Kept for a question asked in a fight: what the game hides then.
+  local values = {}
+  for k, v in pairs(s) do values[k] = v end
+  if next(values) then before.stats = { at = clock(), values = values } end
+  shownInCombat(s)
+  return noteHidden(s)
 end
 
 -- Items ---------------------------------------------------------------------
@@ -633,8 +781,35 @@ local function spells()
   return #tabs > 0 and tabs or nil
 end
 
+-- The buffs kept from before the fight, as they stand now: the minutes left
+-- counted from now, and the ones that have run out since left out.
+local function buffsBefore(list)
+  local now = num(safe(GetTime))
+  local out = {}
+  for _, b in ipairs(list) do
+    local e = { name = b.name, stacks = b.stacks }
+    if not b.expires then
+      out[#out + 1] = e
+    elseif now and b.expires > now then
+      e.minutesLeft = round((b.expires - now) / 60, 1)
+      out[#out + 1] = e
+    end
+  end
+  return out
+end
+
+-- While the game hides auras they are not read at all (it would refuse):
+-- the section says so, and the buffs give the last ones read before the fight.
+local function aurasHidden(filter)
+  local out = { hidden = hiddenText() }
+  local kept = filter == "HELPFUL" and before.buffs
+  if kept then out.beforeCombat = { asOf = asOf(kept.at), buffs = buffsBefore(kept.list) } end
+  return out
+end
+
 local function auras(filter)
-  local list = {}
+  if hidden("auras") then return aurasHidden(filter) end
+  local list, kept = {}, {}
   for i = 1, 40 do
     local name, count, expires
     if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
@@ -648,11 +823,18 @@ local function auras(filter)
     else
       break
     end
-    local e = { name = name }
-    if count and count > 1 then e.stacks = count end
-    if expires and expires > 0 then e.minutesLeft = round((expires - GetTime()) / 60, 1) end
-    list[#list + 1] = e
+    -- A value the game hid is left out (an aura without its name altogether).
+    count, expires = num(count), num(expires)
+    if type(name) == "string" and not secret(name) then
+      local e = { name = name }
+      if count and count > 1 then e.stacks = count end
+      if expires and expires > 0 then e.minutesLeft = round((expires - GetTime()) / 60, 1) end
+      list[#list + 1] = e
+      kept[#kept + 1] = { name = name, stacks = e.stacks, expires = expires and expires > 0 and expires or nil }
+    end
   end
+  -- Kept for a question asked in a fight.
+  if filter == "HELPFUL" then before.buffs = { at = clock(), list = kept } end
   return #list > 0 and list or nil
 end
 
@@ -1119,7 +1301,7 @@ local function pet()
   p.mode = mode
   put(p, "abilities", function() return petAbilities(autocast) end)
   put(p, "stats", petStats)
-  return p
+  return noteHidden(p)
 end
 
 local function group()
@@ -1145,25 +1327,40 @@ end
 local function target()
   if not UnitExists("target") then return nil end
   local t = {}
-  put(t, "name", function() return UnitName("target") end)
+  -- Who it is (name, type, class, GUID...) and its maximum health, when the
+  -- game says it hides them now (SecretWhenUnitIdentityRestricted,
+  -- SecretWhenUnitHealthMaxRestricted), are not read; what comes back
+  -- secret anyway is left out and noted as hidden.
+  local anonymous = unitHidden("ShouldUnitIdentityBeSecret", "target")
+  local skipped = {}
+  local function who(key, fn)
+    if anonymous then skipped[#skipped + 1] = key else put(t, key, fn) end
+  end
+  who("name", function() return UnitName("target") end)
   put(t, "level", function() return UnitLevel("target") end)
   put(t, "classification", function() return UnitClassification("target") end)
-  put(t, "creatureType", function() return UnitCreatureType("target") end)
-  put(t, "healthPct", function() return pct(UnitHealth("target"), UnitHealthMax("target")) end)
+  who("creatureType", function() return UnitCreatureType("target") end)
+  if unitHidden("ShouldUnitHealthMaxBeSecret", "target") then
+    skipped[#skipped + 1] = "healthPct"
+  else
+    put(t, "healthPct", function() return pct(UnitHealth("target"), UnitHealthMax("target")) end)
+  end
   put(t, "hostile", function() return UnitIsEnemy("player", "target") or nil end)
   put(t, "canAttack", function() return UnitCanAttack("player", "target") or nil end)
   put(t, "isPlayer", function() return UnitIsPlayer("target") or nil end)
   put(t, "dead", function() return UnitIsDead("target") or nil end)
   if t.isPlayer then
-    put(t, "class", function() return (UnitClass("target")) end)
-    put(t, "race", function() return (UnitRace("target")) end)
+    who("class", function() return (UnitClass("target")) end)
+    who("race", function() return (UnitRace("target")) end)
   else
     -- NPC id, to look the creature up; family: a beast a hunter could tame.
-    put(t, "npcId", function()
-      local kind, id = UnitGUID("target"):match("^(%a+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
+    who("npcId", function()
+      local guid = UnitGUID("target")
+      if secret(guid) or type(guid) ~= "string" then return nil end
+      local kind, id = guid:match("^(%a+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
       return (kind == "Creature" or kind == "Vehicle") and tonumber(id) or nil
     end)
-    put(t, "family", function() return UnitCreatureFamily("target") end)
+    who("family", function() return UnitCreatureFamily("target") end)
     put(t, "questRelated", function() return C_QuestLog.UnitIsRelatedToActiveQuest("target") or nil end)
   end
   put(t, "reaction", function()
@@ -1184,7 +1381,7 @@ local function target()
     end
     return #lines > 0 and lines or nil
   end)
-  return t
+  return noteHidden(t, #skipped > 0 and table.concat(skipped, ", ") or nil)
 end
 
 local function client()
@@ -2411,6 +2608,20 @@ function Collect:Snapshot()
   local snap, _, errs = self:Gather()
   -- Why a section is missing (read by the companion's log, not by the AI).
   if next(errs) then snap.diagnostics = errs end
+  -- What the game says it hides from addons right now, as the client's own
+  -- answers (missing ones left out) and what the snapshot did with them.
+  pcall(function()
+    local S = secrets()
+    snap.secretsDiagnostics = {
+      restrictions = S and ask(S.HasSecretRestrictions),
+      aurasSecret = S and ask(S.ShouldAurasBeSecret),
+      statsSecret = S and ask(S.ShouldUnitStatsBeSecret),
+      targetIdentitySecret = S and ask(S.ShouldUnitIdentityBeSecret, "target"),
+      inCombatLockdown = ask(InCombatLockdown),
+      aurasHidden = hidden("auras"),
+      statsHidden = hidden("stats"),
+    }
+  end)
   -- The quest route's state (Route.lua): here only, never sent with a question.
   if ns.Route and ns.Route.Diagnostics then
     local ok, d = pcall(ns.Route.Diagnostics, ns.Route)

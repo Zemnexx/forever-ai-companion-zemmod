@@ -1005,11 +1005,12 @@ function Panels.Rotation()
       local sub = {}
       if buff.why and buff.why ~= "" then sub[#sub + 1] = buff.why end
       if not buff.counted then sub[#sub + 1] = L.BUFF_NOT_COUNTED end
-      local on = Panels.BuffOn(buff.spellId, buff.name)
+      local on, why = Panels.BuffOn(buff.spellId, buff.name)
+      local right, rightColor = on == true and L.BUFF_ON or (on == false and L.BUFF_OFF or nil), on and "good" or "warn"
+      if why == "hidden" then right, rightColor = L.BUFF_IN_COMBAT, "muted" end
       add(blocks, {
         t = "row", icon = buff.spellId and Panels.SpellIcon(buff.spellId) or nil, spell = buff.spellId, title = buff.name,
-        sub = table.concat(sub, " · "), right = on == true and L.BUFF_ON or (on == false and L.BUFF_OFF or nil),
-        rightColor = on and "good" or "warn",
+        sub = table.concat(sub, " · "), right = right, rightColor = rightColor,
       })
     end
   end
@@ -1096,7 +1097,9 @@ end
 
 -- Whether the player has a buff on right now, by its name (a buff's id
 -- changes with its rank): true, false, or nil on a client that cannot tell.
+-- While the game hides auras (in combat) nothing is read: nil, "hidden".
 function Panels.BuffOn(spellId, name)
+  if Util.hidden("auras") then return nil, "hidden" end
   local could = false
   local auras = type(C_UnitAuras) == "table" and C_UnitAuras or {}
   if auras.GetAuraDataBySpellName and name then

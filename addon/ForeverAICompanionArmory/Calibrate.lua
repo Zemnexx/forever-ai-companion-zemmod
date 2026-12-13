@@ -310,9 +310,9 @@ local function talentHash()
   return hash(table.concat(parts, ","))
 end
 
--- The stats a tooltip can scale with, now.
+-- The stats a tooltip can scale with, now (never the ones kept from before a fight).
 local function statsNow()
-  local c = safe(ns.Scan.Combat)
+  local c = safe(ns.Scan.Combat, true)
   if type(c) ~= "table" then return nil end
   local s = { lv = num(c.level), ap = num(c.attackPower), rap = num(c.rangedAttackPower), hp = num(c.healingPower), sp = num(c.spellPower) }
   if not (s.ap or s.rap or s.hp or s.sp) then return nil end
@@ -634,8 +634,9 @@ end
 local pokes, pending, forced, retrying = 0, false, false, false
 Calibrate.skipped = nil -- { why, t }: the last attempt that took no reading
 
+-- In combat, or the game hides the stats from addons (Util.hidden).
 local function inCombat()
-  return safe(InCombatLockdown) or safe(UnitAffectingCombat, "player") or false
+  return safe(InCombatLockdown) or safe(UnitAffectingCombat, "player") or Util.hidden("stats") or false
 end
 
 local function skip(why)

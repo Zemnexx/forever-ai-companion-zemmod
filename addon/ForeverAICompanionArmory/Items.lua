@@ -333,6 +333,8 @@ end
 local function seeLootWindow()
   local where = zone()
   local from = safe(UnitExists, "target") and safe(UnitIsDead, "target") and safe(UnitName, "target") or nil
+  -- Who it was can be hidden by the game (in combat): then only where.
+  if Util.secret(from) or type(from) ~= "string" then from = nil end
   local src = "loot: " .. tostring(from and (from .. ", " .. tostring(where)) or where)
   for i = 1, math.min(num(safe(GetNumLootItems)) or 0, 30) do Items.See(safe(GetLootSlotLink, i), src) end
 end

@@ -5,7 +5,8 @@
 --              for this character right now (cost, cast time, cooldown, numbers)
 --   Combat()   the numbers a simulator needs (weapon damage and speed per
 --              hand, attack and spell power, crit, hit, haste, resource), and
---              the defensive ones a tank's survival estimate needs
+--              the defensive ones a tank's survival estimate needs; in a
+--              fight, where the game hides them, the last ones read before it
 --   Seen()     items the addon has seen in the game that this character could wear
 --   Specs()    the specializations the player can choose from
 --
@@ -895,7 +896,39 @@ local function weapon(min, max, speed)
   return { min = round(min, 1), max = round(max, 1), speed = round(speed, 2) }
 end
 
-function Scan.Combat()
+-- The last numbers read while the game showed them (this session only), for
+-- a request made in a fight: { at = "14:32", values = { ... } }.
+Scan.lastCombat = nil
+
+-- While the game hides stats (in combat, Util.hidden): only what it still
+-- shows (level, resource, maximum health), the rest as last read before the
+-- fight, marked "asOf". onlyNow (calibration, which needs numbers read now):
+-- nothing.
+local function combatHidden(onlyNow)
+  if onlyNow then
+    Scan.how.combat = "hidden by the game during combat"
+    return nil
+  end
+  local c = {}
+  put(c, "level", function() return num(UnitLevel("player")) end)
+  put(c, "resource", function() return select(2, UnitPowerType("player")) end)
+  put(c, "resourceMax", function() return num(UnitPowerMax("player")) end)
+  put(c, "maxHealth", function() return num(UnitHealthMax("player")) end)
+  local kept = Scan.lastCombat
+  if kept then
+    for k, v in pairs(kept.values) do
+      if c[k] == nil then c[k] = v end
+    end
+    c.asOf = "as of " .. kept.at .. ", before combat"
+    Scan.how.combat = string.format("hidden by the game during combat; %d values as of %s, before combat", Util.count(kept.values), kept.at)
+  else
+    Scan.how.combat = "hidden by the game during combat; none read before it this session"
+  end
+  return next(c) and c or nil
+end
+
+function Scan.Combat(onlyNow)
+  if Util.hidden("stats") then return combatHidden(onlyNow) end
   local c = {}
   put(c, "level", function() return num(UnitLevel("player")) end)
   put(c, "attackPower", function() return sum3(UnitAttackPower("player")) end)
@@ -944,7 +977,13 @@ function Scan.Combat()
   put(c, "defense", function() return sum3(UnitDefense("player")) end)
   local n = Util.count(c)
   Scan.how.combat = string.format("%d values", n)
-  return n > 0 and c or nil
+  if n == 0 then return nil end
+  -- Kept for a request made in a fight.
+  local values = {}
+  for k, v in pairs(c) do values[k] = v end
+  local at = safe(date, "%H:%M")
+  Scan.lastCombat = { at = type(at) == "string" and at or "?", values = values }
+  return c
 end
 
 -- The game client: its version and build number, read once a session. The

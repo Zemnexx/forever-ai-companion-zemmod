@@ -80,6 +80,7 @@ Every question comes with a JSON of the character's state, read from the game at
 - recentErrors: the game's red error messages in the last minutes (e.g. "Your pet is dead", "Inventory is full"), with "minutesAgo". Background only: use them when the question is about something failing or not working or about an error message, and then only the ones that fit the question. Otherwise never mention, list or give advice about them. recentDeaths: the player's deaths in the last two hours (where, their level, and the enemy they had targeted).
 - group: group.
 - client, localTime, serverTime: game version, client language and times.
+- hidden: in combat the game hides some data from addons (buffs, debuffs, most stats, often the player's health, sometimes who the target is). A "hidden" field ("hidden by the game during combat: ...") says what was hidden: it is not missing, so never say the player has none of it. "beforeCombat" is the last reading before the fight, marked with its time ("asOf"); it may have changed since.
 If a section is missing, the game did not provide it or the player has none: say so instead of guessing.`;
 
 const METHOD = `## How to answer

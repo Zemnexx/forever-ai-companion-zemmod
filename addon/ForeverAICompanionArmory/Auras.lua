@@ -11,7 +11,9 @@
 --
 -- Read when the player's buffs change (at most about once a second), when a
 -- fight ends and when a rotation request is put together, with whichever of
--- the game's ways to read buffs this client has. Kept per character as
+-- the game's ways to read buffs this client has. Never while the game hides
+-- auras from addons (in combat on this client: Util.hidden): the reading
+-- waits for the end of the fight. Kept per character as
 -- c.auras = { { name, id, at, first, desc, stacks }, ... }, the most recently
 -- seen first: "at" when it was last seen, "first" when it was first seen (an
 -- entry saved without it counts as first seen when it was last seen), "desc"
@@ -41,6 +43,11 @@ Auras.tries = {}
 -- How the last read went, for /armory debug.
 Auras.how = nil   -- the way it was read
 Auras.why = nil   -- why it could not be read
+
+-- Why nothing is read while the game hides the buffs.
+Auras.HIDDEN = "hidden by the game during combat"
+-- Tries after a fight, a second apart, while the game still hides them.
+local AFTER_COMBAT_TRIES = 5
 
 -- A name and an id the addon can keep: plain values, never the client's
 -- hidden ("secret") ones.
@@ -144,6 +151,11 @@ Auras.WAYS = WAYS
 -- The buffs on the player now, in the order the game lists them, or nil when
 -- no way to read them works on this client.
 function Auras.Read()
+  -- The game would refuse (and blame the addon): nothing is read.
+  if Util.hidden("auras") then
+    Auras.how, Auras.why = nil, Auras.HIDDEN
+    return nil
+  end
   local failed = {}
   for _, way in ipairs(WAYS) do
     local found, seen = {}, {}
@@ -250,6 +262,8 @@ local lastRead, waiting = nil, false
 -- The player's buffs changed. Read at once, unless a read was less than a
 -- second ago: then once more a second later, so the last change is not missed.
 function Auras.Changed()
+  -- In a fight the game hides them: the end of the fight reads them.
+  if Util.hidden("auras") then return end
   local t = clock()
   if lastRead == nil or t - lastRead >= THROTTLE then
     lastRead = t
@@ -263,6 +277,17 @@ function Auras.Changed()
     lastRead = clock()
     pcall(Auras.Learn)
   end)
+end
+
+-- A fight is over: the buffs on now are read (the procs of the fight are
+-- among them). While the game still hides them, tried again a second later,
+-- a few times.
+function Auras.CombatEnded(tries)
+  tries = tries or 0
+  pcall(Auras.Learn)
+  if Util.hidden("auras") and tries < AFTER_COMBAT_TRIES and C_Timer and C_Timer.After then
+    C_Timer.After(THROTTLE, function() Auras.CombatEnded(tries + 1) end)
+  end
 end
 
 -- For a rotation request: what is on now, then the most recently seen,
@@ -313,6 +338,8 @@ function Auras.Lines()
   local L = ns.L
   if #list == 0 then return { L.AURAS_NONE } end
   local ok, current = pcall(Auras.Read)
+  -- In a fight the game hides which are on: said once, at the end.
+  local hidden = ok and current == nil and Auras.why == Auras.HIDDEN
   local on = {}
   for _, a in ipairs(ok and type(current) == "table" and current or {}) do on[a.id] = true end
   local lines, parts = { string.format(L.AURAS_HEADING, #list) }, {}
@@ -327,6 +354,7 @@ function Auras.Lines()
     end
   end
   if #parts > 0 then lines[#lines + 1] = table.concat(parts, ", ") end
+  if hidden then lines[#lines + 1] = L.AURAS_HIDDEN end
   return lines
 end
 

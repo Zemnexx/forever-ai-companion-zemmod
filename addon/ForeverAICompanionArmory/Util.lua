@@ -23,6 +23,44 @@ function Util.secret(v)
   return not ok or is
 end
 
+-- What the game hides from addons -------------------------------------------------
+-- This client (1.60.1) has the modern "secret values" rules: in combat (and
+-- in encounters and PvP matches) it hides auras and the character sheet's
+-- stats from addons. An aura read is then refused with an error ("Auras
+-- cannot be accessed when secret while tainted"), a stat comes back secret.
+-- Its own documentation says when (C_Secrets, SecretPredicateAPIDocumentation.lua),
+-- and those reads wait until the game shows them again. Same rule as the
+-- main addon (Collect.lua).
+
+-- One of the game's yes/no answers, or nil when it can't be had (missing,
+-- failing, or itself a secret).
+local function ask(fn, ...)
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, ...)
+  if not ok or v == nil or Util.secret(v) then return nil end
+  return v and true or false
+end
+
+-- In combat. InCombatLockdown is how addons know about combat, and is never a secret.
+function Util.fighting()
+  return ask(InCombatLockdown) or ask(UnitAffectingCombat, "player") or false
+end
+
+-- Whether the game hides this kind of data from addons right now: "auras" or
+-- "stats". Never on a client without secret values (no C_Secrets, no
+-- issecretvalue), nor when C_Secrets.HasSecretRestrictions() says this build
+-- has none. Otherwise when the game says they are secret now
+-- (C_Secrets.ShouldAurasBeSecret / ShouldUnitStatsBeSecret: combat,
+-- encounters, PvP matches), and in combat in any case.
+local SECRET_NOW = { auras = "ShouldAurasBeSecret", stats = "ShouldUnitStatsBeSecret" }
+function Util.hidden(kind)
+  local S = type(C_Secrets) == "table" and C_Secrets or nil
+  if not S and not issecretvalue then return false end
+  if S and ask(S.HasSecretRestrictions) == false then return false end
+  if S and ask(S[SECRET_NOW[kind]]) then return true end
+  return Util.fighting()
+end
+
 -- A number the addon can compute with, or nil.
 function Util.num(v)
   if v == nil or type(v) ~= "number" or Util.secret(v) then return nil end
