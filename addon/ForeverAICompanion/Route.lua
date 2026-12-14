@@ -7255,10 +7255,11 @@ function Route:OnLogChanged(newLevel)
   log = log or Route.Log()
   r.quests = r.quests or {}
   local resort = self:Option("resort")
-  local added = false
+  local added, fresh = false, false
   for id, q in pairs(log) do
     if not r.quests[id] then
       r.quests[id] = true
+      fresh = true
       local inRoute = r.stops["p" .. id] ~= nil
       -- A group's quest (Route.ApplyGroups) has its objective and turn-in
       -- planned already: nothing to add. Otherwise, with re-sorting on, the
@@ -7282,6 +7283,12 @@ function Route:OnLogChanged(newLevel)
       else
         local joined, why = false, nil
         if resort then joined, why = self:AddQuest(r, q) end
+        -- No place from the game yet (it may come a moment after the quest
+        -- is accepted): it joins once there is one (Route:PlaceFromGame).
+        if not joined and why == "none" then
+          r.placeWait = r.placeWait or {}
+          r.placeWait[id] = q.title or ("#" .. id)
+        end
         if joined then
           added = true
           r.added = r.added or {}
@@ -7299,12 +7306,14 @@ function Route:OnLogChanged(newLevel)
       end
     end
   end
+  -- A quest entered the log: the game's place for a stop of the route that has none.
+  local placedNow = fresh and self:PlaceFromGame(r, log) or false
   local level = num(newLevel) or num(safe(UnitLevel, "player"))
   if level and r.level and level > r.level then markStale(r, "level", level) end
   local last = r.resorted
   self:Check()
   -- (Unless picking it up already re-sorted the route: a pickup done ahead.)
-  if added and r.resorted == last then self:Resort("picked up") end
+  if (added or placedNow) and r.resorted == last then self:Resort(added and "picked up" or "placed") end
   self:Changed()
 end
 
@@ -7603,6 +7612,7 @@ function Route:Tick()
   local st = cur and r.steps[cur]
   if st and st.kind == "fly" and UnitOnTaxi and safe(UnitOnTaxi, "player") then st.flew = true end
   if st and not st.stop then self:Check() end
+  self:CheckPlaces(t)
   self:CheckElsewhere(t)
   self:UpdateWaypoint()
   if self.onTick then pcall(self.onTick) end
@@ -7826,6 +7836,107 @@ function Route:AddQuest(r, q)
     r.steps[#r.steps + 1] = { kind = s.kind, stop = s.id, added = true }
   end
   return true
+end
+
+-- Places the game gives later -----------------------------------------------------------
+-- The game's place for a quest (its area on its map, its next waypoint) may
+-- come a moment after the quest is accepted, or only once it is complete.
+-- When a quest enters the log (Route:OnLogChanged) and every PLACE_EVERY
+-- seconds (Route:CheckPlaces, from Tick), for the quests in the log:
+--   - a stop still to do that has no place (an objective while its quest is
+--     not complete, a hand-in once it is) takes the game's place when there
+--     is one now (objectivePlace, turninPlace). Only a stop with no place: a
+--     place it has is never replaced. Its quest's area in the plan's order
+--     (s.block) was chosen without that place, so the quest's stops go
+--     where they are nearest, like those of a quest added after the plan;
+--   - a quest picked up that could not join the route for want of a place
+--     (Route:AddQuest's "none", noted in r.placeWait) joins it, under
+--     AddQuest's rules, once the game gives one.
+-- Then the route is re-sorted ("placed"). With nothing waiting, nothing is read.
+Route.PLACE_EVERY = 5         -- seconds between those checks
+Route.PLACED_KEPT = 5         -- stops placed this way, kept for the diagnostics
+Route.UNPLACED_NAMED = 4      -- stops with no place named in the diagnostics
+
+-- Where the game puts the stop of `kind` of quest q (a Route.Log entry) now, or nil.
+local function gamePlace(kind, q, onMap)
+  if q.failed then return nil end
+  if kind == "objective" and not q.complete then return objectivePlace(q.id, onMap) end
+  if kind == "turnin" and q.complete then
+    local okF, f = false, nil
+    if ns.QuestHelp and ns.QuestHelp.Finisher then okF, f = pcall(ns.QuestHelp.Finisher, q.id) end
+    return turninPlace(q, onMap, okF and type(f) == "table" and { [q.id] = f } or nil)
+  end
+end
+
+local function notePlaced(r, text)
+  r.placedLater = r.placedLater or {}
+  if #r.placedLater >= Route.PLACED_KEPT then table.remove(r.placedLater, 1) end
+  r.placedLater[#r.placedLater + 1] = date("%H:%M", now()) .. " " .. text
+end
+
+-- See above. Returns true when route r changed. log: Route.Log()'s, when the caller has it.
+function Route:PlaceFromGame(r, log)
+  local wait = {}
+  for _, st in ipairs(r.steps) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    if s and (s.kind == "objective" or s.kind == "turnin") and not placed(s) and r.quests and r.quests[s.q] then wait[#wait + 1] = s end
+  end
+  if #wait == 0 and not (r.placeWait and next(r.placeWait)) then return false end
+  log = log or Route.Log()
+  local onMap, changed = {}, false
+  for _, s in ipairs(wait) do
+    local q = log[s.q]
+    local p = q and gamePlace(s.kind, q, onMap)
+    if placed(p) then
+      for _, k in ipairs(PLACE_KEYS) do s[k] = p[k] end
+      if p.giver and not s.giver then s.giver = p.giver end
+      for _, o in pairs(r.stops) do if o.q == s.q then o.block = nil end end
+      notePlaced(r, string.format("%s %s (%s)", s.id, tostring(s.title), tostring(s.zone or "?")))
+      changed = true
+    end
+  end
+  for id, title in pairs(r.placeWait or {}) do
+    local q = log[id]
+    if not q or r.stops["o" .. id] or r.stops["t" .. id] then
+      -- (Gone from the log, or in the route by now.)
+      r.placeWait[id] = nil
+    elseif placed(gamePlace(q.complete and "turnin" or "objective", q, onMap)) then
+      local joined, why = self:AddQuest(r, q)
+      if joined or why ~= "none" then r.placeWait[id] = nil end
+      if joined then
+        changed = true
+        r.added = r.added or {}
+        r.added[#r.added + 1] = title
+        -- No longer out of the route's reach, nor what made it out of date.
+        for i = #(r.notAdded or {}), 1, -1 do if r.notAdded[i] == title then table.remove(r.notAdded, i) end end
+        if r.notAdded and #r.notAdded == 0 then r.notAdded = nil end
+        local st = r.stale
+        if st and st.why == "accepted" and st.detail == title and st.reason == "none" then
+          r.stale = nil
+          -- (Another quest picked up off the route still waits: out of date for that one.)
+          local other
+          for oid in pairs(r.placeWait) do
+            if log[oid] and not r.stops["p" .. oid] and (not other or oid < other) then other = oid end
+          end
+          if other then markStale(r, "accepted", r.placeWait[other], "none", log[other].level) end
+        end
+        local s = r.stops["o" .. id] or r.stops["t" .. id]
+        notePlaced(r, string.format("%d %s joined (%s)", id, tostring(title), tostring(s and s.zone or "?")))
+      end
+    end
+  end
+  if r.placeWait and not next(r.placeWait) then r.placeWait = nil end
+  return changed
+end
+
+-- From Tick, every PLACE_EVERY seconds.
+function Route:CheckPlaces(t)
+  if t - (self.placesCheckedAt or -1e9) < self.PLACE_EVERY then return end
+  self.placesCheckedAt = t
+  local r = self:Current()
+  if not r or not self:PlaceFromGame(r) then return end
+  -- (Re-sorting off: the order stays, the view shows the place.)
+  if not self:Resort("placed") then self:Changed() end
 end
 
 -- Has the player clearly gone elsewhere? Checked every ELSEWHERE_EVERY
@@ -9511,12 +9622,32 @@ function Route:Diagnostics()
   -- The pace of the steps checked off against the model.
   d.pace, d.paceSteps = Route.Pace(r)
   if #d.paceSteps == 0 then d.paceSteps = nil end
-  local byKind, unplaced = {}, 0
+  local byKind, unplaced = {}, {}
   for _, s in pairs(r.stops) do
     byKind[s.kind] = (byKind[s.kind] or 0) + 1
-    if not placed(s) then unplaced = unplaced + 1 end
+    if not placed(s) then unplaced[#unplaced + 1] = s.id end
   end
-  byKind.unplaced = unplaced
+  byKind.unplaced = #unplaced
+  -- Which stops have no place (UNPLACED_NAMED at most): id, title, the zone known.
+  if #unplaced > 0 then
+    table.sort(unplaced)
+    local names = {}
+    for i = 1, math.min(#unplaced, Route.UNPLACED_NAMED) do
+      local s = r.stops[unplaced[i]]
+      names[i] = string.format("%s %s (%s)", s.id, tostring(s.title), tostring(s.zone or "no zone"))
+    end
+    if #unplaced > #names then names[#names + 1] = string.format("+%d more", #unplaced - #names) end
+    byKind.unplacedStops = table.concat(names, ", ")
+  end
+  -- Stops the game gave a place later, quests picked up that joined then,
+  -- and those still waiting for one (Route:PlaceFromGame).
+  if r.placedLater then d.placedLater = table.concat(r.placedLater, ", ") end
+  if r.placeWait and next(r.placeWait) then
+    local waiting = {}
+    for id, title in pairs(r.placeWait) do waiting[#waiting + 1] = string.format("%d %s", id, tostring(title)) end
+    table.sort(waiting)
+    d.waitingForPlace = table.concat(waiting, ", ")
+  end
   local done, total = self:Progress()
   d.stops, d.excluded = byKind, r.excluded
   d.plan = {
@@ -9873,6 +10004,6 @@ end
 -- The route's steps that call into the game or the window, traced for an
 -- error's diagnostics (Route.Caught).
 for _, name in ipairs({ "UpdateWaypoint", "SetWaypoint", "ClearWaypoint", "Check", "Resort", "OnLogChanged", "AddQuest",
-                        "OnTurnedIn", "ConfirmChains", "StartLook", "Changed" }) do
+                        "PlaceFromGame", "OnTurnedIn", "ConfirmChains", "StartLook", "Changed" }) do
   if type(Route[name]) == "function" then Route[name] = Route.Traced(name, Route[name]) end
 end
