@@ -34,7 +34,8 @@
 --      returns a better order with a reason per step; the app checks it, and
 --      Route.CheckAnswer checks it again here.
 --   3. Keeping it current, without the AI: each step checks itself off from
---      the game's state (Route:Check), a step can be skipped by hand, and a
+--      the game's state (Route:Check), a step can be skipped by hand (a
+--      pick-up skipped stays out of later plans: Route.SkipRecord), and a
 --      change the route does not know about (a quest picked up or abandoned,
 --      a level gained) marks it out of date. The current step sets the game's
 --      map waypoint (Route:UpdateWaypoint).
@@ -273,17 +274,26 @@ end
 -- The player's own words for the route ("Avoid Blasted Lands", "I have 45
 -- minutes"), per character (routeNotes), sent to the AI with every plan
 -- ("playerNotes"). The AI turns them into rules, the steer: { avoidZones,
--- onlyZones (zone names), avoidQuests (quest ids), horizonMinutes, applied
--- (its sentence on how it applied them), dropped (what the checks dropped) }.
+-- onlyZones (zone names), avoidGivers (names of quest givers whose quests
+-- the player skips), avoidTitles (quest titles, or a part several titles
+-- share: "Feralas Mission"), avoidQuests (quest ids of the request's
+-- stops), horizonMinutes, applied (its sentence on how it applied them),
+-- dropped (what the checks dropped), v (STEER_VERSION) }. Givers and titles
+-- are rules for every later pool, not ids of the quests there were then.
 -- Code checks it (Route.ValidateSteer) and applies it everywhere
 -- (Route.SteerWhy): the pool, the route's own order, the AI's, the re-sort,
 -- "Zones ahead". Kept per character with the notes it was made for
 -- (routeSteer = { notes, steer }), so every plan with the same notes uses
--- it; new notes wait for the AI's next answer.
+-- it; new notes wait for the AI's next answer, and so does a steer kept
+-- before STEER_VERSION (it could not hold givers or titles: the same notes
+-- are asked again).
 Route.NOTES_MAX = 250           -- characters of the notes
 Route.STEER_MIN_MINUTES = 15    -- the play time the notes may set: at least...
 Route.STEER_MAX_MINUTES = 240   -- ...and at most
-Route.STEER_LIST_MAX = 20       -- zones or quests in one of the steer's lists at most
+Route.STEER_LIST_MAX = 20       -- zones, quests, givers or titles in one of the steer's lists at most
+Route.STEER_NAME_MIN = 4        -- characters of a giver's name or a title at least (shorter ones match too much)...
+Route.STEER_NAME_MAX = 40       -- ...and at most (a longer one is cut: what is left still matches as a part)
+Route.STEER_VERSION = 2         -- 2: givers and titles
 
 -- The notes as they are kept and sent: the game's escape sequences ("|c",
 -- "|r", links, textures) and control characters out, spaces collapsed,
@@ -333,20 +343,51 @@ function Route.NotesKey(notes)
   return k
 end
 
--- The steer worked out for these notes (by Route.NotesKey), or nil.
+-- The steer worked out for these notes (by Route.NotesKey), or nil. One
+-- kept before STEER_VERSION is not used: the notes go to the AI again, and
+-- its answer brings a steer that can name givers and titles.
 function Route:SteerFor(notes)
   local data = charData()
   local e = data and data.routeSteer
   local key = Route.NotesKey(notes)
   if not key or type(e) ~= "table" or type(e.steer) ~= "table" or Route.NotesKey(e.notes) ~= key then return nil end
+  if (num(e.steer.v) or 1) < Route.STEER_VERSION then return nil end
   return e.steer
+end
+
+-- How many letters a text has (a UTF-8 letter is one, whatever its length).
+local function letters(t)
+  local n = 0
+  for _ in t:gmatch("[^\128-\191]") do n = n + 1 end
+  return n
+end
+
+-- A quest giver's name or a quest title as the steer keeps it
+-- (avoidGivers, avoidTitles): the game's escape sequences and control
+-- characters out, spaces collapsed and trimmed, STEER_NAME_MAX letters at
+-- most (never a letter cut in two). nil for what is not a string. The app
+-- does the same (route.js steerName).
+function Route.SteerName(v)
+  if type(v) ~= "string" then return nil end
+  local t = v:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", ""):gsub("%c", " "):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+  local count, cut = 0, nil
+  for pos in t:gmatch("()[^\128-\191]") do
+    count = count + 1
+    if count > Route.STEER_NAME_MAX then cut = pos break end
+  end
+  if cut then t = t:sub(1, cut - 1):gsub(" $", "") end
+  return t
 end
 
 -- Checks the steer the AI sent against the request: zones of `zones` ({
 -- [lower-case name] = name }, case-insensitive, the request's spelling
 -- kept), quests of `quests` ({ [id] = true }), the minutes bounded
--- (STEER_MIN_MINUTES to STEER_MAX_MINUTES). Anything else is dropped and
--- listed (steer.dropped). nil when nothing of it holds.
+-- (STEER_MIN_MINUTES to STEER_MAX_MINUTES). Givers' names and titles
+-- (Route.SteerName) are not checked against the request: they apply to
+-- quests that are not in the pool yet; one shorter than STEER_NAME_MIN
+-- letters is dropped, the same one twice (in any capitals) kept once.
+-- Anything else is dropped and listed (steer.dropped). nil when nothing of
+-- it holds. The app checks it the same way (route.js validateSteer).
 function Route.ValidateSteer(raw, zones, quests)
   if type(raw) ~= "table" then return nil end
   local out, dropped = {}, {}
@@ -366,6 +407,24 @@ function Route.ValidateSteer(raw, zones, quests)
   end
   zoneList("avoidZones")
   zoneList("onlyZones")
+  local function nameList(key)
+    local list, seen = {}, {}
+    local given = raw[key]
+    for _, v in ipairs(type(given) == "table" and given or {}) do
+      local name = Route.SteerName(v)
+      if not name then
+        dropped[#dropped + 1] = string.format("%s: ? (not a name)", key)
+      elseif letters(name) < Route.STEER_NAME_MIN then
+        dropped[#dropped + 1] = string.format("%s: %s (too short)", key, name ~= "" and name or "?")
+      elseif not seen[name:lower()] and #list < Route.STEER_LIST_MAX then
+        seen[name:lower()] = true
+        list[#list + 1] = name
+      end
+    end
+    if #list > 0 then out[key] = list end
+  end
+  nameList("avoidGivers")
+  nameList("avoidTitles")
   local qs, seenQ = {}, {}
   local given = raw.avoidQuests
   for _, q in ipairs(type(given) == "table" and given or {}) do
@@ -397,29 +456,50 @@ function Route.ValidateSteer(raw, zones, quests)
     end
   end
   if #dropped > 0 then out.dropped = dropped end
-  if not (out.avoidZones or out.onlyZones or out.avoidQuests or out.horizonMinutes or out.applied) then return nil end
+  if not (out.avoidZones or out.onlyZones or out.avoidGivers or out.avoidTitles or out.avoidQuests or out.horizonMinutes or out.applied) then
+    return nil
+  end
   return out
 end
 
 -- Why the steer leaves place or stop p (of quest q, else p.q) out, or nil:
--- "quest" (a quest it skips), "zone X" (a zone it avoids), "outside X, Y"
--- (not in the zones it stays in). A place with no zone is not left out by zone.
+-- "quest" (a quest it skips), "giver X" (a pick-up whose giver's name has
+-- X in it, in any capitals), "title X" (a stop whose quest title has X in
+-- it), "zone X" (a zone it avoids), "outside X, Y" (not in the zones it
+-- stays in). A giver counts only on a pick-up (p.kind "pickup"): a stop of
+-- a quest in the log names who takes it back, not who gave it. A place with
+-- no zone is not left out by zone. The app matches the same way
+-- (route.js steerExcludes).
 local steerSetsOf = setmetatable({}, { __mode = "k" })
 function Route.SteerWhy(steer, p, q)
   if type(steer) ~= "table" or type(p) ~= "table" then return nil end
   local sets = steerSetsOf[steer]
   if not sets then
-    sets = { quests = {}, avoid = {} }
+    sets = { quests = {}, avoid = {}, givers = {}, titles = {} }
     for _, id in ipairs(type(steer.avoidQuests) == "table" and steer.avoidQuests or {}) do if num(id) then sets.quests[id] = true end end
     for _, z in ipairs(type(steer.avoidZones) == "table" and steer.avoidZones or {}) do if type(z) == "string" then sets.avoid[z:lower()] = true end end
     if type(steer.onlyZones) == "table" and #steer.onlyZones > 0 then
       sets.only = {}
       for _, z in ipairs(steer.onlyZones) do if type(z) == "string" then sets.only[z:lower()] = true end end
     end
+    for _, key in ipairs({ "givers", "titles" }) do
+      local given = key == "givers" and steer.avoidGivers or steer.avoidTitles
+      for _, name in ipairs(type(given) == "table" and given or {}) do
+        if type(name) == "string" and name ~= "" then sets[key][#sets[key] + 1] = { name = name, low = name:lower() } end
+      end
+    end
     steerSetsOf[steer] = sets
   end
   q = q or p.q
   if num(q) and sets.quests[q] then return "quest" end
+  if p.kind == "pickup" and type(p.giver) == "string" and #sets.givers > 0 then
+    local g = p.giver:lower()
+    for _, e in ipairs(sets.givers) do if g:find(e.low, 1, true) then return "giver " .. e.name end end
+  end
+  if type(p.title) == "string" and #sets.titles > 0 then
+    local t = p.title:lower()
+    for _, e in ipairs(sets.titles) do if t:find(e.low, 1, true) then return "title " .. e.name end end
+  end
   local z = type(p.zone) == "string" and p.zone:lower() or nil
   if z then
     if sets.avoid[z] then return "zone " .. p.zone end
@@ -1192,13 +1272,16 @@ function Route:Build(yield)
     if way then s.onWay, s.questKind = way, kind
     elseif onWayOnly(qlevel) then s.onWay = "green" end
   end
+  -- (What the faction gates leave out, in any of QuestHelp's lists below: for the diagnostics.)
+  if ns.QuestHelp and ns.QuestHelp.GatedReset then ns.QuestHelp.GatedReset() end
   local help = questHelpForRoute(yield)
   local excluded, stops, seen, excludedIds, professionSkipped = {}, {}, {}, {}, {}
   -- Elite and group quests left out as not easy: { [id] = levels above the character }.
   local notEasy = {}
   -- Left out for a reputation ({ [id] = { faction, need, have, below, hostile } },
-  -- QuestHelp's rules) and because their giver didn't offer them ({ [id] = record }).
-  local repLeft, offerLeft = {}, {}
+  -- QuestHelp's rules), because their giver didn't offer them ({ [id] = record })
+  -- and because the player skipped them ({ [id] = record }, Route.SkipRecord).
+  local repLeft, offerLeft, skipLeft = {}, {}, {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
       professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by,
@@ -1330,6 +1413,12 @@ function Route:Build(yield)
     if num(id) and not log[id] and not completed(id) and not excludedIds[id] then
       exclude("notOffered", id)
       offerLeft[id] = rec
+    end
+  end
+  for id, rec in pairs(help and type(help.skipOut) == "table" and help.skipOut or {}) do
+    if num(id) and not log[id] and not completed(id) and not excludedIds[id] then
+      exclude("skipped", id)
+      skipLeft[id] = rec
     end
   end
   -- What the quests in the log need (QuestHelp:Needs), for the shared work.
@@ -1504,9 +1593,10 @@ function Route:Build(yield)
   local nearby = help and ns.QuestHelp.Nearby and questHelpCall(yield, function() return ns.QuestHelp:Nearby(yield) end) or nil
   -- QuestieDB there, but its index not built yet (the first seconds after login).
   local loading = not help and ns.QuestHelp and ns.QuestHelp.Database and ns.QuestHelp.Database() ~= nil or false
+  local gated = ns.QuestHelp and ns.QuestHelp.GatedTaken and ns.QuestHelp.GatedTaken() or nil
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
     level = level, greenBelow = greenBelow, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats, notEasy = notEasy,
-    repLeft = repLeft, offerLeft = offerLeft,
+    repLeft = repLeft, offerLeft = offerLeft, skipLeft = skipLeft, gateLeft = Route.GateLeftList(gated, log),
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil }
@@ -2993,9 +3083,10 @@ end
 --     instead when it is worth PLAN_MARGIN more experience per hour.
 --   - Always: a complete quest handed in within NEAR_TURNIN (measured) of
 --     the character or a stop kept; a quest giver within NEAR_PICKUP of the
---     character, then of a stop kept (NEAR_PICKUP_MAX, not one the player
---     skipped), offered at least as a pick-up; then the pick-ups in passing
---     (PASSING_*). MAX_STOPS holds for the rest.
+--     character, then of a stop kept (NEAR_PICKUP_MAX), offered at least as
+--     a pick-up; then the pick-ups in passing (PASSING_*). MAX_STOPS holds
+--     for the rest. (A quest whose pick-up the player skipped is not among
+--     the candidates at all: Route.SkipRecord.)
 --   - Quests only on the way: green ones the option leaves to the
 --     on-the-way rule (GREEN_FLOORS), easy elite and group quests, dungeon
 --     quests (ELITE_EASY_BELOW): never in an area nor chosen above; after
@@ -3012,16 +3103,12 @@ local KIND_RANK = { pickup = 1, objective = 2, turnin = 3 }
 -- reaches (reach(s): true when stop s on another continent is reached), and
 -- the units of quests only on the way (s.onWay: green, elite, dungeon), in
 -- no area: only Route.Select's on-the-way pass takes them.
-local function makeUnits(stops, cont, level, skipped, reach)
-  skipped = skipped or {}
+local function makeUnits(stops, cont, level, reach)
   local groupOf, otherQ, hereQ = {}, {}, {}
   for _, s in ipairs(stops) do if s.group then groupOf[s.q] = s.group end end
   local units, byKey = {}, {}
   for _, s in ipairs(stops) do
-    -- A quest whose pick-up the player skipped is left out: the planner
-    -- does not bring it back on its own.
-    local dropped = skipped[s.q] and (s.kind == "pickup" or s.forPickup)
-    if not passingOnly(s) and not s.outsidePool and not dropped then
+    if not passingOnly(s) and not s.outsidePool then
       if cont and s.cont and s.cont ~= cont and not (reach and reach(s)) then
         if not s.onWay then otherQ[s.q] = otherQ[s.q] or s end
       else
@@ -3418,8 +3505,7 @@ end
 
 -- stops: the candidates (Build's, with the shared work and the quests' work
 -- added); here: where the character stands; opts: { outlook (the zones, see
--- Route.Outlook), flights, level, skipped = { [q] = true }: pick-ups the
--- player skipped in the last plan, prev = { rank = { [q] = order }, set by
+-- Route.Outlook), flights, level, prev = { rank = { [q] = order }, set by
 -- Route:NewPlan from the last plan }, yield, horizon, speed, needs (what
 -- each quest needs: its target areas, for the on-the-way pass) }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
@@ -3440,7 +3526,7 @@ function Route.Select(stops, here, opts)
   local ctx = Route.TimeContext(opts.flights, opts.speed, opts.hearth)
   for _, s in ipairs(stops) do if not num(s.minutes) then s.minutes = Route.WorkMinutes(s, nil) end end
   local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level, opts.hearth)
-  local units, areas, otherQ, ways = makeUnits(stops, cont, level, opts.skipped, function(s) return Route.Reaches(ctx, here, s) end)
+  local units, areas, otherQ, ways = makeUnits(stops, cont, level, function(s) return Route.Reaches(ctx, here, s) end)
   for _, a in ipairs(areas) do a.n = 0 end
   local route = { seq = {}, areas = {}, here = here, minutes = 0, extra = 0, xp = 0, crossings = 0 }
   local unitOfStop = {}
@@ -3826,7 +3912,6 @@ function Route.Select(stops, here, opts)
   -- Quest givers close to the character, then to a stop kept: offered at
   -- least as a pick-up (NEAR_PICKUP_MAX, the nearest first, past MAX_STOPS
   -- near the character).
-  local skipped = opts.skipped or {}
   local nearPicks, nearKept = {}, 0
   for _, s in ipairs(stops) do
     if s.kind == "pickup" and not passingOnly(s) and placed(s) and (not (cont and s.cont and s.cont ~= cont) or Route.Reaches(ctx, here, s)) then
@@ -3834,7 +3919,7 @@ function Route.Select(stops, here, opts)
         local d = measured(here, s)
         if d and d <= Route.NEAR_PICKUP then nearKept = nearKept + 1 end
       -- (A quest only on the way, green, elite or dungeon: only by the on-the-way pass above.)
-      elseif not skipped[s.q] and not s.onWay then
+      elseif not s.onWay then
         nearPicks[#nearPicks + 1] = { s = s, d = measured(here, s) }
       end
     end
@@ -5513,14 +5598,6 @@ function Route:NewPlan(built, yield, opts)
   local data0 = charData()
   local old = data0 and data0.route
   local prev = not opts.fresh and Route.PrevOf(old, at) or nil
-  -- Quests whose pick-up the player skipped in the plan before: not forced in by NEAR_PICKUP.
-  local skipped = {}
-  if type(old) == "table" and type(old.steps) == "table" and type(old.stops) == "table" then
-    for _, st in ipairs(old.steps) do
-      local s = st.stop and old.stops[st.stop]
-      if s and st.state == "skipped" and st.kind == "pickup" and num(s.q) then skipped[s.q] = true end
-    end
-  end
   -- The steering: the steer known for these notes leaves its stops out of
   -- the pool (Route.SteerStops) and sets the horizon. Notes it is not known
   -- for yet go to the AI; its answer applies them (Route:OnResult).
@@ -5575,7 +5652,7 @@ function Route:NewPlan(built, yield, opts)
   -- and its experience per hour within the horizon (the time model below).
   -- Select marks the stops it keeps, so the plan used is the one chosen last.
   local function choose(withPrev)
-    local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level, skipped = skipped,
+    local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level,
       prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs, horizon = horizon })
     local orderOpts = { hearth = hearth, crossings = crossings, speed = speed }
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
@@ -5625,9 +5702,9 @@ function Route:NewPlan(built, yield, opts)
   -- The last build, for Route:RouteReason, the "nearby left out" diagnostics (in memory only).
   local lb = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
-    cap = num(self:Option("levelCap")) or 0, skipped = skipped, minutes = info.minutes, green = greenOf,
+    cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, repLeft = built.repLeft or {},
-    offerLeft = built.offerLeft or {} }
+    offerLeft = built.offerLeft or {}, skipLeft = built.skipLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
   if not opts.dryRun then self.lastBuild = lb end
@@ -5641,6 +5718,8 @@ function Route:NewPlan(built, yield, opts)
     levelCap = num(self:Option("levelCap")) or 0,
     greenBelow = greens.below, greens = greens, onWayKinds = ways,
     repLeft = Route.RepLeftList(built.repLeft),
+    -- What the faction gates left out (Route.GateLeftList), for the diagnostics.
+    gateLeft = built.gateLeft,
     professionSkipped = built.professionSkipped,
     chainLeftOut = built.chainLeftOut,
     horizon = horizon, speed = speed, riding = riding,
@@ -5836,6 +5915,17 @@ function Route.RepReason(gate, texts)
     return string.format(gate.ender and texts.ROUTE_WHY_REP_SEEN_ENDER or texts.ROUTE_WHY_REP_SEEN, tostring(gate.name or gate.npc or "?"))
   end
   local QH = ns.QuestHelp
+  -- A faction that refused the character once (QuestHelp.FactionGates):
+  -- "probably needs a better standing with Timbermaw Hold: Report to
+  -- Rageroar wasn't offered to you at Hostile".
+  if gate.factionGate then
+    local fname = QH and QH.FactionName and QH.FactionName(gate.faction) or ("#" .. tostring(gate.faction or "?"))
+    local at = QH and QH.LevelWord and QH.LevelWord(gate.level) or tostring(gate.level or "?")
+    if gate.via == "seen" then
+      return string.format(texts.ROUTE_WHY_REP_GATE_SEEN, fname, tostring(gate.npcName or gate.npc or "?"), at)
+    end
+    return string.format(texts.ROUTE_WHY_REP_GATE, fname, tostring(gate.fromName or gate.from or "?"), at)
+  end
   -- Its giver (or hand-in NPC) is of a faction the character is Unfriendly or worse with.
   if gate.giver or gate.ender then
     local fname = QH and QH.FactionName and QH.FactionName(gate.faction) or ("#" .. tostring(gate.faction or "?"))
@@ -5861,8 +5951,33 @@ function Route.RepLeftList(repLeft)
   for i = 1, math.min(#ids, Route.REP_KEPT) do
     local g = repLeft[ids[i]]
     out.list[i] = { q = ids[i], faction = g.faction, need = g.need, have = g.have, below = g.below, hostile = g.hostile,
-      giver = g.giver, ender = g.ender, name = g.name, npc = g.npc, base = g.base, seen = g.seen, reaction = g.reaction }
+      giver = g.giver, ender = g.ender, name = g.name, npc = g.npc, base = g.base, seen = g.seen, reaction = g.reaction,
+      factionGate = g.factionGate, level = g.level, from = g.from, fromName = g.fromName, npcName = g.npcName, via = g.via }
   end
+  return out
+end
+
+-- The quests the faction gates left out of a build (QuestHelp.GatedTaken:
+-- { [faction] = { [quest id] = true } }), quests in the log aside: { {
+-- faction, n, ids = the first GATE_LEFT_KEPT by id } }, by faction, or nil.
+Route.GATE_LEFT_KEPT = 8
+function Route.GateLeftList(gated, log)
+  if type(gated) ~= "table" then return nil end
+  local out = {}
+  for f, set in pairs(gated) do
+    local ids = {}
+    for q in pairs(type(set) == "table" and set or {}) do
+      if num(q) and not (log and log[q]) then ids[#ids + 1] = q end
+    end
+    if num(f) and #ids > 0 then
+      table.sort(ids)
+      local kept = {}
+      for k = 1, math.min(#ids, Route.GATE_LEFT_KEPT) do kept[k] = ids[k] end
+      out[#out + 1] = { faction = f, n = #ids, ids = kept }
+    end
+  end
+  if #out == 0 then return nil end
+  table.sort(out, function(a, b) return a.faction < b.faction end)
   return out
 end
 
@@ -5870,12 +5985,16 @@ end
 -- reputation (up to REP_KEPT: id, faction, what it needs and what the
 -- character has), the quests their givers didn't offer, still held (up to
 -- REP_KEPT: id, the giver's id, when), the NPCs seen not to deal with the
--- character (up to REP_KEPT), and what the giver rule saw for the plan's
--- pick-ups (up to GIVERS_KEPT: each giver's npc id, QuestieDB's factionID,
--- FactionData's faction and the standing used). "left out: 1 (4101 giver
--- Furze: Timbermaw Hold Hostile (-3500), its base); not offered: none;
--- unfriendly seen: none; givers: 86799 giver 15542 Furze: factionID none in
--- Questie's data".
+-- character (up to REP_KEPT), what the giver rule saw for the plan's
+-- pick-ups (up to GIVERS_KEPT: what QuestieDB has of the quest, its reward
+-- factions, a reputation it needs and its prerequisites; each giver's npc
+-- id, QuestieDB's factionID, FactionData's faction and the standing used),
+-- and the faction gates holding with the quests each left out of the plan
+-- (QuestHelp.FactionGates). "left out: 1 (4101 giver Furze: Timbermaw Hold
+-- Hostile (-3500), its base); not offered: none; unfriendly seen: none;
+-- givers: 86799 (rewards: none in Questie, after: none in Questie) giver
+-- 235909 Furze: factionID 0 (unknown); gates: Timbermaw Hold at Hostile
+-- (86752 not offered 2026-12-14 13:37): 86799, 86796".
 Route.GIVERS_KEPT = 8
 function Route.ReputationText(r)
   local QH = ns.QuestHelp
@@ -5885,7 +6004,31 @@ function Route.ReputationText(r)
     return word and word ~= tostring(v) and string.format("%s (%d)", word, v) or tostring(v)
   end
   local function factionName(f) return QH and QH.FactionName and QH.FactionName(f) or ("#" .. tostring(f)) end
+  local function levelWord(l) return QH and QH.LevelWord and QH.LevelWord(l) or tostring(l) end
   local function when(at) return date and num(at) and date("%Y-%m-%d %H:%M", at) or tostring(at) end
+  -- The reputation QuestieDB says a quest rewards: "rewards Timbermaw Hold
+  -- +100 and Darnassus -25", or "rewards: none in Questie".
+  local function rewardsText(f)
+    if type(f) ~= "table" or type(f.rewards) ~= "table" or #f.rewards == 0 then return "rewards: none in Questie" end
+    local each = {}
+    for _, e in ipairs(f.rewards) do each[#each + 1] = string.format("%s %s%s", factionName(e[1]), e[2] > 0 and "+" or "", tostring(e[2])) end
+    return "rewards " .. table.concat(each, " and ")
+  end
+  -- What QuestieDB has of a quest to pick up (QuestHelp.QuestRepFacts):
+  -- "rewards Timbermaw Hold +100, needs Timbermaw Hold at least Neutral
+  -- (0), after 86751", or nil without it.
+  local function questFacts(q)
+    local f = QH and QH.QuestRepFacts and QH.QuestRepFacts(q)
+    if type(f) ~= "table" then return nil end
+    local bits = { rewardsText(f) }
+    if f.minRep then bits[#bits + 1] = string.format("needs %s at least %s", factionName(f.minRep[1]), standing(f.minRep[2])) end
+    if f.maxRep then bits[#bits + 1] = string.format("needs %s below %s", factionName(f.maxRep[1]), standing(f.maxRep[2])) end
+    local after = {}
+    if f.group then after[#after + 1] = table.concat(f.group, " and ") end
+    if f.single then after[#after + 1] = #f.single > 1 and ("one of " .. table.concat(f.single, ", ")) or tostring(f.single[1]) end
+    bits[#bits + 1] = #after > 0 and ("after " .. table.concat(after, " and ")) or "after: none in Questie"
+    return table.concat(bits, ", ")
+  end
   local parts = {}
   local rl = type(r) == "table" and r.repLeft or nil
   if type(rl) == "table" and num(rl.n) then
@@ -5893,6 +6036,9 @@ function Route.ReputationText(r)
     for _, e in ipairs(type(rl.list) == "table" and rl.list or {}) do
       if e.hostile then
         items[#items + 1] = string.format("%d with a faction hostile to you", e.q)
+      elseif e.factionGate then
+        -- (Which gate, and what made it: the gates part below.)
+        items[#items + 1] = string.format("%d gated", e.q)
       elseif e.seen then
         items[#items + 1] = string.format("%d %s %s: seen unfriendly in the game (reaction %s)", e.q, e.ender and "ender" or "giver",
           tostring(e.name or e.npc), tostring(e.reaction or "?"))
@@ -5909,23 +6055,31 @@ function Route.ReputationText(r)
   else
     parts[#parts + 1] = r and "left out: none" or "left out: no plan"
   end
+  -- (Each with the reputation QuestieDB says it rewards: what a faction gate would form from.)
   local no = QH and QH.NotOfferedList and QH.NotOfferedList() or {}
   if #no > 0 then
     local items = {}
     for i = 1, math.min(#no, Route.REP_KEPT) do
       local e = no[i]
-      items[i] = string.format("%d by %s at %s", e.q, tostring(e.npc), when(e.at))
+      local f = QH.QuestRepFacts and QH.QuestRepFacts(e.q)
+      items[i] = string.format("%d by %s at %s%s", e.q, tostring(e.npc), when(e.at), f and (" (" .. rewardsText(f) .. ")") or "")
     end
     parts[#parts + 1] = string.format("not offered: %d (%s%s)", #no, table.concat(items, "; "), #no > #items and "; ..." or "")
   else
     parts[#parts + 1] = "not offered: none"
   end
+  -- (Each with the factions its quests reward, by QuestieDB: what a faction gate would form from.)
   local seen = QH and QH.SeenUnfriendlyList and QH.SeenUnfriendlyList() or {}
   if #seen > 0 then
     local items = {}
     for i = 1, math.min(#seen, Route.REP_KEPT) do
       local e = seen[i]
-      items[i] = string.format("%d %s, reaction %s at %s", e.npc, tostring(e.name or "?"), tostring(e.reaction or "?"), when(e.at))
+      local fs = QH.NpcRewardFactions and QH.NpcRewardFactions(e.npc)
+      local names = {}
+      for _, f in ipairs(fs or {}) do names[#names + 1] = factionName(f) end
+      items[i] = string.format("%d %s, reaction %s at %s (%s)", e.npc, tostring(e.name or "?"), tostring(e.reaction or "?"), when(e.at),
+        fs and (#names > 0 and ("its quests reward " .. table.concat(names, " and ")) or "its quests reward none")
+        or "its quests' rewards: none in Questie")
     end
     parts[#parts + 1] = string.format("unfriendly seen: %d (%s%s)", #seen, table.concat(items, "; "), #seen > #items and "; ..." or "")
   else
@@ -5947,8 +6101,9 @@ function Route.ReputationText(r)
           local givers = {}
           for _, g in ipairs(seenBy or {}) do
             local what
-            if not g.template then
-              what = "factionID none in Questie's data"
+            -- (0 or none: a faction QuestieDB doesn't know, not one without a reputation.)
+            if not g.template or g.template == 0 then
+              what = string.format("factionID %s (unknown)", g.template and "0" or "none")
             elseif not g.faction then
               what = string.format("factionID %d: not a reputation faction", g.template)
             else
@@ -5959,7 +6114,8 @@ function Route.ReputationText(r)
           end
           if not seenBy then givers[1] = "no Questie data"
           elseif #givers == 0 then givers[1] = "no NPC gives it" end
-          items[#items + 1] = string.format("%d %s", s.q, table.concat(givers, " / "))
+          local facts = questFacts(s.q)
+          items[#items + 1] = string.format("%d %s%s", s.q, facts and ("(" .. facts .. ") ") or "", table.concat(givers, " / "))
         end
       end
     end
@@ -5968,6 +6124,32 @@ function Route.ReputationText(r)
     else
       parts[#parts + 1] = string.format("givers: %s%s", table.concat(items, "; "), more > 0 and string.format("; %d more", more) or "")
     end
+  end
+  -- The faction gates holding, each with the quests it left out of the plan (r.gateLeft).
+  local gates = QH and QH.FactionGateList and QH.FactionGateList() or {}
+  if #gates == 0 then
+    parts[#parts + 1] = "gates: none"
+  else
+    local left = {}
+    for _, e in ipairs(type(r) == "table" and type(r.gateLeft) == "table" and r.gateLeft or {}) do
+      if type(e) == "table" and num(e.faction) then left[e.faction] = e end
+    end
+    local items = {}
+    for _, g in ipairs(gates) do
+      local why = g.via == "seen" and string.format("%s %s seen unfriendly %s", tostring(g.npc), tostring(g.name or "?"), when(g.at))
+        or string.format("%s not offered %s", tostring(g.from), when(g.at))
+      local text = string.format("%s at %s (%s)", factionName(g.faction), levelWord(g.level), why)
+      if type(r) == "table" then
+        local e = left[g.faction]
+        if e and type(e.ids) == "table" and #e.ids > 0 then
+          text = text .. ": " .. table.concat(e.ids, ", ") .. ((num(e.n) or 0) > #e.ids and string.format(" and %d more", e.n - #e.ids) or "")
+        else
+          text = text .. ": nothing left out"
+        end
+      end
+      items[#items + 1] = text
+    end
+    parts[#parts + 1] = "gates: " .. table.concat(items, " / ")
   end
   return table.concat(parts, "; ")
 end
@@ -5995,6 +6177,11 @@ function Route:RouteReason(r, id, rel)
   if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en) end
   if why == "rep" then return Route.RepReason(lb.repLeft and lb.repLeft[id], en) end
   if why == "notOffered" then return en.ROUTE_WHY_NOT_OFFERED end
+  if why == "skipped" then
+    local rec = lb.skipLeft and lb.skipLeft[id]
+    local at = type(rec) == "table" and num(rec.at)
+    return "you skipped it" .. (at and date and (" on " .. date("%Y-%m-%d %H:%M", at)) or "")
+  end
   if why then return why .. " (option off)" end
   local s
   for _, st in ipairs(lb.stops or {}) do
@@ -6037,7 +6224,6 @@ function Route:RouteReason(r, id, rel)
     return string.format("work in %s (%s): giver not within %d yd of you or a stop, or past %d", tostring(s.awayWork.zone),
       tostring(s.awayWork.contName), Route.PASSING_YARDS, Route.PASSING_MAX)
   end
-  if lb.skipped and lb.skipped[id] then return "skipped in the last plan" end
   if not placed(s) then return "giver not placed" end
   local at = r.at or {}
   if s.cont and at.cont and s.cont ~= at.cont then return "other continent (" .. tostring(s.contName or "?") .. ")" end
@@ -6093,9 +6279,10 @@ function Route:NearbyLeftOut(r, built, at)
     -- off, nor a green one the option leaves to the on-the-way rule, nor one
     -- that can't be done alone (raid, pvp; elite, group and dungeon quests
     -- only on the way).
+    local where = namedPlace(row.at) or {}
     local expected = not (row.fail and NEARBY_NOT_EXPECTED[row.fail]) and not (row.grey and not greyOn)
       and not greenWay(num(row.level), level, greenBelow) and not row.kind
-      and not (r.steer and Route.SteerWhy(r.steer, namedPlace(row.at) or {}, id))
+      and not (r.steer and Route.SteerWhy(r.steer, { zone = where.zone, kind = "pickup", giver = row.giver, title = row.name }, id))
     if id and expected and not (r.stops["p" .. id] or r.stops["o" .. id] or r.stops["t" .. id]) then
       local p = namedPlace(row.at)
       local d = p and measured(at, p)
@@ -6464,8 +6651,8 @@ end
 -- The steer as the request carries it: the rules and the AI's sentence.
 function Route.SteerForAI(steer)
   if type(steer) ~= "table" then return nil end
-  return { avoidZones = steer.avoidZones, onlyZones = steer.onlyZones, avoidQuests = steer.avoidQuests,
-    horizonMinutes = steer.horizonMinutes, applied = steer.applied }
+  return { avoidZones = steer.avoidZones, onlyZones = steer.onlyZones, avoidGivers = steer.avoidGivers, avoidTitles = steer.avoidTitles,
+    avoidQuests = steer.avoidQuests, horizonMinutes = steer.horizonMinutes, applied = steer.applied }
 end
 
 function Route:AskAI(r)
@@ -6632,6 +6819,8 @@ function Route:OnResult(res)
   if r.notes and not r.steer then
     local steer = Route.ValidateSteer(data.steer, Route.RequestZones(r), Route.RequestQuests(r))
     if steer then
+      -- (Kept with its version: a steer of an older one is asked for again, Route:SteerFor.)
+      steer.v = Route.STEER_VERSION
       local saved = charData()
       if saved then saved.routeSteer = { notes = r.notes, steer = steer } end
       removed = Route.SteerPlan(r, steer)
@@ -6800,8 +6989,8 @@ function Route:AddTurnIns(r, log)
   for id, q in pairs(log) do
     if q.complete and r.stops["o" .. id] and not r.stops["t" .. id] then
       local p = turninPlace(q, {}, nil)
-      -- (A hand-in the plan's steering leaves out: not in this route.)
-      if p and r.steer and Route.SteerWhy(r.steer, p, id) then p = nil end
+      -- (A hand-in the plan's steering leaves out, by its place or its quest's title: not in this route.)
+      if p and r.steer and Route.SteerWhy(r.steer, { zone = p.zone, kind = "turnin", title = q.title }, id) then p = nil end
       if p then
         local s = stop("turnin", id, q.title, q.level, p)
         r.stops[s.id] = s
@@ -6884,13 +7073,111 @@ function Route:Check()
   return #doneNow
 end
 
+-- Quests the player skipped ---------------------------------------------------------------
+-- A pick-up the player skips by hand (Route:Skip: the row, the tracker,
+-- /ia route skip) is recorded per character (questsSkipped: { [quest id] =
+-- { at } }). While the record holds the quest is not available to the
+-- route (QuestHelp's rule "skipped", like a quest its giver didn't offer:
+-- out of the pool, the current zone's quests, the follow-ups and the looks
+-- on the way; never a quest in the log), so no later plan brings it back. A
+-- record holds SKIP_KEEP_DAYS days; un-skipping that step (Route:Unskip)
+-- or picking the quest up after all removes it, and "Bring back skipped
+-- quests" in the view's options removes them all. At most SKIP_KEPT (the
+-- oldest go).
+Route.SKIP_KEEP_DAYS = 7
+Route.SKIP_KEPT = 100
+
+local function skipStore(create)
+  local data = charData()
+  if type(data) ~= "table" then return nil end
+  if type(data.questsSkipped) ~= "table" then
+    if not create then return nil end
+    data.questsSkipped = {}
+  end
+  return data.questsSkipped
+end
+
+-- Records that the player skipped quest q's pick-up.
+function Route:NoteSkipped(q)
+  if not num(q) then return false end
+  local store = skipStore(true)
+  if not store then return false end
+  store[q] = { at = now() }
+  local all = {}
+  for id, rec in pairs(store) do
+    if num(id) and type(rec) == "table" then all[#all + 1] = { q = id, at = num(rec.at) or 0 } else store[id] = nil end
+  end
+  if #all > Route.SKIP_KEPT then
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.q < b.q end)
+    for k = 1, #all - Route.SKIP_KEPT do store[all[k].q] = nil end
+  end
+  return true
+end
+
+-- The record that the player skipped quest q, while it holds (within
+-- SKIP_KEEP_DAYS days; one that no longer does is dropped), or nil.
+function Route.SkipRecord(q)
+  local store = skipStore(false)
+  local rec = store and num(q) and store[q]
+  if type(rec) ~= "table" then return nil end
+  if now() - (num(rec.at) or 0) >= Route.SKIP_KEEP_DAYS * 86400 then
+    store[q] = nil
+    return nil
+  end
+  return rec
+end
+
+-- Drops the record for quest q (un-skipped, or picked up after all).
+function Route:ForgetSkipped(q)
+  local store = skipStore(false)
+  if not (store and num(q) and store[q]) then return false end
+  store[q] = nil
+  return true
+end
+
+-- The records still holding: { { q, at } }, newest first.
+function Route.SkippedList()
+  local store = skipStore(false)
+  local out = {}
+  for q in pairs(store or {}) do
+    local rec = num(q) and Route.SkipRecord(q)
+    if rec then out[#out + 1] = { q = q, at = num(rec.at) or 0 } end
+  end
+  table.sort(out, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.q < b.q end)
+  return out
+end
+
+-- "Bring back skipped quests": every record goes; they come back from the
+-- next plan. Returns how many there were.
+function Route:BringBackSkipped()
+  local n = #Route.SkippedList()
+  local data = charData()
+  if data then data.questsSkipped = nil end
+  self:Changed()
+  return n
+end
+
+-- For the diagnostics: "2 (86799 at 2026-12-14 13:37, 86796 at 2026-12-14
+-- 13:40)", up to SKIPPED_SHOWN, or "none".
+Route.SKIPPED_SHOWN = 10
+function Route.SkippedText()
+  local list = Route.SkippedList()
+  if #list == 0 then return "none" end
+  local items = {}
+  for k = 1, math.min(#list, Route.SKIPPED_SHOWN) do
+    items[k] = string.format("%d at %s", list[k].q, date and date("%Y-%m-%d %H:%M", list[k].at) or tostring(list[k].at))
+  end
+  return string.format("%d (%s%s)", #list, table.concat(items, ", "), #list > #items and ", ..." or "")
+end
+
 -- Skips step i (the current one by default) by hand.
 -- What depends on a quest step: after a pickup, the quest's objective and
 -- turn-in; after an objective, its turn-in.
 local LATER = { pickup = { objective = true, turnin = true }, objective = { turnin = true } }
 
 -- Skipping a step also skips the steps still to do that depend on it for the
--- same quest, marked as skipped along with it (skippedWith = its stop).
+-- same quest, marked as skipped along with it (skippedWith = its stop). A
+-- pick-up skipped is recorded (Route:NoteSkipped): later plans leave it out.
 function Route:Skip(i)
   local r = self:Current()
   if not r then return false end
@@ -6899,6 +7186,7 @@ function Route:Skip(i)
   if not st or st.state then return false end
   st.state, st.skippedAt, st.skippedWith = "skipped", now(), nil
   local s = st.stop and r.stops[st.stop]
+  if s and st.kind == "pickup" then self:NoteSkipped(s.q) end
   if s and LATER[st.kind] then
     for _, other in ipairs(r.steps) do
       local o = other.stop and r.stops[other.stop]
@@ -6928,8 +7216,10 @@ function Route:Unskip(i)
   local st = i and r.steps[i]
   if not st or st.state ~= "skipped" then return false end
   st.state, st.skippedAt, st.skippedWith = nil, nil, nil
-  -- Exactly the steps it took with it come back.
+  -- Exactly the steps it took with it come back, and a pick-up's record goes.
   if st.stop then bringBack(r, st.stop) end
+  local s = st.stop and r.stops[st.stop]
+  if s and st.kind == "pickup" then self:ForgetSkipped(s.q) end
   self:Check()
   self:UpdateWaypoint()
   self:Changed()
@@ -6952,10 +7242,17 @@ end
 local pendingRemoval = {}
 
 -- The quest log changed: picked-up quests the route knows become part of it.
+-- (A quest the player skipped and then picked up after all: its record goes.)
 function Route:OnLogChanged(newLevel)
   local r = self:Current()
+  local skips = skipStore(false)
+  local log
+  if skips and next(skips) then
+    log = Route.Log()
+    for q in pairs(log) do if skips[q] then skips[q] = nil end end
+  end
   if not r then return end
-  local log = Route.Log()
+  log = log or Route.Log()
   r.quests = r.quests or {}
   local resort = self:Option("resort")
   local added = false
@@ -7244,8 +7541,8 @@ function Route:AddLooked(r, rows)
         if Route.ForLaterLevel(row.level, level, cap) then later = true else why = "hard" end
       end
       local p = not why and namedPlace(row.at)
-      -- (What the plan's steering leaves out stays out.)
-      if p and r.steer and Route.SteerWhy(r.steer, p, id) then p = nil end
+      -- (What the plan's steering leaves out stays out: by its place, its giver or its title.)
+      if p and r.steer and Route.SteerWhy(r.steer, { zone = p.zone, kind = "pickup", giver = row.giver, title = row.name }, id) then p = nil end
       local d = p and measured(here, p)
       if d and d <= self.LOOK_YARDS then
         p.giver = row.giver
@@ -8343,12 +8640,12 @@ function Route:DismissHint(q)
 end
 
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
-  pvp = "ROUTE_EX_PVP", rep = "ROUTE_EX_REP", notOffered = "ROUTE_EX_NOT_OFFERED", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
+  pvp = "ROUTE_EX_PVP", rep = "ROUTE_EX_REP", notOffered = "ROUTE_EX_NOT_OFFERED", skipped = "ROUTE_EX_SKIPPED", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
   weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
   failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES" }
-local EXCLUDED_ORDER = { "notes", "hard", "profession", "rep", "notOffered", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat", "daily",
-  "weekly", "green", "grey", "failed" }
+local EXCLUDED_ORDER = { "notes", "skipped", "hard", "profession", "rep", "notOffered", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat",
+  "daily", "weekly", "green", "grey", "failed" }
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -8498,9 +8795,32 @@ local function levelColours(levels, label)
   return table.concat(parts, "; ")
 end
 
+-- The givers and titles a steer skips that its sentence ("applied") doesn't
+-- name already, in `texts` (L by default): "Skipping quests from Field
+-- Captain Arunnel. Skipping quests whose title has "Feralas Mission"." or nil.
+function Route.SteerNamesText(steer, texts)
+  texts = texts or L
+  if type(steer) ~= "table" then return nil end
+  local said = type(steer.applied) == "string" and steer.applied:lower() or ""
+  local function unsaid(given, quote)
+    local out = {}
+    for _, n in ipairs(type(given) == "table" and given or {}) do
+      if type(n) == "string" and not said:find(n:lower(), 1, true) then out[#out + 1] = quote and ('"' .. n .. '"') or n end
+    end
+    return out
+  end
+  local parts = {}
+  local givers, titles = unsaid(steer.avoidGivers), unsaid(steer.avoidTitles, true)
+  if #givers > 0 then parts[#parts + 1] = string.format(texts.ROUTE_STEER_GIVERS, table.concat(givers, ", ")) end
+  if #titles > 0 then parts[#parts + 1] = string.format(texts.ROUTE_STEER_TITLES, table.concat(titles, ", ")) end
+  if #parts == 0 then return nil end
+  return table.concat(parts, " ")
+end
+
 -- The steering, under the plan's source line: what the AI says it applied
--- ("Steering: Avoiding Blasted Lands."), or that the notes wait for the AI
--- or for the next plan; nil without notes.
+-- ("Steering: Avoiding Blasted Lands."), with the givers and titles it
+-- skips that the sentence doesn't name (Route.SteerNamesText), or that the
+-- notes wait for the AI or for the next plan; nil without notes.
 function Route:SteerText(r)
   r = r or self:Current()
   if not r then return nil end
@@ -8509,6 +8829,8 @@ function Route:SteerText(r)
   local changed = Route.NotesKey(notes) ~= Route.NotesKey(r.notes)
   if type(r.steer) == "table" then
     local line = string.format(L.ROUTE_STEERING, r.steer.applied or L.ROUTE_STEER_IN_USE)
+    local names = Route.SteerNamesText(r.steer)
+    if names then line = line .. " " .. names end
     if changed then line = line .. " " .. L.ROUTE_STEER_CHANGED end
     return line
   end
@@ -8521,12 +8843,15 @@ function Route:SteerText(r)
 end
 
 -- The steer in use, for the diagnostics: "avoid zones: Blasted Lands; avoid
+-- givers: Field Captain Arunnel; avoid titles: Feralas Mission; avoid
 -- quests: 3821; 45 min; applied: ...; dropped: onlyZones: Atlantis".
 function Route.SteerDiagText(steer)
   if type(steer) ~= "table" then return nil end
   local parts = {}
   if steer.avoidZones then parts[#parts + 1] = "avoid zones: " .. table.concat(steer.avoidZones, ", ") end
   if steer.onlyZones then parts[#parts + 1] = "only zones: " .. table.concat(steer.onlyZones, ", ") end
+  if steer.avoidGivers then parts[#parts + 1] = "avoid givers: " .. table.concat(steer.avoidGivers, ", ") end
+  if steer.avoidTitles then parts[#parts + 1] = "avoid titles: " .. table.concat(steer.avoidTitles, ", ") end
   if steer.avoidQuests then
     local ids = {}
     for i, q in ipairs(steer.avoidQuests) do ids[i] = tostring(q) end
@@ -9161,9 +9486,11 @@ function Route:Diagnostics()
   d.repeatable = string.format("option %s (%s); %s", skip and "on" or "off", skip and "every repeatable quest skipped" or "first times planned",
     ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or "none found")
   -- Reputation, always: the quests the plan left out for it, those their
-  -- givers didn't offer, the NPCs seen not to deal with the character, and
-  -- what the giver rule saw for the plan's pick-ups.
+  -- givers didn't offer, the NPCs seen not to deal with the character, what
+  -- the giver rule saw for the plan's pick-ups, and the faction gates.
   d.reputation = Route.ReputationText(r)
+  -- The quests whose pick-up the player skipped by hand, still left out (Route.SkipRecord).
+  d.skipped = Route.SkippedText()
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)

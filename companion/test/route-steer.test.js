@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
-import { checkPlan, validateSteer, buildRouteSystem, buildRouteMessage, xpPerHour, AI_WORSE } from '../src/route.js';
+import { checkPlan, validateSteer, steerExcludes, steerName, buildRouteSystem, buildRouteMessage, xpPerHour, AI_WORSE } from '../src/route.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
@@ -330,10 +330,159 @@ test('the AI\'s instructions describe the notes, the steer and its answer; the m
   assert.match(sys, /Anything else \(other players, what happens in the world, anything that is not routing\) is not something a route can do: say so in the steer's "applied"\./);
   assert.match(sys, /- With "playerNotes", answer with a "steer" too: "avoidZones"/);
   assert.match(sys, /"horizonMinutes" \(only when the player says how long they will play, 15 to 240\)/);
-  assert.match(sys, /"steer":\{"avoidZones":\["\.\.\."\],"onlyZones":\["\.\.\."\],"avoidQuests":\[0\],"horizonMinutes":0,"applied":"\.\.\."\}\}/);
+  assert.match(sys, /"steer":\{"avoidZones":\["\.\.\."\],"onlyZones":\["\.\.\."\],"avoidGivers":\["\.\.\."\],"avoidTitles":\["\.\.\."\],"avoidQuests":\[0\],"horizonMinutes":0,"applied":"\.\.\."\}\}/);
   assert.match(buildRouteSystem('es'), /"advice" and the steer's "applied" in Spanish/);
   const msg = buildRouteMessage({ stops: [], playerNotes: 'Avoid\u0007 *Blasted* Lands' });
   assert.match(msg, /"playerNotes":"Avoid Blasted Lands"/);
   assert.equal(typeof xpPerHour, 'function');
   assert.equal(AI_WORSE, 0.2);
+});
+
+// The owner's case of 1.29.2: "Skip quests from Field Captain Arunnel" while
+// none of his quests was in the stops. Givers and titles are rules for every
+// later pool: by the character, Scouting the Coast from Field Captain
+// Arunnel and Feralas Mission II from another giver; in the log, a complete
+// quest handed in to Arunnel and Feralas Mission Debrief.
+const ARUNNEL = `
+  OFFER(2301, "Scouting the Coast", 1440, 55, 52, 30)
+  NPCS[42301].name = "Field Captain Arunnel"
+  OFFER(2302, "Feralas Mission II", 1440, 55, 48, 30)
+  ADD_QUEST(2900, "Arunnel's Report", 1440, 0.53, 0.53, true, 30)
+  NPCS[9000 + 2900].name = "Field Captain Arunnel"
+  ADD_QUEST(2901, "Feralas Mission Debrief", 1440, 0.56, 0.5, false, 30)
+`;
+const ARUNNEL_STEER = `{ avoidGivers = { "captain ARUNNEL", "Ab" }, avoidTitles = { "feralas mission" },
+  applied = "Skipping quests from Field Captain Arunnel." }`;
+
+test('avoidGivers leaves out a pick-up whose giver has the name in it, whole, never a quest in the log; avoidTitles leaves out a part of a title, pick-ups and log quests alike; from the AI\'s answer and every plan after (the addon and the app)', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Skip quests from Field Captain Arunnel and the Feralas Missions")
+    local r = PLAN(true)
+    local function state(x) return { HAS(x, "^%a2301$"), HAS(x, "^%a2302$"), x.stops.t2900 ~= nil, HAS(x, "^%a2901$") } end
+    local a = { payload = ns.Route:Payload(r), before = state(r) }
+    ANSWER(r, "ai1", ${ARUNNEL_STEER})
+    a.after = state(r)
+    local kept = ns.Core:CharData().routeSteer.steer
+    a.kept = { givers = kept.avoidGivers, titles = kept.avoidTitles, dropped = kept.dropped, v = kept.v }
+    -- Plan again: out of the pool.
+    local r2 = PLAN(true)
+    a.again = state(r2)
+    a.why = { ns.Route:RouteReason(r2, 2301, 0), ns.Route:RouteReason(r2, 2302, 0), ns.Route:RouteReason(r2, 2901, 0) }
+    a.excluded = r2.excluded.notes
+    local d = ns.Route:Diagnostics()
+    a.diag, a.nearby, a.applied = d.steer, d.nearbyLeftOut, d.steerApplied
+    a.view = ns.RouteUI:ViewData().steer
+    a.payload2 = ns.Route:Payload(r2)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + ARUNNEL);
+  assert.deepEqual(out.before, [true, true, true, true], 'all planned before the steer');
+  assert.deepEqual(out.after, [false, false, true, false], 'the hand-in to Arunnel of a quest in the log stays');
+  assert.deepEqual(out.kept, { givers: ['captain ARUNNEL'], titles: ['feralas mission'], dropped: ['avoidGivers: Ab (too short)'], v: 2 });
+  assert.deepEqual(out.again, [false, false, true, false]);
+  assert.deepEqual(out.why, ['left out by your steering (giver captain ARUNNEL)', 'left out by your steering (title feralas mission)',
+    'left out by your steering (title feralas mission)']);
+  assert.equal(out.excluded, 3);
+  assert.equal(out.diag, 'avoid givers: captain ARUNNEL; avoid titles: feralas mission; applied: Skipping quests from Field Captain Arunnel.; dropped: avoidGivers: Ab (too short)');
+  assert.ok(!out.nearby.some((l) => /^p230[12] /.test(l)), out.nearby.join('\n'));
+  assert.match(out.applied, /, 4 out of the pool$/, 'the stops: p2301, p2302, o2901, t2901');
+  assert.equal(out.view, 'Steering: Skipping quests from Field Captain Arunnel. Skipping quests whose title has "feralas mission".',
+    'the giver its sentence names is not said again; the title it doesn\'t name is');
+  assert.deepEqual(out.payload2.steer, { avoidGivers: ['captain ARUNNEL'], avoidTitles: ['feralas mission'], applied: 'Skipping quests from Field Captain Arunnel.' });
+  // The app: the AI's own steer, its order with every stop: the same stops go.
+  const plan = out.payload;
+  const answer = { steps: plan.stops.map((s) => ({ kind: s.kind, stop: s.id })),
+    steer: { avoidGivers: ['captain ARUNNEL', 'Ab'], avoidTitles: ['feralas mission'], applied: 'Skipping quests from Field Captain Arunnel.' } };
+  const app = checkPlan(answer, plan);
+  const left = (steps) => steps.filter((st) => /^[pot]230[12]$|^[pot]2901$/.test(st.stop || '')).map((st) => st.stop);
+  assert.deepEqual(left(app.steps), []);
+  assert.ok(app.steps.some((st) => st.stop === 't2900'), 'the hand-in to Arunnel stays');
+  assert.equal(app.dropped.find((d) => d.why === 'left out by the steering').n, plan.stops.filter((s) => /^[pot]230[12]$|^[ot]2901$/.test(s.id)).length);
+  assert.deepEqual(app.steer, { avoidGivers: ['captain ARUNNEL'], avoidTitles: ['feralas mission'], applied: 'Skipping quests from Field Captain Arunnel.',
+    dropped: ['avoidGivers: Ab (too short)'] });
+  // The addon's kept steer, carried by the request: kept by the app too, whatever the AI says.
+  const plan2 = out.payload2;
+  const stops2 = new Map(plan2.stops.map((s) => [s.id, s]));
+  const kept = validateSteer({ steer: { avoidZones: ['Ashenvale'] } }, plan2, stops2, new Map());
+  assert.deepEqual(kept, { steer: { avoidGivers: ['captain ARUNNEL'], avoidTitles: ['feralas mission'], applied: 'Skipping quests from Field Captain Arunnel.' }, dropped: [] });
+});
+
+test('a steer kept before givers and titles existed (no version) is not used: the same notes go to the AI again, and its answer is kept with version 2', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("Avoid the Barrens. Skip quests from Field Captain Arunnel")
+    -- Kept by addon 1.29.2: these notes, a zone, and the AI's sentence of then.
+    ns.Core:CharData().routeSteer = { notes = "avoid the barrens. skip quests from field captain arunnel",
+      steer = { avoidZones = { "The Barrens" }, applied = "Avoiding The Barrens. No quest from Field Captain Arunnel is in this route." } }
+    -- (The same steer with the version would be used: only the version keeps it out.)
+    ns.Core:CharData().routeSteer.steer.v = 2
+    local control = ns.Route:SteerFor(ns.Route:Notes()) ~= nil
+    ns.Core:CharData().routeSteer.steer.v = nil
+    local r = PLAN(true)
+    local p = ns.Route:Payload(r)
+    local a = { control = control, steer = r.steer or false, barrens = HAS(r, "^%a21"), sent = p.steer or false, notes = p.playerNotes or false,
+      view = ns.RouteUI:ViewData().steer }
+    ANSWER(r, "ai1", { avoidZones = { "The Barrens" }, avoidGivers = { "Field Captain Arunnel" },
+      applied = "Skipping quests from Field Captain Arunnel. Avoiding The Barrens." }, "^%a21")
+    local kept = ns.Core:CharData().routeSteer.steer
+    a.kept = { v = kept.v, givers = kept.avoidGivers, zones = kept.avoidZones }
+    local r2 = PLAN(true)
+    a.steer2 = { v = r2.steer and r2.steer.v or false, givers = r2.steer and r2.steer.avoidGivers or false }
+    a.barrens2 = HAS(r2, "^%a21")
+    a.sent2 = ns.Route:Payload(r2).steer
+    a.view2 = ns.RouteUI:ViewData().steer
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + ARUNNEL);
+  assert.equal(out.control, true, 'kept for these notes');
+  assert.equal(out.steer, false, 'not used');
+  assert.equal(out.barrens, true);
+  assert.equal(out.sent, false, 'the request carries the notes without a steer: the AI makes a new one');
+  assert.equal(out.notes, 'Avoid the Barrens. Skip quests from Field Captain Arunnel');
+  assert.equal(out.view, "Your steering needs the AI: the route below doesn't use it yet");
+  assert.deepEqual(out.kept, { v: 2, givers: ['Field Captain Arunnel'], zones: ['The Barrens'] });
+  assert.deepEqual(out.steer2, { v: 2, givers: ['Field Captain Arunnel'] });
+  assert.equal(out.barrens2, false);
+  assert.deepEqual(out.sent2, { avoidZones: ['The Barrens'], avoidGivers: ['Field Captain Arunnel'],
+    applied: 'Skipping quests from Field Captain Arunnel. Avoiding The Barrens.' });
+  assert.equal(out.view2, 'Steering: Skipping quests from Field Captain Arunnel. Avoiding The Barrens.');
+});
+
+test('givers and titles are checked the same way by the addon and the app: cleaned, too short dropped, cut at 40 letters, once in any capitals; a steer of them alone holds; matching is a plain part in any capitals', () => {
+  const out = json(`
+    local V = ns.Route.ValidateSteer
+    local a = {}
+    a.names = V({ avoidGivers = { "Ab", "  Field |cffff0000Captain|r   Arunnel  ", "field captain ARUNNEL", 42, "" },
+      avoidTitles = { "Feralas Mission", string.rep("\\195\\156", 45), "Mission " .. string.rep("x", 40), "a.b(" } }, {}, {})
+    a.alone = V({ avoidTitles = { "Feralas Mission" } }, {}, {})
+    a.short = V({ avoidGivers = { "Ab" } }, {}, {}) or false
+    local W = ns.Route.SteerWhy
+    local steer = { avoidGivers = { "captain ARUNNEL" }, avoidTitles = { "a.b(" } }
+    a.why = { W(steer, { kind = "pickup", giver = "Field Captain Arunnel" }) or false, W(steer, { kind = "turnin", giver = "Field Captain Arunnel" }) or false,
+      W(steer, { kind = "objective", title = "Try A.B( Here" }) or false, W(steer, { kind = "pickup", title = "aXb(" }) or false }
+    RESULT = ns.Json.Encode(a)`);
+  const longTitle = 'Ü'.repeat(40);
+  const expected = { avoidGivers: ['Field Captain Arunnel'], avoidTitles: ['Feralas Mission', longTitle, `Mission ${'x'.repeat(32)}`, 'a.b('],
+    dropped: ['avoidGivers: Ab (too short)', 'avoidGivers: ? (not a name)', 'avoidGivers: ? (too short)'] };
+  assert.deepEqual(out.names, expected);
+  assert.deepEqual(out.alone, { avoidTitles: ['Feralas Mission'] });
+  assert.equal(out.short, false, 'nothing holds: no steer');
+  assert.deepEqual(out.why, ['giver captain ARUNNEL', false, 'title a.b(', false], 'a giver only on a pick-up; a title as plain text, not a pattern');
+  // The app.
+  const raw = { avoidGivers: ['Ab', '  Field |cffff0000Captain|r   Arunnel  ', 'field captain ARUNNEL', 42, ''],
+    avoidTitles: ['Feralas Mission', 'Ü'.repeat(45), `Mission ${'x'.repeat(40)}`, 'a.b('] };
+  const v = validateSteer({ steer: raw }, { playerNotes: 'x', stops: [] }, new Map(), new Map());
+  const { dropped, ...rules } = expected;
+  assert.deepEqual(v, { steer: rules, dropped });
+  assert.equal(validateSteer({ steer: { avoidTitles: ['Feralas Mission'] } }, { playerNotes: 'x' }, new Map(), new Map()).steer.avoidTitles[0], 'Feralas Mission');
+  assert.deepEqual(validateSteer({ steer: { avoidGivers: ['Ab'] } }, { playerNotes: 'x' }, new Map(), new Map()), { steer: null, dropped: ['avoidGivers: Ab (too short)'] });
+  assert.equal(steerName('x'.repeat(39) + ' yz'), 'x'.repeat(39), 'cut, then trimmed');
+  const ex = steerExcludes({ avoidGivers: ['captain ARUNNEL'], avoidTitles: ['a.b('] });
+  assert.deepEqual([ex({ kind: 'pickup', giver: 'Field Captain Arunnel' }), ex({ kind: 'turnin', giver: 'Field Captain Arunnel' }),
+    ex({ kind: 'objective', title: 'Try A.B( Here' }), ex({ kind: 'pickup', title: 'aXb(' })], [true, false, true, false]);
+});
+
+test('the AI is told to fill givers and titles from the notes even when none of those quests is in the stops, and that avoidQuests is only for the stops', () => {
+  const sys = buildRouteSystem('en');
+  assert.match(sys, /"avoidGivers" \(the names of quest givers whose quests the player wants to skip/);
+  assert.match(sys, /"avoidTitles" \(the titles of quests the player wants to skip, or the part of a title several quests share, such as "Feralas Mission"\), each at least 4 characters/);
+  assert.match(sys, /fill them from the notes even when none of those quests is in the stops, because the addon applies them to every later plan/);
+  assert.match(sys, /"avoidQuests" \(the ids of quests in the stops the player wants to skip: only quests in the stops;/);
+  assert.match(sys, /"applied": one short sentence saying what is skipped and avoided, and what a route can't do \(for example "Skipping quests from Field Captain Arunnel\. Avoiding Blasted Lands\./);
+  assert.match(sys, /which quests to skip \(by name, by their quest giver or by a part of their title\)/);
 });

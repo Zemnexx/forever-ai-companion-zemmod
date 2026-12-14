@@ -174,7 +174,7 @@ test('the giver\'s window: a quest it doesn\'t list is learned and left out, bac
   assert.deepEqual(out.recorded, [43830, false, 43840], 'the zone\'s quests it starts when QuestieDB has no questStarts');
   assert.deepEqual(out.after, { orders: false, supplies: true, ridge: false, notOffered: 2 });
   assert.equal(out.why, 'its giver didn\'t offer it to you when you were there (a requirement the data doesn\'t show, often reputation)');
-  assert.match(out.line, /not offered: 2 \((3830 by 43830|3840 by 43840) at \d{4}-\d\d-\d\d \d\d:\d\d; (3830 by 43830|3840 by 43840) at [^;]*\); unfriendly seen: none; /);
+  assert.match(out.line, /not offered: 2 \((3830 by 43830|3840 by 43840) at \d{4}-\d\d-\d\d \d\d:\d\d \(rewards: none in Questie\); (3830 by 43830|3840 by 43840) at [^;]*\); unfriendly seen: none; /);
   assert.equal(out.level.orders, true);
   assert.equal(out.again.orders, false);
   assert.equal(out.within.orders, false, 'the same standing: the record holds');

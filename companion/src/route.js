@@ -37,7 +37,9 @@ export const PASSING_YARDS = 400;      // a pick-up in passing goes next to a st
 export const PASSING_MAX = 4;          // ...that many at most in a route (as Route.PASSING_MAX)
 export const STEER_MIN_MINUTES = 15;   // the play time the player's steering may set: at least... (as Route.STEER_MIN_MINUTES)
 export const STEER_MAX_MINUTES = 240;  // ...and at most (as Route.STEER_MAX_MINUTES)
-export const STEER_LIST_MAX = 20;      // zones or quests in one of the steer's lists at most (as Route.STEER_LIST_MAX)
+export const STEER_LIST_MAX = 20;      // zones, quests, givers or titles in one of the steer's lists at most (as Route.STEER_LIST_MAX)
+export const STEER_NAME_MIN = 4;       // characters of a giver's name or a title in the steer at least (as Route.STEER_NAME_MIN)...
+export const STEER_NAME_MAX = 40;      // ...and at most: a longer one is cut, what is left still matches as a part (as Route.STEER_NAME_MAX)
 export const ELITE_EASY_BELOW = 4;     // an elite or group quest this many levels below the character is easy (as Route.ELITE_EASY_BELOW)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
@@ -265,13 +267,32 @@ export function repairPassing(steps, plan, stops, flights, tr, cross) {
   return { steps: out, moved, dropped };
 }
 
+// Lower case for the steer's names, as the addon's Lua does it (string.lower:
+// A to Z only), so both sides match the same quests.
+const asciiLower = (s) => String(s).replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+// A quest giver's name or a quest title as the steer keeps it (as
+// Route.SteerName): the game's escape sequences and control characters out,
+// spaces collapsed and trimmed, STEER_NAME_MAX characters at most. null for
+// what is not a string.
+export function steerName(v) {
+  if (typeof v !== 'string') return null;
+  let s = v.replace(/\|c[0-9a-fA-F]{8}/g, '').replace(/\|r/g, '').replace(/\|/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
+  const chars = Array.from(s);
+  if (chars.length > STEER_NAME_MAX) s = chars.slice(0, STEER_NAME_MAX).join('').replace(/ $/, '');
+  return s;
+}
+
 // The player's steering (as Route.ValidateSteer in the addon): the rules the
 // AI made of "playerNotes", checked against the request. Zone names must be
 // zones of the request (its stops, flights, the character, the hearthstone,
 // the zone outlook, "zoneNames": any case, its spelling kept), quest ids
-// quests of its stops, the minutes are bounded. The rules the addon already
-// had for these notes ("steer" in the request) come first. Returns { steer,
-// dropped (what did not hold) } or null: no notes, no steer.
+// quests of its stops, the minutes are bounded. Givers' names and titles
+// (steerName) are not checked against the request: they apply to quests not
+// in it yet; one shorter than STEER_NAME_MIN characters is dropped, the same
+// one twice (in any capitals) kept once. The rules the addon already had for
+// these notes ("steer" in the request) come first. Returns { steer, dropped
+// (what did not hold) } or null: no notes, no steer.
 export function validateSteer(answer, plan, stops, zones) {
   const notes = typeof plan?.playerNotes === 'string' && plan.playerNotes.trim() ? plan.playerNotes : null;
   if (!notes) return null;
@@ -290,6 +311,20 @@ export function validateSteer(answer, plan, stops, zones) {
       const name = typeof z === 'string' ? names.get(z.trim().toLowerCase()) : null;
       if (name && !out.includes(name) && out.length < STEER_LIST_MAX) out.push(name);
       else if (!name) dropped.push(`${key}: ${plainText(String(z), 40) || '?'}`);
+    }
+    if (out.length) steer[key] = out;
+  }
+  for (const key of ['avoidGivers', 'avoidTitles']) {
+    const out = [];
+    const seen = new Set();
+    for (const v of list(raw[key])) {
+      const name = steerName(v);
+      if (name === null) dropped.push(`${key}: ? (not a name)`);
+      else if (Array.from(name).length < STEER_NAME_MIN) dropped.push(`${key}: ${name || '?'} (too short)`);
+      else if (!seen.has(asciiLower(name)) && out.length < STEER_LIST_MAX) {
+        seen.add(asciiLower(name));
+        out.push(name);
+      }
     }
     if (out.length) steer[key] = out;
   }
@@ -317,15 +352,28 @@ export function validateSteer(answer, plan, stops, zones) {
 }
 
 // What a steer leaves out: a place in a zone it avoids, or outside the zones
-// it stays in, or a stop of a quest it skips (as Route.SteerWhy).
+// it stays in, a stop of a quest it skips, a pick-up whose giver's name has
+// one of its givers in it (in any capitals; only a pick-up: a stop of a
+// quest in the log names who takes it back), or a stop whose quest title has
+// one of its titles in it (as Route.SteerWhy).
 export function steerExcludes(steer) {
   if (!steer) return () => false;
   const avoid = new Set((steer.avoidZones || []).map((z) => z.toLowerCase()));
   const only = steer.onlyZones?.length ? new Set(steer.onlyZones.map((z) => z.toLowerCase())) : null;
   const quests = new Set(steer.avoidQuests || []);
+  const givers = list(steer.avoidGivers).filter((n) => typeof n === 'string' && n).map(asciiLower);
+  const titles = list(steer.avoidTitles).filter((n) => typeof n === 'string' && n).map(asciiLower);
   return (p) => {
     if (!p) return false;
     if (p.quest != null && quests.has(Number(p.quest))) return true;
+    if (p.kind === 'pickup' && typeof p.giver === 'string' && givers.length) {
+      const g = asciiLower(p.giver);
+      if (givers.some((n) => g.includes(n))) return true;
+    }
+    if (typeof p.title === 'string' && titles.length) {
+      const t = asciiLower(p.title);
+      if (titles.some((n) => t.includes(n))) return true;
+    }
     const z = typeof p.zone === 'string' ? p.zone.toLowerCase() : null;
     if (!z) return false;
     return avoid.has(z) || (only !== null && !only.has(z));
@@ -1096,13 +1144,13 @@ export function buildRouteSystem(lang = 'en') {
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "crossings" (only when stops are on the other continent): the zeppelins and boats between the continents, each way its own "id", with its "kind", where it leaves ("from", "fromZone", world position c, wx, wy) and arrives ("to", "toZone", toC, toWx, toWy), and its "minutes" (the wait and the ride);
 - "localOrder": the order the addon worked out for the most experience per minute (its time model, "travel"). Improve it.
-- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; "repeat" (a repeatable quest already done), daily and weekly: never planned; "repeatable": every other repeatable quest, by the player's option "Skip repeatable quests"; "rep": quests that need a reputation the character doesn't have; "notOffered": quests their giver didn't offer when the player was there; grey: by the player's options; "green": green quests not on the way, or not worth the time), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
+- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; "repeat" (a repeatable quest already done), daily and weekly: never planned; "repeatable": every other repeatable quest, by the player's option "Skip repeatable quests"; "rep": quests that need a reputation the character doesn't have; "notOffered": quests their giver didn't offer when the player was there; "skipped": quests the player skipped by hand; grey: by the player's options; "green": green quests not on the way, or not worth the time), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent, except a quest in the log with "onWay": "above".
 - "greenBelow": green quests (5 or more levels below the character, above grey) the player wants planned like any other, down to this many levels below (0 = none); lower ones are sent only with "onWay": "green". A quest in the log is sent whatever its colour.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
 - "notInRoute": what the addon kept for a later route (other continents, farther zones). Do not plan it; you may name it in the advice.
 - "mostWorkElsewhere" (only when this continent has little left): the other continent where most of the player's quests are ("continent", how many "quests", how many "toHandIn"). You may say so in the advice; never invent stops there.
-- "playerNotes" (only when the player wrote some): the player's steering of this route, in their own words. It is limited to zones, quests, play time and the order: which zones to avoid or stay in, which quests to skip, how long they will play, what to do first. Follow it as far as a route can. Anything else (other players, what happens in the world, anything that is not routing) is not something a route can do: say so in the steer's "applied".
+- "playerNotes" (only when the player wrote some): the player's steering of this route, in their own words. It is limited to zones, quests, play time and the order: which zones to avoid or stay in, which quests to skip (by name, by their quest giver or by a part of their title), how long they will play, what to do first. Follow it as far as a route can. Anything else (other players, what happens in the world, anything that is not routing) is not something a route can do: say so in the steer's "applied".
 - "steer" (only with "playerNotes", when the addon already turned these same notes into rules): send it back unchanged.
 - "zoneNames" (only with "playerNotes"): the zones the steer may name.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
@@ -1131,12 +1179,12 @@ The stops are already limited to about two hours of play: the quests worth the m
 - In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
 - For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights", boats and zeppelins only from "crossings". A portal only when you are sure it exists in the original game. No invented NPCs or places: when unsure, give the direction and what to look for.
 - Leave out stops that do not fit those two hours or are not worth the trip, in "leftOut" with a short reason. A stop you neither use nor leave out is added at the end by the addon.
-- With "playerNotes", answer with a "steer" too: "avoidZones" (zones to leave out) and "onlyZones" (only when the player asks to stay within some zones), with names exactly as "zoneNames" or the stops give them; "avoidQuests" (the ids of quests in the stops the player wants to skip); "horizonMinutes" (only when the player says how long they will play, ${STEER_MIN_MINUTES} to ${STEER_MAX_MINUTES}); and "applied": one short sentence saying how the notes were applied and what a route can't do (for example "Avoiding Blasted Lands. The route can't see other players."). Leave out any field the notes don't ask for. A wish about what to do first ("do Searing Gorge first") goes into your order of steps, not into "steer". Without "playerNotes", no "steer". The addon leaves every stop the steer excludes out of your order and out of its own, and plans "horizonMinutes" of play instead of two hours.
+- With "playerNotes", answer with a "steer" too: "avoidZones" (zones to leave out) and "onlyZones" (only when the player asks to stay within some zones), with names exactly as "zoneNames" or the stops give them; "avoidGivers" (the names of quest givers whose quests the player wants to skip, as the player or the stops write them) and "avoidTitles" (the titles of quests the player wants to skip, or the part of a title several quests share, such as "Feralas Mission"), each at least ${STEER_NAME_MIN} characters: fill them from the notes even when none of those quests is in the stops, because the addon applies them to every later plan, to quests that are not in this one; "avoidQuests" (the ids of quests in the stops the player wants to skip: only quests in the stops; to skip quests by their giver or their title, later ones too, use "avoidGivers" or "avoidTitles"); "horizonMinutes" (only when the player says how long they will play, ${STEER_MIN_MINUTES} to ${STEER_MAX_MINUTES}); and "applied": one short sentence saying what is skipped and avoided, and what a route can't do (for example "Skipping quests from Field Captain Arunnel. Avoiding Blasted Lands. The route can't see other players."). Leave out any field the notes don't ask for. A wish about what to do first ("do Searing Gorge first") goes into your order of steps, not into "steer". Without "playerNotes", no "steer". The addon leaves every stop the steer excludes out of your order and out of its own, and plans "horizonMinutes" of play instead of two hours.
 - ${LANGUAGE[lang] || LANGUAGE.en}
 
 ## Answer
 Only one JSON object, no other text:
-{"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"...","steer":{"avoidZones":["..."],"onlyZones":["..."],"avoidQuests":[0],"horizonMinutes":0,"applied":"..."}}
+{"steps":[...],"leftOut":[{"stop":"<id>","why":"..."}],"advice":"...","steer":{"avoidZones":["..."],"onlyZones":["..."],"avoidGivers":["..."],"avoidTitles":["..."],"avoidQuests":[0],"horizonMinutes":0,"applied":"..."}}
 ("steer" only with "playerNotes", and only the fields the notes ask for.)
 Steps, in order:
 - {"kind":"pickup"|"objective"|"turnin","stop":"<stop id>","why":"...","how":"..."}

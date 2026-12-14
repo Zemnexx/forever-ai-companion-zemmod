@@ -23,6 +23,8 @@ local Route = ns.Route
 local floor = math.floor
 
 local ROW_H = 38
+local OPTS_H = 120      -- the options at the bottom of the view: five rows...
+local OPTS_LINK_H = 144 -- ...and a sixth while the link to bring back skipped quests shows
 local NOTES_SHARE = 0.4 -- the open plan notes take at most this share of the view's height
 local NOTES_GAP = 4
 local TRACKER_W = 280
@@ -77,6 +79,10 @@ end
 function RouteUI:ViewData()
   local r = Route:Current()
   local d = { title = L.ROUTE_TITLE, rows = {} }
+  -- The quests whose pick-up the player skipped, still left out (Route.SkippedList):
+  -- the options' link that brings them back, with or without a plan.
+  local skipped = #Route.SkippedList()
+  d.bringBack = skipped > 0 and string.format(L.ROUTE_BRING_BACK, skipped) or nil
   if not r then
     d.empty = Route.building and L.ROUTE_PLANNING_LOCAL or L.ROUTE_EMPTY_VIEW
     return d
@@ -286,7 +292,8 @@ function RouteUI:BuildView()
   local opts = CreateFrame("Frame", nil, v)
   opts:SetPoint("BOTTOMLEFT", 10, 8)
   opts:SetPoint("BOTTOMRIGHT", -10, 8)
-  opts:SetHeight(120)
+  -- (OPTS_LINK_H while the link to bring back skipped quests shows: RefreshView.)
+  opts:SetHeight(OPTS_H)
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
@@ -320,6 +327,18 @@ function RouteUI:BuildView()
   K.tooltip(repeatables, L.ROUTE_OPT_REPEATABLES, L.ROUTE_OPT_REPEATABLES_TIP)
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
   professions:SetPoint("TOPLEFT", 0, -96)
+  -- The quests whose pick-up the player skipped stay out of later plans
+  -- (Route.SkipRecord): this link, shown only while there are some, brings
+  -- them all back from the next plan. A row of its own: the labels of the
+  -- rows above run long in the left column (Spanish longer still).
+  local bringBack = K.linkButton(opts, "", 210, 18)
+  bringBack:SetPoint("TOPLEFT", 0, -120)
+  bringBack.label:ClearAllPoints()
+  bringBack.label:SetPoint("LEFT", 0, 0)
+  bringBack.label:SetJustifyH("LEFT")
+  bringBack:SetScript("OnClick", function() RouteUI:BringBackSkipped() end)
+  K.tooltip(bringBack, L.ROUTE_BRING_BACK_TITLE, string.format(L.ROUTE_BRING_BACK_TIP, Route.SKIP_KEEP_DAYS))
+  bringBack:Hide()
 
   -- The "no route" text and the steps start under the last line above them
   -- (the notes' toggle or area, or the stale line): see RouteUI:PlaceSteps.
@@ -345,7 +364,7 @@ function RouteUI:BuildView()
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
-    greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables,
+    greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables, bringBack = bringBack,
   }
   self.rows = {}
   self:PlaceSteps(notesToggle)
@@ -580,6 +599,15 @@ function RouteUI:RefreshView()
   p.hints:SetChecked(Route:Option("hints"))
   p.professions:SetChecked(Route:Option("professions"))
   p.repeatables:SetChecked(Route:Option("repeatables"))
+  -- The link to bring back skipped quests: its own row, the options a row
+  -- taller while it shows (the steps and the status line sit on their top).
+  p.bringBack.label:SetText(d.bringBack or "")
+  if d.bringBack then
+    local tw = p.bringBack.label.GetStringWidth and p.bringBack.label:GetStringWidth()
+    if type(tw) == "number" and tw > 0 then p.bringBack:SetWidth(math.ceil(tw) + 8) end
+  end
+  p.bringBack:SetShown(d.bringBack ~= nil)
+  p.opts:SetHeight(d.bringBack and OPTS_LINK_H or OPTS_H)
   p.levelCap:SetText(RouteUI.LevelCapText())
   p.greenBelow:SetText(RouteUI.GreenBelowText())
   p.lock:SetChecked(trackerStore().locked and true or false)
@@ -667,6 +695,15 @@ function RouteUI:UpdateSteerHint()
   local box = p.steerBox
   local typing = box.HasFocus and box:HasFocus()
   p.steerHint:SetShown((box:GetText() or "") == "" and not typing)
+end
+
+-- "Bring back skipped quests": every record goes (Route:BringBackSkipped);
+-- they are offered again from the next plan. Returns how many there were.
+function RouteUI:BringBackSkipped()
+  local n = Route:BringBackSkipped()
+  if n > 0 then self:Say(L.ROUTE_OPT_NEXT_PLAN) end
+  self:RefreshView()
+  return n
 end
 
 -- "Hardest quests: my level +2" / "...: any level".

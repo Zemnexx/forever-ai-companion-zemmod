@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.24.0 (addon 1.30.0)
+
+### Fixed
+
+- **Your steering now covers quests that weren't in the plan when you wrote it.** The notes said "Skip quests from Field Captain Arunnel", and the route still planned his Feralas Missions. The AI turns the notes into rules once, and the route keeps those rules for the same notes. But it could only skip a quest by its id, and none of Arunnel's quests were in the plan when the AI first read the notes.
+  - **New rules:** the steering can now skip quests by their quest giver ("avoidGivers") or by a title, or part of one that several quests share, such as "Feralas Mission" ("avoidTitles").
+  - **They apply to every later plan,** quests that come into range later included. A name is matched in any capitals, as part of the giver's name or the title, and must be at least 4 letters long.
+  - **Notes kept from before this version** go to the AI once more with the next plan, so their new rules are made. Until that plan, a plan made with "Local order" only follows no steering.
+  - **The view's steering line** adds "Skipping quests from Field Captain Arunnel." when the AI's own sentence doesn't name the giver. In `/ia datos`, the `steer` line lists the givers and titles.
+
+### Changed
+
+- **A pick-up you skip stays out of your plans.** Before, skipping a pick-up step kept it out of the next plan only, so a quest with a high estimated worth came straight back. Now it stays out for 7 days, or until you take the quest anyway.
+  - **To bring it back:** Unskip the step, or use the new link in the route's options, "Bring back skipped quests (N)", which shows only while there are some.
+  - **The left-out line** counts "skipped by you", and a quest's reason says when you skipped it. `/ia datos` has a `skipped` line.
+- **Quest givers' nameplates teach the route too.** A quest giver that is unfriendly to you is noted when its nameplate comes into view, as already happened when you targeted it or pointed at it. Your nameplates have to be on (V shows enemy nameplates).
+- **One refusal covers a faction's other quests.** Say a quest giver doesn't offer you a quest that gives reputation with a faction you are below Neutral with, or a giver of such a quest is seen unfriendly to you.
+  - **What happens then:** the route leaves out that faction's other quests whose quest givers Questie's data knows nothing about. They stay out until your standing with that faction changes, whatever happens to the record that started it.
+  - **The reason** reads "probably needs a better standing with Timbermaw Hold: Report to Rageroar wasn't offered to you at Hostile".
+  - **This needs Questie's data to say which reputation a quest gives.** A giver whose faction the data knows is still judged by its own faction.
+- `/ia datos`: the `reputation` line shows what Questie's data has of each pick-up in the plan: the reputation it gives, a reputation it needs, and the quest that comes before it. It also has a `gates` part, with each faction that refused you and the quests it left out.
+
+Tested against a stand-in only. Encroaching Corruption needs Neutral with Timbermaw Hold (Warcraft Wiki), and Questie's data neither says so nor knows Furze's faction. If the `reputation` line shows "rewards: none in Questie" for it, no faction rule can form from Report to Rageroar. Skipping it keeps it out.
+
 ## 2.23.0 (addon 1.29.2)
 
 ### Changed

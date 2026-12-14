@@ -245,7 +245,7 @@ test('an NPC seen Unfriendly: recorded and its quests left out (every giver); Ne
   assert.equal(out.why, 'its giver Furze is unfriendly to you (seen in the game)');
   assert.equal(out.whyEnder, 'its hand-in NPC Grumpy Ender is unfriendly to you (seen in the game)');
   assert.match(out.line, /left out: 2 \(3860 giver Furze: seen unfriendly in the game \(reaction 3\); 3875 ender Grumpy Ender: seen unfriendly in the game \(reaction 1\)\)/);
-  assert.match(out.line, /unfriendly seen: 2 \((43860 Furze, reaction 3|43875 Grumpy Ender, reaction 1) at \d{4}-\d\d-\d\d \d\d:\d\d; /);
+  assert.match(out.line, /unfriendly seen: 2 \((43860 Furze, reaction 3|43875 Grumpy Ender, reaction 1) at \d{4}-\d\d-\d\d \d\d:\d\d \(its quests' rewards: none in Questie\); /);
   assert.deepEqual(out.neutral, [false, true]);
   assert.equal(out.again, false);
   assert.deepEqual(out.within, [3, false], 'the same standing: the record holds');
@@ -288,20 +288,22 @@ test('the diagnostics\' reputation line is always there: without a plan, with no
     end
     a.planned = { IN_PLAN(r, 3880), IN_PLAN(r, 3881) }
     RESULT = ns.Json.Encode(a)`, {}, WORLD + TIMBER);
-  assert.equal(out.none, 'left out: no plan; not offered: none; unfriendly seen: none; givers: no plan');
+  assert.equal(out.none, 'left out: no plan; not offered: none; unfriendly seen: none; givers: no plan; gates: none');
   assert.deepEqual(out.planned, [true, true]);
-  assert.match(out.line, /^left out: none; not offered: none; unfriendly seen: none; givers: /);
-  const givers = out.line.replace(/^.*givers: /, '');
+  assert.match(out.line, /^left out: none; not offered: none; unfriendly seen: none; givers: .*; gates: none$/);
+  const givers = out.line.replace(/^.*givers: /, '').replace(/; gates: none$/, '');
   const entries = givers.split('; ').filter((e) => !/^\d+ more$/.test(e));
   assert.equal(entries.length, Math.min(out.pickups.length, 8));
   assert.deepEqual(entries.map((e) => Number(e.split(' ')[0])), out.pickups.slice(0, 8), 'in the plan\'s order');
   if (out.pickups.length > 8) assert.match(givers, new RegExp(`; ${out.pickups.length - 8} more$`));
   const of = (q) => entries.find((e) => e.startsWith(`${q} `));
   const shown = (q) => out.pickups.indexOf(q) >= 0 && out.pickups.indexOf(q) < 8;
-  if (shown(3880)) assert.equal(of(3880), '3880 giver 43880 Giver 3880: factionID 414: Timbermaw Hold, Neutral (0), the game\'s');
-  if (shown(3881)) assert.equal(of(3881), '3881 giver 43881 Giver 3881: factionID 35: not a reputation faction');
+  // (What QuestieDB has of each quest first: none of these has reputation rewards or prerequisites.)
+  const facts = '(rewards: none in Questie, after: none in Questie)';
+  if (shown(3880)) assert.equal(of(3880), `3880 ${facts} giver 43880 Giver 3880: factionID 414: Timbermaw Hold, Neutral (0), the game's`);
+  if (shown(3881)) assert.equal(of(3881), `3881 ${facts} giver 43881 Giver 3881: factionID 35: not a reputation faction`);
   assert.ok(shown(3880) || shown(3881), 'one of them among the first 8');
-  const plain = entries.find((e) => / giver \d+ Giver \d+: factionID none in Questie's data$/.test(e));
+  const plain = entries.find((e) => / giver \d+ Giver \d+: factionID none \(unknown\)$/.test(e));
   assert.ok(plain, 'a giver QuestieDB has no factionID for');
 });
 
@@ -348,4 +350,55 @@ test('the standings fingerprint: reputation gained within a standing keeps it, a
   assert.equal(out.old, out.crossed, 'the same standings by either API');
   assert.equal(out.oldWithin, out.old);
   assert.notEqual(out.oldCrossed, out.old);
+});
+
+test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) records a hostile quest giver; an NPC seen again at the same reaction is not looked up in QuestieDB again; nothing in combat', () => {
+  const out = json(`
+    local a = {}
+    -- Every QuestieDB lookup of an NPC, counted.
+    GETS = 0
+    local get0 = NpcDB.Get
+    NpcDB.Get = function(...) GETS = GETS + 1; return get0(...) end
+    local function plate(unit, npc, reaction)
+      UNITS[unit], REACTION[unit] = "Creature-0-1-0-1-" .. npc .. "-0000F00D", reaction
+      local g = GETS
+      FIRE("NAME_PLATE_UNIT_ADDED", unit)
+      return GETS - g
+    end
+    a.furze = { plate("nameplate1", 43860, 3), SEEN(43860) }
+    local r = PLAN(true)
+    a.planned = IN_PLAN(r, 3860)
+    -- The same NPC's nameplate again (out of view and back), and a beast's twice.
+    a.again = { plate("nameplate1", 43860, 3), SEEN(43860) }
+    a.beast = { plate("nameplate2", 53860, 2), plate("nameplate2", 53860, 2) }
+    -- The record went (seen Neutral): seen Unfriendly again, recorded again without looking the NPC up
+    -- (the faction gates a new record forms read only its quests' rewards: QuestDB, not NpcDB).
+    plate("nameplate1", 43860, 4)
+    a.cleared = SEEN(43860)
+    a.back = { plate("nameplate1", 43860, 3), SEEN(43860) }
+    -- Another reaction: looked up again.
+    a.other = plate("nameplate1", 43860, 2) > 0
+    -- A player's nameplate, a missing unit, in combat: nothing read.
+    local reads = READS
+    UNITS.nameplate3 = "Player-1-00OTHER1"
+    FIRE("NAME_PLATE_UNIT_ADDED", "nameplate3")
+    FIRE("NAME_PLATE_UNIT_ADDED")
+    a.player = READS - reads
+    InCombatLockdown = function() return true end
+    a.combat = { plate("nameplate4", 43875, 1), READS - reads }
+    InCombatLockdown = function() return false end
+    a.error = ns.QuestHelp.lastError or false
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + FURZE);
+  assert.ok(out.furze[0] > 0, 'looked up the first time');
+  assert.equal(out.furze[1], 3);
+  assert.equal(out.planned, false, 'its quest left out, as for a target');
+  assert.deepEqual(out.again, [0, 3]);
+  assert.ok(out.beast[0] > 0);
+  assert.equal(out.beast[1], 0, 'a beast seen again: no lookup');
+  assert.equal(out.cleared, false);
+  assert.deepEqual(out.back, [0, 3]);
+  assert.equal(out.other, true);
+  assert.equal(out.player, 0, 'a player\'s nameplate, or none: not even its reaction is read');
+  assert.deepEqual(out.combat, [0, 0]);
+  assert.equal(out.error, false);
 });

@@ -294,9 +294,9 @@ local function continentNames()
 end
 
 local function player(db)
-  -- (repOut, offerOut: the quests the reputation rules and the givers'
-  -- refusals left out, read by the route.)
-  local p = { level = UnitLevel("player") or 1, repOut = {}, offerOut = {} }
+  -- (repOut, offerOut, skipOut: the quests the reputation rules, the
+  -- givers' refusals and the player's own skips left out, read by the route.)
+  local p = { level = UnitLevel("player") or 1, repOut = {}, offerOut = {}, skipOut = {} }
   local _, _, raceId = UnitRace("player")
   local races, classes = db and db.enum.raceMaskById, db and db.enum.classKeys
   p.raceBit = type(races) == "table" and num(races[raceId]) or nil
@@ -470,6 +470,14 @@ function QuestHelp.StandingWord(value)
   if type(word) == "string" and word ~= "" then return word end
   return value ~= nil and tostring(value) or nil
 end
+-- The word for a standing level (1 Hated ... 8 Exalted): the game's, else English.
+local LEVEL_WORDS = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }
+function QuestHelp.LevelWord(level)
+  local n = num(level)
+  local word = n and _G and _G["FACTION_STANDING_LABEL" .. n]
+  if type(word) == "string" and word ~= "" then return word end
+  return n and LEVEL_WORDS[n] or tostring(level)
+end
 function QuestHelp.FactionName(factionId)
   if not num(factionId) then return nil end
   if C_Reputation and C_Reputation.GetFactionDataByID then
@@ -619,6 +627,62 @@ local function questNpcs(db, by, faction)
     end
   end
   return #out > 0 and out or nil
+end
+
+-- QuestieDB's reputationReward for quest id as it is: { { faction, value }
+-- } (one pair alone taken as a list of one), or nil when its data has none.
+local function rewardPairs(db, id)
+  local rr = get(db.quest, id, "reputationReward")
+  if type(rr) ~= "table" then return nil end
+  if num(rr[1]) then rr = { rr } end
+  local out = {}
+  for _, e in ipairs(rr) do
+    if type(e) == "table" and num(e[1]) and num(e[2]) then out[#out + 1] = { e[1], e[2] } end
+  end
+  return out
+end
+
+-- The factions quest id rewards (a value above 0): { [faction] = value },
+-- empty when it rewards none; nil when QuestieDB has no reputationReward
+-- for it.
+local function rewardsOf(db, id)
+  local pairsGiven = rewardPairs(db, id)
+  if not pairsGiven then return nil end
+  local out = {}
+  for _, e in ipairs(pairsGiven) do if e[2] > 0 then out[e[1]] = e[2] end end
+  return out
+end
+
+-- The character's standing with faction f: its level (1 Hated ... 8
+-- Exalted) and value, the game's, else the faction's base for the race
+-- and class (QuestHelp.FactionBase); nil when neither is known.
+local function standingWith(f, raceId, classId)
+  local v = repValue(f)
+  if v ~= nil then return factionStanding(f) or QuestHelp.StandingOf(v), v end
+  v = QuestHelp.FactionBase(f, raceId, classId)
+  if v == nil then return nil end
+  return QuestHelp.StandingOf(v), v
+end
+
+-- The quests the faction gates left out (QuestHelp.FactionGates, the
+-- "factionGate" rule) since QuestHelp.GatedReset, in any list: { [faction]
+-- = { [quest id] = true } }. Route:Build resets it before it reads QuestHelp
+-- and takes it after, for the diagnostics.
+local gatedOut = {}
+function QuestHelp.GatedReset() gatedOut = {} end
+function QuestHelp.GatedTaken()
+  local t = gatedOut
+  gatedOut = {}
+  return t
+end
+
+-- Quests the player skipped in the route by hand (Route.SkipRecord): the
+-- record while it holds, or nil.
+local function skipRecord(id)
+  local R = ns.Route
+  if type(R) ~= "table" or type(R.SkipRecord) ~= "function" then return nil end
+  local ok, rec = pcall(R.SkipRecord, id)
+  return ok and type(rec) == "table" and rec or nil
 end
 
 -- A reputation a quest needs that the character does not have (QuestieDB's
@@ -854,6 +918,46 @@ local CHECKS = {
     if rec and c.p.offerOut then c.p.offerOut[c.id] = rec end
     return rec == nil, explain and rec and string.format("its giver (%s) didn't offer it on %s", tostring(rec.npc), date and date("%Y-%m-%d %H:%M", rec.at) or tostring(rec.at)) or nil
   end },
+  -- The player skipped its pick-up in the route by hand (Route.SkipRecord):
+  -- out of the route's lists while the record holds. (The lists for the
+  -- chat and a giver's window ignore it: the game still offers the quest.)
+  { key = "skipped", run = function(c, explain)
+    if c.p.ignoreSkipped then return true end
+    local rec = skipRecord(c.id)
+    if rec and c.p.skipOut then c.p.skipOut[c.id] = rec end
+    return rec == nil, explain and rec and string.format("you skipped it on %s", date and date("%Y-%m-%d %H:%M", rec.at) or tostring(rec.at)) or nil
+  end },
+  -- A faction that refused the character once (QuestHelp.FactionGates): a
+  -- quest that rewards it, whose every quest giver is of a faction
+  -- QuestieDB doesn't know (npc factionID nil or 0; one it knows is the
+  -- giver rule's to judge), probably needs a better standing too. After
+  -- the rules above: a quest's own record (not offered, skipped) says more.
+  { key = "factionGate", run = function(c, explain)
+    local gates = QuestHelp.FactionGates and QuestHelp.FactionGates(c.p)
+    if type(gates) ~= "table" or next(gates) == nil then return true end
+    local rewards = rewardsOf(c.db, c.id)
+    local f
+    for faction in pairs(rewards or {}) do
+      if gates[faction] and (not f or faction < f) then f = faction end
+    end
+    if not f then return true end
+    local npcs = questNpcs(c.db, get(c.Q, c.id, "startedBy"), c.p.faction)
+    if not npcs then return true end
+    for _, npc in ipairs(npcs) do
+      local template = num(get(c.db.npc, npc, "factionID"))
+      if template and template ~= 0 then return true end
+    end
+    local g = gates[f]
+    local fromName = get(c.Q, g.from, "name")
+    local r = { factionGate = true, faction = f, level = g.level, from = g.from, fromName = type(fromName) == "string" and fromName or nil,
+      npc = g.npc, npcName = g.name, via = g.via, at = g.at }
+    if c.p.repOut then c.p.repOut[c.id] = r end
+    gatedOut[f] = gatedOut[f] or {}
+    gatedOut[f][c.id] = true
+    return false, explain and string.format("%s gated at %s (%s)", QuestHelp.FactionName(f) or ("faction " .. tostring(f)),
+      QuestHelp.LevelWord(g.level), g.via == "seen" and string.format("giver %s seen unfriendly", tostring(g.npc))
+      or string.format("%s not offered", tostring(g.from))) or nil
+  end },
   { key = "questie", run = function(c) return not (c.p.gate and not c.p.gate(c.id)), "Questie hides it" end },
   { key = "name", run = function(c)
     c.name = get(c.Q, c.id, "name")
@@ -1031,7 +1135,7 @@ function QuestHelp:Nearby(yield)
         local qname = get(db.quest, id, "name")
         local level = num(get(db.quest, id, "questLevel")) or 0
         out[#out + 1] = { id = id, name = type(qname) == "string" and qname or ("quest " .. id), level = level > 0 and level or nil,
-          at = giver.at, fail = fail, detail = detail, grey = c.grey or nil,
+          at = giver.at, giver = giver.name, fail = fail, detail = detail, grey = c.grey or nil,
           -- (Its kind also when the specialFlags rule left it out: a repeatable one.)
           kind = (not fail or fail == "specialFlags") and QuestHelp.Kind(id) or nil }
       end
@@ -1251,9 +1355,11 @@ local function nearestZones(p)
   return out
 end
 
--- Everything for the snapshot.
+-- Everything for the snapshot. (A quest skipped in the route is still
+-- offered by the game: the chat's lists keep it.)
 local function compute(db, step)
   local p = player(db)
+  p.ignoreSkipped = true
   local out = {}
   local zone = p.zone
   local area = db and index and currentArea(p) or nil
@@ -1326,29 +1432,36 @@ function QuestHelp:Refresh(after)
   if runner then runner:SetScript("OnUpdate", onUpdate) end
 end
 
--- The quest giver's windows and the units the character looks at
--- (QuestHelp:OnWindow, QuestHelp:NoteReaction): nothing else of the lists.
+-- The quest giver's windows and the units the character looks at or whose
+-- nameplates come into view (QuestHelp:OnWindow, QuestHelp:NoteReaction):
+-- nothing else of the lists.
 local WINDOW_EVENTS = { GOSSIP_SHOW = true, QUEST_GREETING = true, GOSSIP_CLOSED = true, QUEST_DETAIL = true, QUEST_PROGRESS = true,
   QUEST_COMPLETE = true, QUEST_FINISHED = true }
 local UNIT_EVENTS = { PLAYER_TARGET_CHANGED = "target", UPDATE_MOUSEOVER_UNIT = "mouseover" }
+-- (A nameplate shown: its unit, "nameplate3", is the event's first argument.)
+local PLATE_EVENT = "NAME_PLATE_UNIT_ADDED"
 
 if runner then
   for _, e in ipairs({ "PLAYER_LOGIN", "ZONE_CHANGED_NEW_AREA", "PLAYER_LEVEL_UP", "QUEST_ACCEPTED", "QUEST_REMOVED",
                        "GOSSIP_SHOW", "QUEST_GREETING", "GOSSIP_CLOSED", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE",
-                       "QUEST_FINISHED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do
+                       "QUEST_FINISHED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT", PLATE_EVENT }) do
     pcall(runner.RegisterEvent, runner, e)
   end
-  runner:SetScript("OnEvent", function(_, event)
+  runner:SetScript("OnEvent", function(_, event, arg1)
     -- A quest giver's window: what it offers (QuestHelp:OnWindow).
     if WINDOW_EVENTS[event] then
       local ok, err = pcall(QuestHelp.OnWindow, QuestHelp, event)
       if not ok then QuestHelp.lastError = tostring(err) end
       return
     end
-    -- A unit looked at: whether an NPC will deal with the character (QuestHelp:NoteReaction).
-    if UNIT_EVENTS[event] then
-      local ok, err = pcall(QuestHelp.NoteReaction, QuestHelp, UNIT_EVENTS[event])
-      if not ok then QuestHelp.lastError = tostring(err) end
+    -- A unit looked at, or a nameplate shown: whether an NPC will deal with
+    -- the character (QuestHelp:NoteReaction).
+    if UNIT_EVENTS[event] or event == PLATE_EVENT then
+      local unit = UNIT_EVENTS[event] or (type(arg1) == "string" and arg1) or nil
+      if unit then
+        local ok, err = pcall(QuestHelp.NoteReaction, QuestHelp, unit)
+        if not ok then QuestHelp.lastError = tostring(err) end
+      end
       return
     end
     -- A quest just taken: read the log now, so its zone is known at the turn-in.
@@ -1394,6 +1507,7 @@ function QuestHelp:ForQuestion(text, yield, linked)
   local p = player(db)
   if not p.completed then return nil end
   p.area = currentArea(p)
+  p.ignoreSkipped = true
   local lower = type(text) == "string" and text:lower() or ""
   local zones = {}
   if lower ~= "" then
@@ -1632,10 +1746,16 @@ local function windowGiver()
 end
 QuestHelp.WindowGiver = windowGiver
 
+-- The faction gates a refusal implies, formed when the refusal is learned
+-- (defined with the gates, below: QuestHelp.FactionGates).
+local formGates
+
 -- The giver's window lists `offered` ({ [id] = true }): the quests QuestieDB
 -- says it starts (its questStarts, else the current zone's quests it gives)
 -- that the route thinks the character can pick up, not grey, and that the
--- window does not list are recorded; those it lists lose any record.
+-- window does not list are recorded; those it lists lose any record. A
+-- record forms the faction gates it implies at once (formGates): it may be
+-- gone by the next plan (any standing crossed, a level-up, a day).
 -- Returns how many were recorded.
 function QuestHelp:LearnNotOffered(offered)
   local kind, giver = windowGiver()
@@ -1646,7 +1766,7 @@ function QuestHelp:LearnNotOffered(offered)
   for q in pairs(offered) do store[q] = nil end
   local p = player(db)
   if not p.completed then return 0 end
-  p.ignoreOffered, p.keepGrey = true, false
+  p.ignoreOffered, p.ignoreSkipped, p.keepGrey = true, true, false
   p.area = currentArea(p)
   local entity = kind == "object" and db.object or db.npc
   local ids, seen = {}, {}
@@ -1666,6 +1786,7 @@ function QuestHelp:LearnNotOffered(offered)
     if not offered[q] and not p.log[q] and not p.completed[q] and available(db, q, p, p.area) then
       if p.repPrint == nil then p.repPrint = QuestHelp.RepPrint() end
       store[q] = { npc = giver, level = p.level, rep = p.repPrint, at = clock() }
+      formGates(db, q, giver, nil, store[q].at, "notOffered")
       n = n + 1
     end
   end
@@ -1809,7 +1930,8 @@ end
 
 -- NPCs the character saw would not deal with them ----------------------------------------
 -- An NPC the character targets or points at (PLAYER_TARGET_CHANGED,
--- UPDATE_MOUSEOVER_UNIT) whose reaction to them (UnitReaction) is
+-- UPDATE_MOUSEOVER_UNIT), or whose nameplate comes into view
+-- (NAME_PLATE_UNIT_ADDED), whose reaction to them (UnitReaction) is
 -- Unfriendly or worse (3 or lower) won't give or take quests: kept per
 -- character (npcUnfriendly: { [npc id] = { name, reaction, rep, at } }),
 -- only for an NPC QuestieDB knows as a quest giver or ender, not of the
@@ -1834,6 +1956,18 @@ end
 
 local function secretValue(v) return issecretvalue and issecretvalue(v) or false end
 
+-- What QuestieDB said of each NPC looked at this session, by the reaction
+-- it was seen at: { [npc id] = { reaction, quest (a quest giver or ender
+-- of the character's side), name, starts (the quests it gives, for the
+-- faction gates a record forms) } }. Nameplates come in bursts (a camp's
+-- dozen at once, again each time they come into view): an NPC seen again at
+-- the same reaction is not looked up in QuestieDB again. Kept only once
+-- QuestHelp's index of QuestieDB is built (its data is there: an answer
+-- before that is not trusted for the session). At most REACTION_SEEN_MAX
+-- NPCs (then it starts over).
+QuestHelp.REACTION_SEEN_MAX = 2000
+local reactionSeen, reactionSeenN = {}, 0
+
 function QuestHelp:NoteReaction(unit)
   local function yes(fn, ...)
     if type(fn) ~= "function" then return false end
@@ -1856,16 +1990,35 @@ function QuestHelp:NoteReaction(unit)
     if store and store[id] then store[id] = nil; return "cleared" end
     return nil
   end
-  -- Only an NPC that gives or takes quests.
-  local db = database()
-  if not db then return nil end
-  if next(list(get(db.npc, id, "questStarts"))) == nil and next(list(get(db.npc, id, "questEnds"))) == nil then return nil end
-  -- (Not one of the other side's: it never deals with the character anyway.)
-  local friendly = get(db.npc, id, "friendlyToFaction")
-  local okF, group = false, nil
-  if UnitFactionGroup then okF, group = pcall(UnitFactionGroup, "player") end
-  local side = okF and ((group == "Alliance" and "A") or (group == "Horde" and "H")) or nil
-  if type(friendly) == "string" and side and not friendly:find(side, 1, true) then return nil end
+  -- Only an NPC that gives or takes quests (QuestieDB's word on it kept for
+  -- this session, by the reaction: reactionSeen).
+  local known = reactionSeen[id]
+  if not (known and known.reaction == reaction) then
+    local db = database()
+    if not db then return nil end
+    local starts = list(get(db.npc, id, "questStarts"))
+    local quest = not (next(starts) == nil and next(list(get(db.npc, id, "questEnds"))) == nil)
+    -- (Not one of the other side's: it never deals with the character anyway.)
+    if quest then
+      local friendly = get(db.npc, id, "friendlyToFaction")
+      local okF, group = false, nil
+      if UnitFactionGroup then okF, group = pcall(UnitFactionGroup, "player") end
+      local side = okF and ((group == "Alliance" and "A") or (group == "Horde" and "H")) or nil
+      if type(friendly) == "string" and side and not friendly:find(side, 1, true) then quest = false end
+    end
+    local dbName = quest and get(db.npc, id, "name") or nil
+    local fresh = { reaction = reaction, quest = quest, name = type(dbName) == "string" and dbName or nil, starts = {} }
+    for _, q in ipairs(quest and starts or {}) do if num(q) then fresh.starts[#fresh.starts + 1] = q end end
+    if index then
+      if not known then
+        if reactionSeenN >= QuestHelp.REACTION_SEEN_MAX then reactionSeen, reactionSeenN = {}, 0 end
+        reactionSeenN = reactionSeenN + 1
+      end
+      reactionSeen[id] = fresh
+    end
+    known = fresh
+  end
+  if not known.quest then return nil end
   local store = unfriendlyStore(true)
   if not store then return nil end
   local name
@@ -1873,7 +2026,18 @@ function QuestHelp:NoteReaction(unit)
     local okN, n = pcall(UnitName, unit)
     if okN and type(n) == "string" and not secretValue(n) then name = n end
   end
-  store[id] = { name = name or get(db.npc, id, "name"), reaction = reaction, rep = QuestHelp.RepPrint(), at = clock() }
+  local fp = QuestHelp.RepPrint()
+  local before = store[id]
+  local held = type(before) == "table" and (before.rep or false) == (fp or false)
+  store[id] = { name = name or known.name, reaction = reaction, rep = fp, at = clock() }
+  -- A record new (or one that no longer held, renewed): the faction gates
+  -- it implies form at once, for every quest the NPC starts (formGates; its
+  -- quests as QuestieDB gave them with the verdict). One that held already
+  -- formed them when it was made.
+  if not held and #known.starts > 0 then
+    local db = database()
+    for _, q in ipairs(known.starts) do formGates(db, q, id, store[id].name, store[id].at, "seen") end
+  end
   local all = {}
   for npc, rec in pairs(store) do if type(rec) == "table" then all[#all + 1] = { npc = npc, at = num(rec.at) or 0 } end end
   if #all > self.UNFRIENDLY_KEPT then
@@ -1909,6 +2073,166 @@ function QuestHelp.SeenUnfriendlyList()
   end
   table.sort(out, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.npc < b.npc end)
   return out
+end
+
+-- A faction that refused the character once ------------------------------------------------
+-- A giver that refused a quest rewarding reputation with faction F (a
+-- not-offered record learned at its window, QuestHelp:LearnNotOffered; or an
+-- NPC seen unfriendly, QuestHelp:NoteReaction, that starts such a quest),
+-- while the character stands below Neutral with F (the game's value, else
+-- the faction's base, QuestHelp.FactionBase; unknown: nothing), makes a
+-- gate for F: F's other quests probably need a better standing too. A
+-- quest rewards F when QuestieDB's reputationReward ({ { faction, value } })
+-- has F with a value above 0; without that field nothing forms (the
+-- diagnostics say what QuestieDB has: Route.ReputationText). Kept per
+-- character (factionGates: { [F] = { level, from = the quest refused, npc,
+-- name (the NPC's, for one seen), at, via = "notOffered" / "seen" } }) at
+-- the standing level the character had with F then: it holds while that
+-- level is unchanged and goes when it changes, whatever becomes of the
+-- record that made it (any standing crossed, a level-up or a day drops
+-- that). A gate forms when the refusal is learned (formGates), so a record
+-- gone before the next plan still leaves its gate; at plan time the records
+-- still holding form theirs too (those made before this). The rule
+-- "factionGate" leaves out a quest to pick up that rewards F while gate F
+-- holds, when every one of its quest givers is of a faction QuestieDB
+-- doesn't know; never a quest in the log.
+
+local function gateStore(create)
+  local data = ns.Core and ns.Core.CharData and ns.Core:CharData()
+  if type(data) ~= "table" then return nil end
+  if type(data.factionGates) ~= "table" then
+    if not create then return nil end
+    data.factionGates = {}
+  end
+  return data.factionGates
+end
+
+-- The gates a refusal of quest `quest` implies (a not-offered record, or
+-- an NPC seen unfriendly that starts it): for each faction it rewards (a
+-- value above 0) while the character stands below Neutral with it (the
+-- game's value, else the base; unknown: none), a gate at that standing
+-- level, unless one already holds at it. Called when a refusal is learned
+-- (QuestHelp:LearnNotOffered, QuestHelp:NoteReaction) and at plan time for
+-- the records still holding (QuestHelp.FactionGates). db: database().
+-- Returns { [F] = gate } of those formed.
+formGates = function(db, quest, npc, name, at, via)
+  local formed = {}
+  local rewards = db and num(quest) and rewardsOf(db, quest)
+  if not rewards or next(rewards) == nil then return formed end
+  local raceId, classId = raceAndClass()
+  for f in pairs(rewards) do
+    local level, value = standingWith(f, raceId, classId)
+    local store = gateStore(false)
+    local had = store and store[f]
+    if level and value < 0 and not (type(had) == "table" and had.level == level) then
+      local g = { level = level, from = quest, npc = npc, name = name, at = num(at) or clock(), via = via }
+      local s = gateStore(true)
+      if s then s[f] = g end
+      formed[f] = g
+    end
+  end
+  return formed
+end
+
+-- The gates holding now: { [F] = gate }. Those whose standing level changed
+-- (or is no longer known) go; new ones form from the records holding now,
+-- the oldest first (formGates: the records made before gates formed when
+-- they were learned). p: player() (worked out once for it, and kept in
+-- p.gates), or nil.
+function QuestHelp.FactionGates(p)
+  if p and p.gates then return p.gates end
+  local out = {}
+  local raceId, classId = raceAndClass()
+  local store = gateStore(false)
+  for f, g in pairs(store or {}) do
+    local level = num(f) and type(g) == "table" and standingWith(f, raceId, classId)
+    if level and level == g.level then out[f] = g else store[f] = nil end
+  end
+  local db = database()
+  if db then
+    local ctx = p or { level = characterLevel() }
+    local function consider(quest, npc, name, at, via)
+      for f, g in pairs(formGates(db, quest, npc, name, at, via)) do out[f] = g end
+    end
+    local function oldestFirst(t)
+      local ids = {}
+      for id, rec in pairs(t or {}) do if num(id) and type(rec) == "table" then ids[#ids + 1] = { id = id, at = num(rec.at) or 0 } end end
+      table.sort(ids, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.id < b.id end)
+      return ids
+    end
+    for _, e in ipairs(oldestFirst(offeredStore(false))) do
+      local rec = QuestHelp.NotOffered(e.id, ctx)
+      if rec then consider(e.id, rec.npc, nil, rec.at, "notOffered") end
+    end
+    local seen = oldestFirst(unfriendlyStore(false))
+    if #seen > 0 then
+      if ctx.repPrint == nil then ctx.repPrint = QuestHelp.RepPrint() end
+      for _, e in ipairs(seen) do
+        local rec = QuestHelp.SeenUnfriendly(e.id, ctx.repPrint)
+        if rec then
+          for _, q in ipairs(list(get(db.npc, e.id, "questStarts"))) do
+            if num(q) then consider(q, e.id, rec.name, rec.at, "seen") end
+          end
+        end
+      end
+    end
+  end
+  if p then p.gates = out end
+  return out
+end
+
+-- The gates holding now, for the diagnostics: { { faction, level, from,
+-- npc, name, at, via } }, by faction.
+function QuestHelp.FactionGateList()
+  local out = {}
+  for f, g in pairs(QuestHelp.FactionGates()) do
+    out[#out + 1] = { faction = f, level = g.level, from = g.from, npc = g.npc, name = g.name, at = g.at, via = g.via }
+  end
+  table.sort(out, function(a, b) return a.faction < b.faction end)
+  return out
+end
+
+-- The factions the quests NPC npc starts reward (QuestieDB's questStarts and
+-- reputationReward, a value above 0), for the diagnostics: a sorted list of
+-- faction ids (empty: they reward none), or nil when none of its quests has
+-- a reputationReward in QuestieDB (or without QuestieDB).
+function QuestHelp.NpcRewardFactions(npc)
+  local db = database()
+  if not db or not num(npc) then return nil end
+  local set, any = {}, false
+  for _, q in ipairs(list(get(db.npc, npc, "questStarts"))) do
+    local rewards = num(q) and rewardsOf(db, q)
+    if rewards then
+      any = true
+      for f in pairs(rewards) do set[f] = true end
+    end
+  end
+  if not any then return nil end
+  local out = {}
+  for f in pairs(set) do out[#out + 1] = f end
+  table.sort(out)
+  return out
+end
+
+-- What QuestieDB has of quest id that bears on its reputation, for the
+-- diagnostics: { rewards = { { faction, value } } (nil: no reputationReward
+-- in its data), minRep, maxRep = { faction, value } (when set), single,
+-- group = its prerequisites (preQuestSingle: one of them; preQuestGroup:
+-- all) }, or nil without QuestieDB.
+function QuestHelp.QuestRepFacts(id)
+  local db = database()
+  if not db or not num(id) then return nil end
+  local facts = { rewards = rewardPairs(db, id) }
+  local minRep, maxRep = get(db.quest, id, "requiredMinRep"), get(db.quest, id, "requiredMaxRep")
+  if pairSet(minRep) then facts.minRep = { minRep[1], num(minRep[2]) or 0 } end
+  if pairSet(maxRep) then facts.maxRep = { maxRep[1], num(maxRep[2]) or 0 } end
+  local function ids(key)
+    local l = {}
+    for _, q in ipairs(list(get(db.quest, id, key))) do if num(q) then l[#l + 1] = q end end
+    return #l > 0 and l or nil
+  end
+  facts.single, facts.group = ids("preQuestSingle"), ids("preQuestGroup")
+  return facts
 end
 
 -- Has the character done quest `id` before? The game's flag
@@ -2432,7 +2756,7 @@ function QuestHelp:ForRoute(yield, hereOnly)
     finishers[id] = finisher(db, id)
     yield()
   end
-  return { zones = zones, finishers = finishers, repOut = p.repOut, offerOut = p.offerOut }
+  return { zones = zones, finishers = finishers, repOut = p.repOut, offerOut = p.offerOut, skipOut = p.skipOut }
 end
 
 -- The quests to pick up in the current zone only (as ForRoute reads them,
