@@ -1,10 +1,10 @@
-// Pick-ups in passing and the order (Route.lua, route.js): a pick-up for
-// later or with its work on another continent never leads an order (the
-// local order, the re-sort, the last plan's order, the AI's); each goes in
-// next to a stop near it in its zone, or is left out. The local order goes
-// by the time model's minutes; a crossing seen in the game is kept only when
-// it is believable; /ia datos lists the next steps. Each zone map is
-// 4000 yd across: one map unit is 40 yd.
+// Quests to pick up and the order (Route.lua, route.js): a quest to pick up
+// is never only picked up (the owner's rule), not one above the level limit
+// next to where the character stands, nor one whose objective an AI order
+// leaves out (its pick-up and hand-in go with it, in the addon and the
+// app). The local order goes by the time model's minutes; a crossing seen
+// in the game is kept only when it is believable. Each zone map is 4000 yd
+// across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -16,8 +16,9 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 
 // A camp in Ashenvale: the character (level 47, the level limit +2) at (50,
 // 50); Camp Work done at (60, 50), handed in at (65, 50); Hill Work done at
-// (46, 60), handed in at (51, 60); Dreadmaul Rock (50, +3: for later) from
-// the Hill Elder at (45, 57), 344 yd from the character and 662 yd from Camp Work.
+// (46, 60), handed in at (51, 60); Dreadmaul Rock (50, +3) from the Hill
+// Elder at (45, 57), 344 yd from the character and 662 yd from Camp Work,
+// its work by the Elder.
 const CAMP = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG = {}
@@ -32,93 +33,57 @@ const CAMP = `
   ADD_QUEST(501, "Hill Work", 1440, 0.46, 0.60, false, 47)
   GIVER(8001, "Hill Elder", 45, 57)
   OFFER(600, "Dreadmaul Rock", 50, 8001)
+  GIVE_WORK()
   function STOPS(r)
     local out = {}
     for _, st in ipairs(r.steps) do if st.stop then out[#out + 1] = st.stop end end
     return table.concat(out, ",")
   end
 `;
-// Without Hill Work (nothing near the Hill Elder but where the character starts).
-const NO_HILL = `
-  table.remove(LOG); table.remove(LOG); QUESTS[501] = nil; NPCS[9501] = nil
-`;
 
-test('a pick-up for later taken by where the character stood: first in the plan, then after the character moves it is dropped (noted), or goes next to a stop still near it', () => {
-  const run = (before, locale = 'enUS') => json(`
-    local r = PLAN(true)
-    local a = { plan = STOPS(r), anchor = r.stops.p600 and r.stops.p600.anchor or false, next = ns.Route:Diagnostics().nextSteps }
-    -- The character walks to Camp Work: the re-sort starts there.
-    GO(1440, 0.60, 0.52)
-    ns.Route:Resort("test")
-    a.after = STOPS(r)
-    a.stop = r.stops.p600 ~= nil
-    a.anchorAfter = r.stops.p600 and r.stops.p600.anchor or false
-    a.notes = ns.RouteUI:ViewData().leftOut or false
-    a.next2 = ns.Route:Diagnostics().nextSteps
-    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + before);
-  const alone = run(NO_HILL);
-  assert.equal(alone.plan, 'p600,o500,t500', 'within 400 yd of where the character stands: right after the start');
-  assert.equal(alone.anchor, 'start');
-  assert.equal(alone.after, 'o500,t500', 'no stop near its giver any more, nor the character: not first, dropped');
-  assert.equal(alone.stop, false);
-  assert.equal(alone.notes, 'No longer on the way, left for a later route: Dreadmaul Rock.');
-  assert.deepEqual(alone.next2, ['1 objective 500 Camp Work, Ashenvale, block 1', '2 turnin 500 Camp Work, Ashenvale, block 1']);
-  const es = run(NO_HILL, 'esES');
-  assert.equal(es.notes, 'Ya no quedan de camino, para una ruta posterior: Dreadmaul Rock.');
-  // With Hill Work 126 yd from the Hill Elder: after the move, next to it.
-  const hill = run('');
-  assert.equal(hill.plan, 'p600,o501,t501,o500,t500');
-  assert.deepEqual(hill.next, [
-    '1 pickup 600 Dreadmaul Rock, Ashenvale, block 1, for later, next to the start',
-    '2 objective 501 Hill Work, Ashenvale, block 1',
-    '3 turnin 501 Hill Work, Ashenvale, block 1',
-    '4 objective 500 Camp Work, Ashenvale, block 2',
-    '5 turnin 500 Camp Work, Ashenvale, block 2',
-  ]);
-  assert.equal(hill.after, 'o500,t500,p600,o501,t501');
-  assert.equal(hill.anchorAfter, 'o501');
-  assert.equal(hill.next2[2], '3 pickup 600 Dreadmaul Rock, Ashenvale, block 1, for later, next to o501');
-});
-
-// The Hill Elder at (46, 63): 544 yd from the character, 120 yd from Hill Work.
-const FAR_ELDER = `
-  NPCS[8001].spawns = { [331] = { { 46, 63 } } }
-`;
-
-test('a pick-up in passing sits next to the stop it is near in the local order, the last plan\'s order and an AI order that put it first (the addon and the app)', () => {
+test('a quest above the limit next to where the character stands is not in the plan, nor after the character moves and the route is re-sorted', () => {
   const out = json(`
     local r = PLAN(true)
-    -- The order with it first, as the last plan or the AI might have it.
-    local first = { { kind = "pickup", stop = "p600" } }
-    for _, st in ipairs(r.steps) do if st.stop and st.stop ~= "p600" then first[#first + 1] = { kind = st.kind, stop = st.stop } end end
-    local list = {}
-    for _, s in pairs(r.stops) do list[#list + 1] = s end
-    table.sort(list, function(a, b) return a.id < b.id end)
-    local kept = ns.Route.KeptOrder(list, first, r.at, {}, {})
-    local keptIds = {}
-    for _, st in ipairs(kept) do keptIds[#keptIds + 1] = st.stop or st.kind end
-    local a = { plan = STOPS(r), anchor = r.stops.p600.anchor, kept = table.concat(keptIds, ","), payload = ns.Route:Payload(r), first = first }
-    r.ai = { state = "asking", id = "ai1" }
-    ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = first } })
-    a.ai, a.source, a.dropped = STOPS(r), r.source, r.dropped
-    RESULT = ns.Json.Encode(a)`, {}, CAMP + FAR_ELDER);
-  assert.equal(out.plan, 'o501,p600,t501,o500,t500', 'the local order: right after Hill Work, 120 yd from it');
-  assert.equal(out.anchor, 'o501');
-  assert.equal(out.kept, 'o501,p600,t501,o500,t500');
-  assert.equal(out.source, 'ai');
-  assert.equal(out.ai, 'o501,p600,t501,o500,t500');
-  assert.equal(out.dropped['addon: passing pick-up moved next to its stop'], 1);
-  // The app's check does the same, and says so.
-  assert.equal(out.payload.passingYards, 400);
-  assert.equal(out.payload.passingMax, 4);
-  const app = checkPlan({ steps: out.first }, out.payload);
-  assert.equal(app.steps.filter((st) => st.stop).map((st) => st.stop).join(','), 'o501,p600,t501,o500,t500');
-  assert.deepEqual(app.dropped.find((d) => d.why === 'passing pick-up moved next to its stop'), { why: 'passing pick-up moved next to its stop', n: 1 });
-  // With Hill Work left out by the AI, nothing is near it: the app leaves it out too.
-  const alone = checkPlan({ steps: out.first.filter((st) => !/501$/.test(st.stop)), leftOut: [{ stop: 'o501', why: 'x' }, { stop: 't501', why: 'x' }] }, out.payload);
-  assert.equal(alone.steps.filter((st) => st.stop).map((st) => st.stop).join(','), 'o500,t500');
-  assert.deepEqual(alone.dropped.find((d) => d.why === 'passing pick-up: no stop near, left out'), { why: 'passing pick-up: no stop near, left out', n: 1 });
-  assert.match(buildRouteSystem('en'), /It never leads the route: the addon puts it right next to a stop of your order within "passingYards" of it/);
+    local a = { plan = STOPS(r), left = ns.RouteUI:ViewData().leftOut or false }
+    GO(1440, 0.45, 0.56)
+    ns.Route:Resort("test")
+    a.after = STOPS(r)
+    a.next = ns.Route:Diagnostics().nextSteps
+    RESULT = ns.Json.Encode(a)`, {}, CAMP);
+  assert.doesNotMatch(out.plan, /600/);
+  assert.doesNotMatch(out.after, /600/, 'standing by its giver changes nothing');
+  assert.ok(!out.next.some((l) => /Dreadmaul/.test(l)), out.next.join('\n'));
+  assert.match(out.left, /1 too hard for now/);
+});
+
+test('a quest to pick up goes whole in an AI order: one that leaves out its objective leaves out its pick-up and hand-in too (the addon and the app)', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local a = { plan = STOPS(r), payload = ns.Route:Payload(r) }
+    -- The AI picks it up first but leaves its objective out.
+    a.answer = { steps = { { kind = "pickup", stop = "p600" } }, leftOut = { { stop = "o600", why = "Too far" } } }
+    for _, st in ipairs(r.steps) do
+      if st.stop and st.stop ~= "p600" and st.stop ~= "o600" then a.answer.steps[#a.answer.steps + 1] = { kind = st.kind, stop = st.stop } end
+    end
+    local steps, dropped, kept = ns.Route.CheckAnswer(a.answer, r)
+    a.ai = STOPS({ steps = steps })
+    a.dropped, a.leftOut = dropped, kept
+    RESULT = ns.Json.Encode(a)`, {}, CAMP + 'QUESTS[600].questLevel = 47');
+  assert.match(out.plan, /p600.*o600.*t600/, 'at the character\'s level: planned whole');
+  assert.doesNotMatch(out.ai, /600/, 'its pick-up and hand-in left out with its objective');
+  assert.equal(out.dropped['left out with its quest'], 2);
+  assert.deepEqual(out.leftOut.map((e) => e.stop).sort(), ['o600', 'p600', 't600']);
+  assert.ok(out.leftOut.every((e) => e.why === 'Too far'), 'with the AI\'s reason');
+  // The app's check does the same, and says so. (Its own order without the quest, so the
+  // AI's is not measured as worse and kept.)
+  const payload = { ...out.payload, localOrder: out.payload.localOrder.filter((st) => !/600$/.test(st.stop || '')) };
+  const app = checkPlan(out.answer, payload);
+  assert.equal(app.xpRates.keptLocal, undefined);
+  assert.doesNotMatch(app.steps.filter((st) => st.stop).map((st) => st.stop).join(','), /600/);
+  assert.deepEqual(app.dropped.find((d) => d.why === 'left out with its quest'), { why: 'left out with its quest', n: 2 });
+  assert.deepEqual(app.leftOut.map((e) => e.stop).sort(), ['o600', 'p600', 't600']);
+  assert.match(buildRouteSystem('en'), /Every quest to pick up comes with its work: its objective and its hand-in/);
+  assert.doesNotMatch(buildRouteSystem('en'), /forLater|workElsewhere|pickOnly|passingYards/);
 });
 
 // Two zones joined in the middle of their border (Alpha | Beta at -6000,
@@ -162,31 +127,6 @@ test('the local order goes by minutes: a hand-in 688 yd away in the zone comes b
   // ...the minutes (the way through the crossing and ZONE_CHANGE_MIN) the hand-in.
   assert.ok(out.mT < out.mP, JSON.stringify(out));
   assert.equal(out.order, 't1,travel:Beta Hills,p2');
-});
-
-test('a re-sort does not bounce Alpha > Beta > Alpha when Beta holds only a pick-up in passing: no Beta stop near it, it is left out', () => {
-  const out = json(`
-    local here = ns.Route.Place(3001, 80, 50)
-    local a1 = STOP("o1", "objective", 1, 3001, 90, 50)
-    local a2 = STOP("o2", "objective", 2, 3001, 60, 50)
-    -- For later, 120 yd across the border from o1: nearer to it than o2 is.
-    local p = STOP("p3", "pickup", 3, 3002, 2, 50, { forLater = true, rel = 3 })
-    local steps, dropped = ns.Route.LocalOrder({ a1, a2, p }, here, {}, { speed = 7 })
-    local zones, last = {}, nil
-    for _, st in ipairs(steps) do
-      local s = ({ o1 = a1, o2 = a2, p3 = p })[st.stop]
-      if s and s.zone ~= last then zones[#zones + 1] = s.zone; last = s.zone end
-    end
-    -- With a stop of its own zone near it, it goes in next to that one.
-    local b = STOP("o4", "objective", 4, 3002, 5, 50)
-    local steps2 = ns.Route.LocalOrder({ a1, a2, p, b }, here, {}, { speed = 7 })
-    RESULT = ns.Json.Encode({ order = ORDER(steps), zones = zones, dropped = #dropped, droppedId = dropped[1] and dropped[1].id or false,
-      order2 = ORDER(steps2), anchor = p.anchor or false })`, {}, ROW);
-  assert.equal(out.order, 'o1,o2');
-  assert.deepEqual(out.zones, ['Alpha Vale']);
-  assert.deepEqual([out.dropped, out.droppedId], [1, 'p3']);
-  assert.match(out.order2, /o4,p3|p3,o4/);
-  assert.equal(out.anchor, 'o4');
 });
 
 test('a crossing seen is kept only when believable: a place on a map of another zone is not, nor one a jump follows; saved bad ones are dropped', () => {

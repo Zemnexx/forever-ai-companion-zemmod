@@ -1,9 +1,10 @@
 // Quests near the character in the quest route (Route.lua, QuestHelp.lua):
-// pick-ups "for later" (above the level limit) and ones whose work is on
-// another continent, kept only in passing; the look after a hand-in and on
-// the way; quest givers right by the character always offered; and the
-// diagnostics' "nearby left out". Each zone map is 4000 yd across: one map
-// unit is 40 yd.
+// a quest to pick up comes only with its work (the owner's rule), so a
+// quest above the level limit, or one whose work is on another continent,
+// is never picked up; the look after a hand-in and on the way adds a quest
+// with its work; quest givers right by the character are offered with
+// their work when it fits; and the diagnostics' "nearby left out". Each
+// zone map is 4000 yd across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -32,7 +33,8 @@ const CAMP = `
 `;
 
 // Two quest givers 150 yd away with quests 3 and 4 levels above (the limit
-// is +2), one 600 yd away, and a red one (+5).
+// is +2), one 600 yd away, and a red one (+5); each with its work by its
+// giver, so nothing but the level keeps them out.
 const LATER = `
   GIVER(8001, "Camp Elder", 53.75, 50)
   OFFER(600, "Long Walks on the Beach", 50, 8001)
@@ -40,93 +42,55 @@ const LATER = `
   GIVER(8002, "Far Elder", 50, 65)
   OFFER(602, "Far Errand", 50, 8002)
   OFFER(603, "Too Red", 52, 8001)
+  GIVE_WORK()
 `;
 
-test('for later: quests 3-4 levels above from a giver close by are picked up, nothing more', () => {
-  const run = (locale, extra = '') => json(`
+test('above the limit: quests 3-4 levels above from a giver on the route are never picked up, nor their work: too hard, with why', () => {
+  const run = (extra = '') => json(`
     ${extra}
     local r = PLAN(true)
-    local a = {}
-    a.p600 = r.stops.p600 and r.stops.p600.forLater or false
-    a.p601 = r.stops.p601 and r.stops.p601.forLater or false
-    a.objective = r.stops.o600 ~= nil or r.stops.o601 ~= nil
-    a.turnin = r.stops.t600 ~= nil or r.stops.t601 ~= nil
-    a.p602 = r.stops.p602 ~= nil
-    a.p603 = r.stops.p603 ~= nil
-    a.hard = r.excluded.hard or 0
-    local i = STEP_OF(r, "p600")
-    a.sub = i and ns.RouteUI.RowSub(ns.Route:Rows()[i]) or false
-    a.details = i and ns.Route:DetailsText(i) or false
+    local a = { stops = {}, hard = r.excluded.hard or 0, nearby = ns.Route:Diagnostics().nearbyLeftOut or {},
+      left = ns.RouteUI:ViewData().leftOut or "" }
+    for id in pairs(r.stops) do a.stops[#a.stops + 1] = id end
+    table.sort(a.stops)
     for _, z in ipairs(r.outlook) do if z.name == "Ashenvale" then a.quests, a.xp = z.quests, z.xp end end
     a.payload = {}
-    for _, s in ipairs(ns.Route:Payload(r).stops) do if s.forLater then a.payload[#a.payload + 1] = s.id end end
-    table.sort(a.payload)
-    a.diag = ns.Route:Diagnostics().forLater
-    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + LATER);
-  const en = run('enUS');
-  assert.equal(en.p600, true);
-  assert.equal(en.p601, true);
-  assert.equal(en.objective, false, 'no objective is planned for a quest above the limit');
-  assert.equal(en.turnin, false);
-  assert.equal(en.p602, false, 'a giver 600 yd away is not passed');
-  assert.equal(en.p603, false, 'red (+5) is never offered');
-  assert.equal(en.hard, 1, 'only the one not picked up counts as too hard');
-  assert.match(en.sub, /For later: 3 levels above you/);
-  assert.match(en.details, /For later: 3 levels above you\. Picked up because you pass its quest giver; until it is within your level limit, its objective is planned only when it is right where you are or next to your other objectives\./);
-  assert.deepEqual(en.payload, ['p600', 'p601']);
-  assert.equal(en.diag, 2);
-  const es = run('esES');
-  assert.match(es.sub, /Para más adelante: 3 niveles por encima de ti/);
-  assert.match(es.details, /Se recoge porque pasas junto a quien la da/);
-  // The zone's outlook does not count them: the same without these quests.
-  const without = run('enUS', 'QUESTS[600], QUESTS[601] = nil, nil');
-  assert.equal(without.p600, false);
-  assert.equal(en.quests, without.quests);
-  assert.equal(en.xp, without.xp);
+    for _, s in ipairs(ns.Route:Payload(r).stops) do a.payload[#a.payload + 1] = s.id end
+    RESULT = ns.Json.Encode(a)`, {}, CAMP + LATER + extra);
+  const out = run();
+  // The Camp Elder stands 70 yd from Camp Work's objective, 150 yd from the character: still not.
+  assert.deepEqual(out.stops, ['o500', 't500']);
+  assert.deepEqual(out.payload, ['o500', 't500']);
+  assert.equal(out.hard, 3, 'the three within reach of the limit, near or far: too hard');
+  assert.match(out.left, /3 too hard for now/);
+  assert.deepEqual(out.nearby, ['p600 Long Walks on the Beach: level limit (+3, limit +2)', 'p601 Up the Hill: level limit (+4, limit +2)',
+    'p602 Far Errand: level limit (+3, limit +2)']);
+  // Nor in the zone's outlook: the same without these quests.
+  const without = run('QUESTS[600], QUESTS[601], QUESTS[602], QUESTS[603] = nil, nil, nil, nil');
+  assert.equal(out.quests, without.quests);
+  assert.equal(out.xp, without.xp);
 });
 
-test('for later: no limit changes nothing, a +5 is never taken, at most 4, and picking one up adds no objective', () => {
+test('above the limit: no limit plans them whole like any quest, a +5 never; one picked up anyway does not join (the plan is out of date)', () => {
   const out = json(`
     local a = {}
     ns.Route:SetOption("levelCap", 0)
     local r = PLAN(true)
-    a.anyP600 = r.stops.p600 ~= nil
-    a.anyLater = r.stops.p600 and r.stops.p600.forLater or false
+    a.any = { r.stops.p600 ~= nil, r.stops.o600 ~= nil, r.stops.t600 ~= nil }
     a.anyP603 = r.stops.p603 ~= nil
     ns.Route:SetOption("levelCap", 2)
-    -- Five more for later at the same camp, a little farther each: the 4 nearest are kept.
-    for i = 1, 5 do
-      GIVER(8100 + i, "Elder " .. i, 51 + i * 0.5, 50)
-      OFFER(610 + i, "Later " .. i, 50, 8100 + i)
-    end
-    RESULT_LATER = true
+    r = PLAN(true)
+    -- Picked up anyway: not in the route, and the route says why.
+    ACCEPT(600, "Long Walks on the Beach", 50)
+    a.o600 = r.stops.o600 ~= nil
+    a.stale = ns.Route:StaleText(r) or false
+    a.notAdded = r.notAdded and #r.notAdded or 0
     RESULT = ns.Json.Encode(a)`, {}, CAMP + LATER);
-  assert.equal(out.anyP600, true, 'with no limit it is an ordinary quest to pick up');
-  assert.equal(out.anyLater, false);
-  assert.equal(out.anyP603, false);
-
-  // The cap of 4 (quests added before the index is built).
-  const capped = json(`
-    local r = PLAN(true)
-    local kept = {}
-    for id, s in pairs(r.stops) do if s.forLater then kept[#kept + 1] = id end end
-    table.sort(kept)
-    -- Picked up: no objective while above the limit.
-    ACCEPT(611, "Later 1", 50)
-    local a = { kept = kept, o611 = r.stops.o611 ~= nil, t611 = r.stops.t611 ~= nil, pickedUpForLater = r.pickedUpForLater or 0,
-      stale = r.stale and r.stale.why or false, notAdded = r.notAdded and #r.notAdded or 0 }
-    RESULT = ns.Json.Encode(a)`, {}, CAMP + `
-    for i = 1, 5 do
-      GIVER(8100 + i, "Elder " .. i, 51 + i * 0.5, 50)
-      OFFER(610 + i, "Later " .. i, 50, 8100 + i)
-    end
-  `);
-  assert.deepEqual(capped.kept, ['p611', 'p612', 'p613', 'p614']);
-  assert.equal(capped.o611, false);
-  assert.equal(capped.t611, false);
-  assert.equal(capped.pickedUpForLater, 1);
-  assert.equal(capped.stale, false);
-  assert.equal(capped.notAdded, 0);
+  assert.deepEqual(out.any, [true, true, true], 'with no limit it is an ordinary quest, with its work');
+  assert.equal(out.anyP603, false, 'red (+5) is never offered');
+  assert.equal(out.o600, false);
+  assert.match(out.stale, /^Out of date: you picked up Long Walks on the Beach/);
+  assert.equal(out.notAdded, 0);
 });
 
 // The owner's case: "Home on the Range" handed in at the camp makes "Gettin'
@@ -143,6 +107,8 @@ const BUZZED = `
   NEXT_WAYPOINT[700] = { 1440, 0.51, 0.50 }
   GIVER(8700, "Kroum", 51.25, 50)
   OFFER(701, "Gettin' Buzzed", 48, 8700, { preQuestSingle = { 700 } })
+  -- (Its work: a creature by Kroum, handed in to him.)
+  GIVE_WORK()
   -- The game's list of completed quests lags behind the hand-in.
   function TURN_IN_LAGGING(id)
     TURN_IN(id)
@@ -151,7 +117,7 @@ const BUZZED = `
   end
 `;
 
-test('after a hand-in: the follow-up from a giver at the same camp is the next step, once, marked added', () => {
+test('after a hand-in: the follow-up from a giver at the same camp is the next step, with its work, once, marked added', () => {
   const out = json(`
     local r = PLAN(true)
     local a = { before = r.stops.p701 ~= nil }
@@ -159,6 +125,8 @@ test('after a hand-in: the follow-up from a giver at the same camp is the next s
     a.soon = r.stops.p701 ~= nil
     WAIT(5)
     a.after = r.stops.p701 ~= nil
+    a.work = { r.stops.o701 ~= nil, r.stops.t701 ~= nil }
+    a.trigger = r.resorted and r.resorted.trigger or false
     local cur = ns.Route:CurrentIndex(r)
     a.next = cur and r.steps[cur].stop or false
     a.added = cur and r.steps[cur].added or false
@@ -174,9 +142,11 @@ test('after a hand-in: the follow-up from a giver at the same camp is the next s
   assert.equal(out.before, false, 'not available before its prerequisite is handed in');
   assert.equal(out.soon, false, 'the look waits a moment');
   assert.equal(out.after, true);
+  assert.deepEqual(out.work, [true, true], 'with its objective and its hand-in: never only picked up');
+  assert.equal(out.trigger, 'looked', 'the route re-sorted around the character');
   assert.equal(out.next, 'p701');
   assert.equal(out.added, true);
-  assert.match(out.sub, /added in passing/);
+  assert.match(out.sub, /added on the way, with its work: its quest giver is close by/);
   assert.match(out.looks, /^1 looks \(turnin 1\), added p701 Gettin' Buzzed$/);
   assert.match(out.printed, /Route: added Gettin' Buzzed, its quest giver is \d+ yd away\./);
   assert.equal(out.count, 1);
@@ -214,6 +184,25 @@ test('after a hand-in: a giver 900 yd away, the option off, and two hand-ins in 
   assert.equal(two.looks, 1, 'hand-ins in a row share one look');
 });
 
+test('a look never adds a pick-up without its work: no place for it, or its work in a zone the route does not go to', () => {
+  const run = (extra) => json(`
+    local r = PLAN(true)
+    TURN_IN_LAGGING(700)
+    WAIT(5)
+    RESULT = ns.Json.Encode({ stops = { r.stops.p701 ~= nil, r.stops.o701 ~= nil, r.stops.t701 ~= nil }, looks = r.looks and r.looks.n or 0,
+      added = r.looks and #r.looks.added or 0 })`, {}, CAMP + BUZZED + extra);
+  // Its target has no place in the quest database.
+  const noPlace = run('NPCS[60701].spawns = {}');
+  assert.deepEqual(noPlace.stops, [false, false, false]);
+  assert.equal(noPlace.looks, 1);
+  assert.equal(noPlace.added, 0);
+  // Its work in the Barrens, where this route does not go.
+  const elsewhere = run('NPCS[60701].spawns = { [17] = { { 40, 40 }, { 41, 40 } } }');
+  assert.deepEqual(elsewhere.stops, [false, false, false]);
+  // In Ashenvale, by Kroum: added whole.
+  assert.deepEqual(run('').stops, [true, true, true]);
+});
+
 // A quest whose work is in Arathi Highlands (Eastern Kingdoms), from a giver at the camp.
 const AWAY = `
   NPCS[8101] = { name = "Highland Raptor", spawns = { [45] = { { 50, 50 }, { 51, 50 } } } }
@@ -227,39 +216,44 @@ const AWAY = `
   QUESTS[810] = QUEST_ROW("Lost Abroad", 331, 47, 8800, { objectives = { { { 8101 } } } })
 `;
 
-test('work on another continent: kept only in passing, out of the zone\'s worth, with its text; both continents is local', () => {
+test('work on another continent: a quest to pick up whose work is all there is not picked up, left for a route there, with why; both continents is local', () => {
   const run = (locale, extra = '') => json(`
     ${extra}
     local r = PLAN(true)
-    local a = {}
-    local s = r.stops.p800
-    a.p800 = s ~= nil
-    a.away = s and s.awayWork and (s.awayWork.zone .. "/" .. s.awayWork.contName) or false
-    a.p801Away = r.stops.p801 and r.stops.p801.awayWork and true or false
-    a.p801 = r.stops.p801 ~= nil
-    local i = STEP_OF(r, "p800")
-    a.sub = i and ns.RouteUI.RowSub(ns.Route:Rows()[i]) or false
-    a.details = i and ns.Route:DetailsText(i) or false
+    local d = ns.Route:Diagnostics()
+    local a = { p800 = { r.stops.p800 ~= nil, r.stops.o800 ~= nil }, p801 = { r.stops.p801 ~= nil, r.stops.o801 ~= nil },
+      why = ns.Route:RouteReason(r, 800, 0) or false, workLeft = d.workLeftOut or false, nearby = d.nearbyLeftOut or {},
+      beyond = ns.Route.BeyondText(r.beyond) or false }
     for _, z in ipairs(r.outlook) do if z.name == "Ashenvale" then a.quests = z.quests end end
-    for _, p in ipairs(ns.Route:Payload(r).stops) do if p.id == "p800" then a.payload = p.workElsewhere end end
+    a.payload = {}
+    for _, p in ipairs(ns.Route:Payload(r).stops) do a.payload[#a.payload + 1] = p.id end
     -- The log quest with no map point: placed where its targets are, on the other continent.
     for _, b in ipairs(ns.Route.lastBuild.stops) do
       if b.id == "o810" then a.o810 = { cont = b.contName, fromTargets = b.fromTargets or false, zone = b.zone } end
     end
     a.o810InPlan = r.stops.o810 ~= nil
+    -- The rule itself: its work kept when a crossing reaches the other continent.
+    local P = ns.Route.Place
+    local giver, work = P(1440, 51, 50), P(1417, 50, 50)
+    giver.id, giver.kind, giver.q = "p1", "pickup", 1
+    work.id, work.kind, work.q = "o1", "objective", 1
+    local here = P(1440, 50, 50)
+    local _, none = ns.Route.WithWork({ giver, work }, here, nil)
+    local kept = ns.Route.WithWork({ giver, work }, here, { crossings = { { from = P(1440, 60, 60), to = P(1417, 10, 10) } } })
+    a.rule = { none[1] and none[1].why or false, #kept }
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + AWAY + extra);
   const en = run('enUS');
-  assert.equal(en.p800, true);
-  assert.equal(en.away, 'Arathi Highlands/Eastern Kingdoms');
-  assert.equal(en.p801, true);
-  assert.equal(en.p801Away, false, 'areas on both continents: local work');
-  assert.match(en.sub, /Its work is in Arathi Highlands \(Eastern Kingdoms\)/);
-  assert.match(en.details, /Its work is in Arathi Highlands \(Eastern Kingdoms\): picked up only because you pass its quest giver\./);
-  assert.equal(en.payload, 'Arathi Highlands (Eastern Kingdoms)');
+  assert.deepEqual(en.p800, [false, false], 'its giver at the camp, its work in Arathi Highlands: not picked up');
+  assert.ok(!en.payload.includes('p800'));
+  assert.deepEqual(en.p801, [true, true], 'areas on both continents: local work, planned whole');
+  assert.equal(en.why, 'its work is on Eastern Kingdoms (Arathi Highlands): left for a route there');
+  assert.deepEqual(en.workLeft, ['p800 Raptors Abroad: its work is on Eastern Kingdoms (Arathi Highlands)']);
+  assert.ok(en.nearby.includes('p800 Raptors Abroad: its work is on Eastern Kingdoms (Arathi Highlands): left for a route there'), en.nearby.join('\n'));
+  // Counted with the other continent's quests for a later route (Lost Abroad too).
+  assert.equal(en.beyond, 'Not in this route: 2 quests in Eastern Kingdoms.');
   assert.deepEqual(en.o810, { cont: 'Eastern Kingdoms', fromTargets: true, zone: 'Arathi Highlands' });
   assert.equal(en.o810InPlan, false);
-  const es = run('esES');
-  assert.match(es.sub, /Su trabajo está en Arathi Highlands \(Eastern Kingdoms\)/);
+  assert.deepEqual(en.rule, ['away', 2], 'a crossing that reaches it makes it a quest like any other');
   // Out of the zone's worth: the same count without it.
   const without = json(`
     local r = PLAN(true)
@@ -267,22 +261,19 @@ test('work on another continent: kept only in passing, out of the zone\'s worth,
     for _, z in ipairs(r.outlook) do if z.name == "Ashenvale" then n = z.quests end end
     RESULT = ns.Json.Encode({ n = n })`, {}, CAMP + AWAY + 'QUESTS[800] = nil');
   assert.equal(en.quests, without.n);
-  // A giver 600 yd away: not passed, so not kept.
-  const far = run('enUS', 'NPCS[8800].spawns = { [331] = { { 50, 65 } } }');
-  assert.equal(far.p800, false);
 });
 
-test('a quest giver right by the character is always offered, whatever the caps; one skipped is not forced in again', () => {
-  const out = json(`
-    -- Three complete quests in the log, handed in far away (always kept first), fill a cap of 3 stops.
-    ns.Route.MAX_STOPS = 3
+test('a quest giver right by the character: its quest goes in with its work when that fits; when it does not, left out with why; one skipped is not forced in again', () => {
+  const run = (maxStops) => json(`
+    -- Three complete quests in the log, handed in far away.
+    ns.Route.MAX_STOPS = ${maxStops}
     local r = PLAN(true)
-    local a = { p900 = r.stops.p900 ~= nil, nearPick = r.stops.p900 and r.stops.p900.nearPick or false }
     local d = ns.Route:Diagnostics()
-    a.nearPickUps = d.nearPickUps or false
-    a.nearby = d.nearbyLeftOut
+    local a = { stops = { r.stops.p900 ~= nil, r.stops.o900 ~= nil, r.stops.t900 ~= nil }, nearPick = r.stops.p900 and r.stops.p900.nearPick or false,
+      nearPickUps = d.nearPickUps or false, nearby = d.nearbyLeftOut or {}, why = ns.Route:RouteReason(r, 900, 0) or false }
     -- Skipped by the player: the next plan does not force it in.
-    ns.Route:Skip(STEP_OF(r, "p900"))
+    local i = STEP_OF(r, "p900")
+    if i then ns.Route:Skip(i) end
     r = PLAN(true)
     a.again = r.stops.p900 ~= nil
     RESULT = ns.Json.Encode(a)`, {}, CAMP + `
@@ -293,12 +284,83 @@ test('a quest giver right by the character is always offered, whatever the caps;
     ADD_QUEST(512, "Far Three", 1440, 0.14, 0.90, true, 47)
     GIVER(8900, "Neighbour", 52, 50)
     OFFER(900, "Next Door", 47, 8900)
+    GIVE_WORK()
   `);
-  assert.equal(out.p900, true);
+  const fits = run(6);
+  assert.deepEqual(fits.stops, [true, true, true], 'pick-up, objective and hand-in');
+  assert.equal(fits.nearPick, true);
+  assert.equal(fits.nearPickUps, 'p900');
+  assert.deepEqual(fits.nearby, []);
+  assert.equal(fits.again, false);
+  // Room for its pick-up but not its work: never only picked up.
+  const full = run(2);
+  assert.deepEqual(full.stops, [false, false, false]);
+  assert.equal(full.why, 'giver 80 yd away, but its work does not fit the plan (120 minutes, 2 stops; 8 close by at most)');
+  assert.deepEqual(full.nearby, ['p900 Next Door: giver 80 yd away, but its work does not fit the plan (120 minutes, 2 stops; 8 close by at most)']);
+});
+
+test('the planner: a quest giver close by brings its quest in whole when its work is worth the time; one whose work is across the zone does not', () => {
+  const out = json(`
+    local P = ns.Route.Place
+    local here = P(1440, 50, 50)
+    local function s(id, kind, x, y, xp, extra)
+      local p = P(1440, x, y)
+      p.id, p.kind, p.q, p.title, p.lvl, p.rel, p.xp = id, kind, tonumber(id:sub(2)), id, 47, 0, xp
+      for k, v in pairs(extra or {}) do p[k] = v end
+      return p
+    end
+    -- Two quests of the current zone outside the pool (only the close-by pass takes them), their
+    -- givers 40 yd away: one with its work by its giver, one with its work 2,500 yd off.
+    local work, back = { forPickup = true, outsidePool = true }, { afterObjective = true, outsidePool = true }
+    local function stops()
+      return {
+        s("o2", "objective", 52, 50, 900), s("t2", "turnin", 53, 50, 900),
+        s("p1", "pickup", 51, 50, 900, { outsidePool = true }), s("o1", "objective", 52, 51, 900, work), s("t1", "turnin", 51, 50, 900, back),
+        s("p3", "pickup", 50, 51, 900, { outsidePool = true }), s("o3", "objective", 95, 95, 900, work), s("t3", "turnin", 50, 51, 900, back),
+      }
+    end
+    local function ids(kept) local out = {} for _, k in ipairs(kept) do out[#out + 1] = k.id end table.sort(out) return out end
+    -- (The fill's bar from the first quest on: a plan this short counts as thin, which takes whatever fits.)
+    ns.Route.DRY_SHARE = 0
+    local list = stops()
+    local kept, _, info = ns.Route.Select(list, here, { level = 47 })
+    local a = { kept = ids(kept), nearPick = list[3].nearPick or false, left = info.nearLeft[3] or false, left1 = info.nearLeft[1] or false }
+    ns.Route.DRY_SHARE = 0.5
+    a.thin = ids(ns.Route.Select(stops(), here, { level = 47 }))
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.kept, ['o1', 'o2', 'p1', 't1', 't2'], 'its work by its giver: in, whole');
   assert.equal(out.nearPick, true);
-  assert.equal(out.nearPickUps, 'p900');
-  assert.deepEqual(out.nearby, []);
-  assert.equal(out.again, false);
+  assert.equal(out.left1, false);
+  // Its work across the zone: far less experience per minute than half the plan's (FILL_SHARE).
+  assert.equal(out.left.fromYou, true);
+  assert.equal(out.left.d, 40);
+  assert.ok(out.left.ratio < 0.5 * out.left.rate, JSON.stringify(out.left));
+  // A thin plan takes whatever fits, as the fill does.
+  assert.deepEqual(out.thin, ['o1', 'o2', 'o3', 'p1', 'p3', 't1', 't2', 't3']);
+});
+
+test('a quest giver right by the character whose work is across the zone is not worth the detour: left out, with why; with its work by the giver, it is in', () => {
+  const run = (far) => json(`
+    -- (The fill's bar from the first quest on: see above.)
+    ns.Route.DRY_SHARE = 0
+    local r = PLAN(true)
+    local d = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode({ stops = { r.stops.p900 ~= nil, r.stops.o900 ~= nil, r.stops.t900 ~= nil }, why = ns.Route:RouteReason(r, 900, 0) or false,
+      nearby = d.nearbyLeftOut or {} })`, {}, CAMP + `
+    -- Camp Work in the log (4,000 xp) sets the plan's worth.
+    GetQuestLogRewardXP = function(id) return id == 500 and 4000 or 900 end
+    GIVER(8900, "Neighbour", 52, 50)
+    OFFER(900, "Next Door", 47, 8900)
+    GIVE_WORK()
+    ${far ? 'NPCS[60900].spawns = { [331] = { { 95, 95 }, { 96, 95 } } }' : ''}
+  `);
+  const near = run(false);
+  assert.deepEqual(near.stops, [true, true, true]);
+  assert.deepEqual(near.nearby, []);
+  const far = run(true);
+  assert.deepEqual(far.stops, [false, false, false]);
+  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 234 xp/min against the plan\'s 889');
+  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 234 xp/min against the plan\'s 889']);
 });
 
 test('on the way: a plan made in another zone gets the giver the character arrives at, once, in both languages', () => {
@@ -317,6 +379,7 @@ test('on the way: a plan made in another zone gets the giver the character arriv
     OFFER(900, "Next Door", 47, 8900)
     GIVER(8901, "Elder", 53, 50)
     OFFER(901, "Higher Up", 50, 8901)
+    GIVE_WORK()
   `);
   const en = run('enUS', `
     GO(1440, 0.5, 0.5)
@@ -324,7 +387,8 @@ test('on the way: a plan made in another zone gets the giver the character arriv
     local cur = ns.Route:CurrentIndex(r)
     a.next = cur and r.steps[cur].stop or false
     a.p900 = r.stops.p900 ~= nil
-    a.later = r.stops.p901 and r.stops.p901.forLater or false
+    a.work = { r.stops.o900 ~= nil, r.stops.t900 ~= nil }
+    a.later = r.stops.p901 ~= nil
     a.printed = {}
     for _, p in ipairs(PRINTED) do if p:find("added", 1, true) then a.printed[#a.printed + 1] = p end end
     -- Skipped: another look does not bring it back.
@@ -336,16 +400,17 @@ test('on the way: a plan made in another zone gets the giver the character arriv
     a.looks = r.looks.n`);
   assert.equal(en.before, false, 'the plan made in the Barrens left Ashenvale out');
   assert.equal(en.p900, true);
+  assert.deepEqual(en.work, [true, true], 'with its work');
   assert.equal(en.next, 'p900', 'the nearest added comes first');
-  assert.equal(en.later, true, 'a quest above the limit joins as for later');
-  assert.equal(en.printed.length, 2);
+  assert.equal(en.later, false, 'a quest above the limit is never added');
+  assert.equal(en.printed.length, 1);
   assert.match(en.printed[0], /Route: added Next Door, its quest giver is 80 yd away\./);
   assert.equal(en.count, 1);
   assert.equal(en.looks, 2);
   const es = run('esES', `
     GO(1440, 0.5, 0.5)
     WAIT(5)
-    a.printed = PRINTED[#PRINTED - 1]`);
+    for _, p in ipairs(PRINTED) do if p:find("añadida", 1, true) then a.printed = p end end`);
   assert.match(es.printed, /Ruta: añadida Next Door, quien la da está a 80 m\./);
   // In combat, or with re-sorting off: nothing.
   const combat = run('enUS', `
@@ -389,11 +454,12 @@ test('nearby left out: each quest near the character a player would expect says 
     GIVER(8003, "Ridge Elder", 50, 62.5)
     OFFER(606, "Ridge Errand", 50, 8003)
     OFFER(500, "Camp Work", 47, 8001)
+    GIVE_WORK()
   `);
   const out = run();
   assert.deepEqual(out.nearby, [
     'p604 After Something: rule preQuestSingle: one of: 999 not done',
-    'p606 Ridge Errand: for later (+3): giver not within 400 yd of you or a stop, or past 4',
+    'p606 Ridge Errand: level limit (+3, limit +2)',
   ]);
   // With grey quests on, a grey one near the character is offered (in the plan, so not listed either).
   assert.ok(!run('ns.Route:SetOption("grey", true)').nearby.some((l) => /Old Chore/.test(l)));
@@ -411,11 +477,11 @@ test('nearby left out: a quest that can\'t be done alone is not expected (only o
     GIVER(8001, "Camp Elder", 53.75, 50)
     for i = 1, 16 do OFFER(700 + i, "Camp Chore " .. i, 47, 8001) end
     OFFER(130, "Lost for Words", 49, 8001)
+    GIVE_WORK()
   `);
   assert.equal(out.has, false);
-  assert.deepEqual(out.nearby, [
-    'p715 Camp Chore 15: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth',
-    'p716 Camp Chore 16: giver 152 yd away: past the 8 always offered close by, and not in the 120 minutes by worth']);
+  // (The sixteen chores, each with its work by the camp, all fit the two hours.)
+  assert.deepEqual(out.nearby, []);
   assert.equal(out.dungeon, 'dungeon, only taken when it is right where you are or next to your other objectives');
   assert.equal(out.elite, 'elite and not easy (2 levels below you, needs 4)');
   assert.equal(out.easy, 'group quest, only taken when it is easy and right where you are or next to your other objectives');
@@ -436,8 +502,8 @@ test('nearby left out: the pool\'s reasons by level, past its bound, and none kn
     r.pool = { read = 40, kept = 32, beyond = 0 }
     a.none = ns.Route:PoolReason(r, { id = 1 }, 0)
     RESULT = ns.Json.Encode(a)`, {}, CAMP);
-  assert.equal(out.later, 'for later (+3, limit +2): not in the pool');
-  assert.equal(out.hard, 'level limit (+5, limit +2, for later up to +4)');
+  assert.equal(out.later, 'level limit (+3, limit +2)');
+  assert.equal(out.hard, 'level limit (+5, limit +2)');
   assert.equal(out.bound, 'past the pool\'s bound (150 kept, 12 past; nearest the character\'s level first)');
   assert.equal(out.none, 'not in the pool (40 read, 32 kept) nor among the 15 quests read for the zone: no rule known');
 });

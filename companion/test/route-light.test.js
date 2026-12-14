@@ -73,6 +73,8 @@ const TANARIS48 = `
   QUESTS[8801] = QUEST_ROW("Felwood Scouting", 361, 48, 8508)
   GIVER(8509, "Barrens Scout", 17, 60, 60)
   QUESTS[8802] = QUEST_ROW("Barrens Scouting", 17, 49, 8509)
+  -- Each quest to pick up with its work by its giver.
+  GIVE_WORK()
 `;
 const KNOWN = `
   ns.Core:CharData().flights[1414].known = { { id = 1 }, { id = 2 }, { id = 3 }, { id = 5 }, { id = 7 }, { id = 9 }, { id = 10 } }

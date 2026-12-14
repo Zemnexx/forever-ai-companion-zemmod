@@ -17,8 +17,8 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 // Level 30 at (30, 50) in Ashenvale; a camp of four quests at (50, 50).
 // QUEST: given and handed in at (x, y), its creatures at (bx, by). REPEAT:
 // the quests the game calls repeatable, none done before. By the character:
-// 3701 repeatable (first time), 3702 repeatable at +3 (for later, with the
-// limit at +2), 3703 repeatable and an easy elite (6 below) by the camp's
+// 3701 repeatable (first time), 3702 repeatable at +3 (above the limit at
+// +2), 3703 repeatable and an easy elite (6 below) by the camp's
 // objective, 3704 a normal quest. In the log: 3705 repeatable, complete.
 const WORLD = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
@@ -49,17 +49,15 @@ const PLANNED = `
   local sent = {}
   for _, s in ipairs(payload.stops) do sent[#sent + 1] = s.id end
   local a = { excluded = r.excluded, left = ns.Route:ExcludedText(r) or false, sent = sent, line = d.repeatable,
-    nearby = d.nearbyLeftOut or {}, why = ns.Route:RouteReason(r, 3701, 0) or false, done = r.stops.t3705 ~= nil,
-    later = r.stops.p3702 ~= nil and r.stops.p3702.forLater or false }
+    nearby = d.nearbyLeftOut or {}, why = ns.Route:RouteReason(r, 3701, 0) or false, done = r.stops.t3705 ~= nil }
   for _, q in ipairs({ 3701, 3702, 3703, 3704 }) do a[tostring(q)] = IN_PLAN(r, q) end
 `;
 
-test('on (the default): a first-time repeatable quest is not planned, not as a pick-up close by, for later or on the way; a normal one is unaffected; the AI never sees it', () => {
+test('on (the default): a first-time repeatable quest is not planned, not as a pick-up close by, above the limit or on the way; a normal one is unaffected; the AI never sees it', () => {
   const run = (locale) => json(PLANNED + 'RESULT = ns.Json.Encode(a)', { LOCALE: locale }, WORLD);
   const en = run('enUS');
-  assert.deepEqual([en['3701'], en['3702'], en['3703']], [false, false, false], 'right by the character, for later, on the way: none');
+  assert.deepEqual([en['3701'], en['3702'], en['3703']], [false, false, false], 'right by the character, above the limit, on the way: none');
   assert.equal(en['3704'], true, 'a normal quest is unaffected');
-  assert.equal(en.later, false);
   assert.equal(en.done, true, 'a complete repeatable quest in the log is handed in');
   assert.equal(en.excluded.repeatable, 3);
   assert.equal(en.left, 'Left out: 3 repeatable.');
@@ -72,10 +70,10 @@ test('on (the default): a first-time repeatable quest is not planned, not as a p
   assert.equal(es.left, 'Fuera de la ruta: 3 repetibles.');
 });
 
-test('off: the first time is planned as before (a pick-up close by, for later, on the way), repeats still not; a complete one is handed in', () => {
+test('off: the first time is planned as before (a pick-up close by, on the way), repeats still not; a complete one is handed in', () => {
   const out = json(`ns.Route:SetOption("repeatables", false)\n` + PLANNED + 'RESULT = ns.Json.Encode(a)', {}, WORLD);
   assert.equal(out['3701'], true, 'right by the character: planned');
-  assert.equal(out.later, true, 'above the limit: picked up for later');
+  assert.equal(out['3702'], false, 'above the limit: never picked up, as any quest');
   assert.equal(out['3704'], true);
   assert.equal(out.done, true);
   assert.equal(out.excluded.repeatable, undefined);

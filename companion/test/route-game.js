@@ -331,17 +331,37 @@ export const WORLD = `
     [861] = q("Stonetalon Group Job", 406, 25, 906),
     [870] = q("Old Errand", 331, 12, 900),
     [101] = q("Done Before", 331, 24, 900),
-    [100] = q("Wood for the Front", 331, 25, 900, { finishedBy = { { 900 } } }),
+    -- (Two deliveries: nothing to do but hand them in, to someone standing by the giver.)
+    [100] = q("Wood for the Front", 331, 25, 900, { finishedBy = { { 902 } } }),
     [130] = q("Into Blackfathom", 331, 25, 901),
-    [107] = q("Grey Errand", 331, 12, 901),
-    [851] = q("Barrens Errand", 17, 24, 905),
+    [107] = q("Grey Errand", 331, 12, 901, { finishedBy = { { 902 } } }),
+    [851] = q("Barrens Errand", 17, 24, 905, { finishedBy = { { 907 } } }),
   }
   NPCS = {
     [900] = { name = "Kuray'bin", friendlyToFaction = "H", spawns = { [331] = { { 60, 50 } } } },
+    [902] = { name = "Bhaldaran", friendlyToFaction = "H", spawns = { [331] = { { 60, 50 } } } },
     [901] = { name = "Mitsuwa", friendlyToFaction = "H", spawns = { [331] = { { 40, 40 } } } },
     [905] = { name = "Thork", friendlyToFaction = "H", spawns = { [17] = { { 51.5, 30.3 } } } },
+    [907] = { name = "Gazrog", friendlyToFaction = "H", spawns = { [17] = { { 51.5, 30.3 } } } },
     [906] = { name = "Seereth", friendlyToFaction = "H", spawns = { [406] = { { 70, 70 } } } },
   }
+  -- Work for every quest still without objectives (as the older tests had
+  -- it: their work was guessed near the giver, and a quest to pick up now
+  -- comes only with its work): a creature to kill 80 yd from its giver,
+  -- handed in to the giver unless the quest says otherwise.
+  function GIVE_WORK()
+    for id, row in pairs(QUESTS) do
+      local giver = row.startedBy and row.startedBy[1] and row.startedBy[1][1]
+      local npc = giver and NPCS[giver]
+      if row.objectives == nil and npc and npc.spawns then
+        local area, points = next(npc.spawns)
+        local x, y = points[1][1], points[1][2]
+        NPCS[60000 + id] = { name = "Quarry " .. id, spawns = { [area] = { { x + 2, y }, { x + 2.5, y } } } }
+        row.objectives = { { { 60000 + id } } }
+        row.finishedBy = row.finishedBy or { { giver } }
+      end
+    end
+  end
   local function entity(rows)
     return {
       Get = function(id, key) local r = rows[id]; return r and r[key] end,

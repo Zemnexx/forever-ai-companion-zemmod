@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.25.0 (addon 1.31.0)
+
+### Changed
+
+- **Nothing is picked up just to sit in your log.** The route made the player go to Western Plaguelands, pick up a handful of quests, do one, and head for Hillsbrad. Several of those quests were above the level limit and only picked up "for later" as the route passed their givers. Now a quest is only picked up when the same plan does its work and hands it in.
+  - **Above your level limit:** never picked up, whether its giver is on the way or not. The left-out line counts it as too hard, and its reason gives its level against the limit. A quest already in your log above the limit is still done when its work is right where you are or next to your other objectives, as in 2.21.0.
+  - **Work on the other continent:** no longer picked up in passing. It waits for a route that goes there; "Not in this route" counts it.
+  - **No place for its work:** a quest whose work Questie's data can't place is left out (new left-out count, "no known place for their work"). If you pick it up anyway and the game shows where its work is, it joins the route.
+  - **Quest givers close by** (within 400 yards of you or a stop) are offered with their work, only when it fits the plan and passes the same worth check as any other quest: at least half the plan's experience per minute, once the plan holds an hour of questing. Before, any quest there was offered, at least as a pick-up.
+  - **Looks on the way** (a quest that opens after a hand-in, a giver you pass) add the quest with its work, never its pick-up alone.
+  - **The AI's order** is checked the same way: when it leaves out a quest's objective, that quest's pick-up and hand-in go too.
+  - **A delivery** (no objectives, handed in to someone else) is planned as its pick-up and hand-in.
+  - `/ia datos`: a `workLeftOut` line lists the quests left out for their work.
+
+### Fixed
+
+- **A quest picked up a moment before the game knows where its work is now joins the route.** Scarlet Diversions, picked up at the Bulwark, never got its objective in the route: when it was accepted, the game had no place for it yet, and the route never looked again. Now such a quest waits, and joins when the game gives its place. A step the route has no place for takes the game's place as soon as there is one, checked when a quest enters your log and every 5 seconds, and the route is re-sorted.
+  - `/ia datos`: the plan's `stops` line names the stops with no place, and `placedLater` / `waitingForPlace` show what was placed later and what still waits.
+
+Tested against a stand-in only. Whether Forever gives a quest's place only after it is accepted is not known; it is the one cause that fits the owner's data.
+
 ## 2.24.0 (addon 1.30.0)
 
 ### Fixed

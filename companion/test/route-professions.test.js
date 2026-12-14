@@ -133,7 +133,7 @@ test('a complete fishing quest keeps its hand-in', () => {
   assert.match(out.stops, /t91610/);
 });
 
-test('a look after a hand-in does not add a fishing quest the plan would leave out; the option brings it back', () => {
+test('a look after a hand-in does not add a fishing quest the plan would leave out; with the option off, not without a place for its work either', () => {
   const run = (script = '') => json(`
     ${script}
     local r = PLAN(true)
@@ -149,7 +149,7 @@ test('a look after a hand-in does not add a fishing quest the plan would leave o
     -- Its giver 50 yd away, in the zone, at the character's level, not in the log.
     NPCS[8700] = { name = "Kurll", friendlyToFaction = "H", spawns = { [331] = { { 51.25, 50 } } } }
     QUESTS[701] = QUEST_ROW("Squid Run", 331, 48, 8700, { preQuestSingle = { 700 }, objectives = { nil, nil, { { 9161 } } },
-      objectivesText = { "Fish up 10 Winter Squid for Kurll." } })
+      objectivesText = { "Fish up 10 Winter Squid for Kurll." }, finishedBy = { { 8700 } } })
     QUESTS[701].requiredLevel = 40
     function TURN_IN_LAGGING(id)
       TURN_IN(id)
@@ -161,8 +161,11 @@ test('a look after a hand-in does not add a fishing quest the plan would leave o
   assert.equal(on.before, false, 'not available before its prerequisite is handed in');
   assert.equal(on.looks, 1, 'the look ran');
   assert.equal(on.after, false, 'a Fishing quest is not added by a look');
+  // With the option off it is a quest like any other, but its fish come from no place the
+  // quest database knows: a look adds a quest only with its work.
   const off = run('ns.Route:SetOption("professions", false)');
-  assert.equal(off.after, true, 'with the option off the look adds it');
+  assert.equal(off.looks, 1);
+  assert.equal(off.after, false, 'never only its pick-up');
 });
 
 test('a step with no place never comes first while a placed one waits: the local order, the AI\'s order and the waypoint', () => {

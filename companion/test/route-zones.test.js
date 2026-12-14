@@ -259,6 +259,7 @@ const AZSHARA = (ox, oy, gx, gy) => `
   MAP, POS, ZONE, SUBZONE = 1446, { 0.2, 0.2 }, "Tanaris", ""
   NPCS[8500] = { name = "Azshara Giver", friendlyToFaction = "H", spawns = { [16] = { { ${gx}, ${gy} } } } }
   for i = 1, 3 do QUESTS[8500 + i] = QUEST_ROW("Azshara " .. i, 16, 25, 8500) end
+  GIVE_WORK()
 `;
 const AZSHARA_RUN = `
   ns.Core:CharData().flights[1414].known = { { id = 5 }, { id = 3 } }

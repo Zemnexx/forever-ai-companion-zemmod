@@ -20,7 +20,7 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
     end
     RESULT = ns.Json.Encode({ stops = stops, excluded = r.excluded, questie = r.questie, order = KINDS(r), source = r.source,
       left = ns.Route:ExcludedText(r) })`);
-  assert.deepEqual(Object.keys(out.stops).sort(), ['o850', 'p100', 'p851', 't6571', 't850']);
+  assert.deepEqual(Object.keys(out.stops).sort(), ['o850', 'p100', 'p851', 't100', 't6571', 't850', 't851']);
   // Complete: handed in where the game's waypoint says.
   assert.deepEqual(out.stops.t6571, { kind: 'turnin', q: 6571, title: 'Warsong Supplies', zone: 'Ashenvale', map: 1440, x: 60, y: 50, wx: 2400, xp: 900, giver: "Kuray'bin" });
   // Not complete: the area the game's map gives, and the quest ender QuestieDB knows.
@@ -30,14 +30,18 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
   // Available now: at the quest giver, in this zone and in a zone the log points to.
   assert.deepEqual([out.stops.p100.kind, out.stops.p100.giver, out.stops.p100.map], ['pickup', "Kuray'bin", 1440]);
   assert.equal(out.stops.p851.zone, 'The Barrens');
+  // Each with its work: these two are deliveries (no objectives, handed in to
+  // someone else), so their hand-in is their work.
+  assert.deepEqual([out.stops.t100.kind, out.stops.t100.giver, out.stops.t100.map], ['turnin', 'Bhaldaran', 1440]);
+  assert.equal(out.stops.t851.giver, 'Gazrog');
   // A group quest in the log (at the character's level: not easy), a dungeon
   // quest to pick up (no place for its work: not on the way), and two grey ones.
   assert.deepEqual(out.excluded, { group: 1, dungeon: 1, grey: 2 });
   assert.equal(out.left, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.questie, true);
   assert.equal(out.source, 'local');
-  // Local order: the two at Kuray'bin (the turn-in first), a flight for the long leg, then the Barrens.
-  assert.equal(out.order, 'turnin:t6571,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+  // Local order: the three at Kuray'bin (the turn-in first), a flight for the long leg, then the Barrens.
+  assert.equal(out.order, 'turnin:t6571,pickup:p100,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
 });
 
 test('the grey option brings grey quests back; group and dungeon quests have no option, a saved "group" changes nothing', () => {
@@ -121,16 +125,21 @@ test('each step checks itself off: pickup, objective, turn-in, flight, out of or
     -- Turned in.
     TURN_IN(6571)
     a.turnin = KINDS(r)
-    -- Picked up: part of the route, not out of date.
+    -- Picked up (a delivery: complete at once): part of the route with its hand-in, not out of date.
+    COMPLETE[100] = true
     ACCEPT(100, "Wood for the Front")
     a.pickup = KINDS(r)
-    a.pickedUp, a.stale = r.pickedUp, r.stale ~= nil
+    a.pickedUp, a.planned, a.stale = r.pickedUp or 0, r.groupPickedUp or 0, r.stale ~= nil
+    TURN_IN(100)
+    a.handedIn = KINDS(r)
     -- The flight: landing at Crossroads (the tick checks moving steps every second).
     GO(1413, 0.5, 0.3, "The Barrens", "The Crossroads")
     RUN_FRAMES(70)
     a.fly = KINDS(r)
-    -- Out of order: Barrens Errand picked up before Kolkar Leaders is done.
+    -- Out of order: Barrens Errand picked up and handed in before Kolkar Leaders is done.
+    COMPLETE[851] = true
     ACCEPT(851, "Barrens Errand", 24)
+    TURN_IN(851)
     a.outOfOrder = KINDS(r)
     -- The objective done.
     COMPLETE[850] = true
@@ -146,19 +155,40 @@ test('each step checks itself off: pickup, objective, turn-in, flight, out of or
     a.progress = { ns.Route:Progress() }
     a.finished = ns.RouteUI:TrackerData().finished
     RESULT = ns.Json.Encode(a)`);
-  assert.equal(out.turnin, 'turnin:t6571=done,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
-  assert.equal(out.pickup, 'turnin:t6571=done,pickup:p100=done,fly:1>2,objective:o850,turnin:t850,pickup:p851');
-  assert.equal(out.pickedUp, 1);
+  assert.equal(out.turnin, 'turnin:t6571=done,pickup:p100,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
+  assert.equal(out.pickup, 'turnin:t6571=done,pickup:p100=done,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
+  assert.equal(out.pickedUp, 0, 'its work is in the route: nothing to plan again for');
+  assert.equal(out.planned, 1);
   assert.equal(out.stale, false);
-  assert.equal(out.fly, 'turnin:t6571=done,pickup:p100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851');
-  assert.equal(out.outOfOrder, 'turnin:t6571=done,pickup:p100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851=done');
-  assert.equal(out.objective, 'turnin:t6571=done,pickup:p100=done,fly:1>2=done,objective:o850=done,turnin:t850,pickup:p851=done');
+  assert.equal(out.handedIn, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
+  assert.equal(out.fly, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851,turnin:t851');
+  assert.equal(out.outOfOrder, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851=done,turnin:t851=done');
+  assert.equal(out.objective, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2=done,objective:o850=done,turnin:t850,pickup:p851=done,turnin:t851=done');
   assert.equal(out.skip, true);
   assert.match(out.skipped, /turnin:t850=skipped/);
   assert.match(out.unskipped, /turnin:t850,/);
   assert.match(out.slashSkip, /turnin:t850=skipped/);
-  assert.deepEqual(out.progress, [6, 6]);
+  assert.deepEqual(out.progress, [8, 8]);
   assert.equal(out.finished, 'Route complete! Plan again for the next part.');
+});
+
+test('a delivery planned with its hand-in alone that the game does not show complete when picked up: its objective joins from the game, its hand-in stays one step', () => {
+  const out = json(`
+    local r = PLAN(true)
+    TURN_IN(6571)
+    local a = { before = KINDS(r) }
+    -- Not complete after all: the game shows where its work is.
+    UIMAP[100] = 1440
+    ONMAP[1440] = { { questID = 100, x = 0.62, y = 0.55 } }
+    ACCEPT(100, "Wood for the Front")
+    local n = 0
+    for _, st in ipairs(r.steps) do if st.stop == "t100" then n = n + 1 end end
+    a.after, a.turnins, a.trigger = KINDS(r), n, r.resorted and r.resorted.trigger or false
+    RESULT = ns.Json.Encode(a)`);
+  assert.match(out.before, /pickup:p100,turnin:t100/);
+  assert.match(out.after, /pickup:p100=done,.*objective:o100,.*turnin:t100/);
+  assert.equal(out.turnins, 1);
+  assert.equal(out.trigger, 'picked up');
 });
 
 test('travel and hearthstone steps check off on arriving; moving steps before a done step count as passed', () => {
@@ -240,7 +270,7 @@ test('the route is kept per character across a reload, with when it was planned'
     local r = ns.Route:Current()
     RESULT = ns.Json.Encode({ order = KINDS(r), plannedAt = r.plannedAt, tracker = ns.RouteUI.tracker and ns.RouteUI.tracker:IsShown() })`,
   { SAVED: saved }, 'ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n');
-  assert.equal(out.order, 'turnin:t6571=done,pickup:p100=skipped,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+  assert.equal(out.order, 'turnin:t6571=done,pickup:p100=skipped,turnin:t100=skipped,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(typeof out.plannedAt, 'number');
   assert.equal(out.tracker, true, 'the tracker comes back after the reload');
 });
@@ -250,9 +280,11 @@ test('the map waypoint: set for the current step, never over the player\'s own, 
     local r = PLAN(true)
     local function wp() return WAYPOINT and (WAYPOINT.uiMapID .. ":" .. WAYPOINT.position.x .. "," .. WAYPOINT.position.y) or "none" end
     local a = { first = wp(), super = SUPER, state = ns.Route.waypointState }
-    -- The next step: the route replaces its own waypoint.
+    -- The next step: the route replaces its own waypoint (Wood for the Front, a delivery, picked up and handed in).
     TURN_IN(6571)
+    COMPLETE[100] = true
     ACCEPT(100, "Wood for the Front")
+    TURN_IN(100)
     a.flight = wp()
     -- The player sets their own: left alone.
     WAYPOINT = { uiMapID = 1440, position = CreateVector2D(0.1, 0.1) }
@@ -343,15 +375,16 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.equal(out.mainHidden, true);
   assert.match(out.source, /^Planned at \d\d:\d\d · local order \(by experience per minute\) · about \d+ min, about [\d,]+ XP$/);
   assert.equal(out.leftOut, 'Left out: 1 group, 1 dungeon, 2 grey.');
-  assert.equal(out.progress, '0 of 6 steps done');
+  assert.equal(out.progress, '0 of 8 steps done');
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
-  assert.deepEqual(out.rows[2], ['Fly', 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)', 'Ashenvale (70, 60)', '894 yd', 'todo']);
+  assert.deepEqual(out.rows[2], ['Turn in', 'Wood for the Front (Bhaldaran)', 'Ashenvale (60, 50)', '400 yd', 'todo']);
+  assert.deepEqual(out.rows[3], ['Fly', 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)', 'Ashenvale (70, 60)', '894 yd', 'todo']);
   // In another zone: a straight line, said so.
-  assert.deepEqual(out.rows[3], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd, straight line', 'todo']);
+  assert.deepEqual(out.rows[4], ['Do', 'Kolkar Leaders', 'The Barrens (40, 20)', '6,812 yd, straight line', 'todo']);
   // The quest's level in its difficulty colour, then the title (the current step's the brightest).
   assert.equal(out.viewTexts[1], "|cffffff00[25]|r |cffffffffWarsong Supplies (Kuray'bin)|r");
   assert.equal(out.viewTexts[2], 'Ashenvale (60, 50)');
-  assert.equal(out.header, 'Route 0/6');
+  assert.equal(out.header, 'Route 0/8');
   assert.equal(out.trackerRows, 5);
   assert.match(out.current, /Turn in\|r \|cffffff00\[25\]\|r Warsong Supplies \(Kuray'bin\)$/);
   // (Its kind shows as an icon next to the line: see the icon tests.)
@@ -375,7 +408,7 @@ test('Spanish: the view and the tracker in the game\'s language', () => {
   { LOCALE: 'esES' });
   assert.equal(out.left, 'Fuera de la ruta: 1 de grupo, 1 de mazmorra, 2 grises.');
   assert.equal(out.row, 'Entregar');
-  assert.equal(out.header, 'Ruta 0/6');
+  assert.equal(out.header, 'Ruta 0/8');
   assert.equal(out.dist, '400 m');
 });
 
@@ -418,12 +451,13 @@ test('the AI\'s answer is checked again in the addon: unknown stops, flights and
     r.stops.o850.zone = "Orgrimmar"
     a.short = check({ { kind = "objective", stop = "o850" }, { kind = "hearth" }, { kind = "pickup", stop = "p50" } }).dropped
     RESULT = ns.Json.Encode(a)`);
-  // Unknown ids dropped, the forgotten ones added (marked), the AI's left-out kept with its reason, the order repaired.
-  assert.equal(out.mixed.order, 'objective:o850,turnin:t850,travel:The Barrens,turnin:t6571+,pickup:p100+');
+  // Unknown ids dropped, the forgotten ones added (marked), the AI's left-out kept with its reason (a quest
+  // to pick up whole: its hand-in with it), the order repaired.
+  assert.equal(out.mixed.order, 'objective:o850,turnin:t850,travel:The Barrens,turnin:t6571+,pickup:p100+,turnin:t100+');
   assert.deepEqual(out.mixed.dropped, {
     'unknown stop': 1, duplicate: 1, 'unknown flight point': 1, 'same flight point': 1, 'unknown zone': 1, 'unknown kind': 1, 'order repaired': 1,
   });
-  assert.deepEqual(out.mixed.kept, [{ stop: 'p851', why: 'Too far for this hour' }]);
+  assert.deepEqual(out.mixed.kept, [{ stop: 'p851', why: 'Too far for this hour' }, { stop: 't851', why: 'Too far for this hour' }]);
   assert.equal(out.why, 'Hand it in now', 'color codes taken out');
   assert.match(out.hearthOk, /objective:o850,hearth:,pickup:p50/);
   assert.equal(out.notReady['hearthstone not ready'], 1);
@@ -441,13 +475,13 @@ test('diagnostics: /ia datos and /ia status say what the route is doing', () => 
       sent = ns.Core:BuildFrame({ id = "x" }, function() end, 999999) ~= nil and ns.Collect:Gather().routeDiagnostics == nil })`);
   assert.equal(out.before.plan, 'none');
   assert.equal(out.before.questie, true);
-  assert.deepEqual(out.after.stops, { turnin: 2, objective: 1, pickup: 2, unplaced: 0 });
+  assert.deepEqual(out.after.stops, { turnin: 4, objective: 1, pickup: 2, unplaced: 0 });
   assert.deepEqual(out.after.excluded, { group: 1, dungeon: 1, grey: 2 });
   assert.equal(out.after.plan.source, 'local');
-  assert.equal(out.after.plan.steps, 6);
+  assert.equal(out.after.plan.steps, 8);
   assert.deepEqual(out.after.plan.dropped, { 'unknown stop': 2 });
   assert.equal(out.after.waypoint, 'set');
-  assert.match(out.status, / · route: 2 pickups, 1 objectives, 2 turn-ins, local order, 0\/6 done, 2 dropped by the checks, QuestieDB yes, waypoint set/);
+  assert.match(out.status, / · route: 2 pickups, 1 objectives, 4 turn-ins, local order, 0\/8 done, 2 dropped by the checks, QuestieDB yes, waypoint set/);
   assert.equal(out.sent, true, 'never sent with a question');
 });
 
@@ -561,22 +595,25 @@ test('directions in words, from the world positions; an estimate says so', () =>
 test('step details: what to do, where, and how to get there, for every kind of step', () => {
   const out = json(`
     local r = PLAN(true)
-    -- turnin t6571, pickup p100, fly 1>2, objective o850, turnin t850, pickup p851; then a hearthstone and a walk.
+    -- turnin t6571, pickup p100, turnin t100, fly 1>2, objective o850, turnin t850, pickup p851, turnin t851;
+    -- then a hearthstone and a walk.
     table.insert(r.steps, { kind = "hearth" })
     table.insert(r.steps, { kind = "travel", zone = "Ashenvale" })
     r.stops.p50 = nil
     local d = {}
     for i = 1, #r.steps do d[i] = ns.Route:Details(i) end
-    RESULT = ns.Json.Encode({ d = d, text = ns.Route:DetailsText(4) })`);
-  const [turnin, pickup, fly, objective, ender, , hearth, travel] = out.d;
+    RESULT = ns.Json.Encode({ d = d, text = ns.Route:DetailsText(5) })`);
+  const [turnin, pickup, delivery, fly, objective, ender, , , hearth, travel] = out.d;
   assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.', '900 XP', 'Level 25: your level.']);
   assert.deepEqual(turnin.where, ['Where: Ashenvale (60, 50)', 'From you: 400 yd to the east']);
   assert.equal(turnin.how, 'On foot: 400 yd to the east.');
   // QuestieDB gives no experience: estimated from the level (0.79 x 1,750), and said so.
   assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 1,385 XP', 'Level 25: your level.']);
+  // A delivery: its hand-in is its work.
+  assert.equal(delivery.what[0], 'Hand it in to Bhaldaran.');
   assert.deepEqual(fly.what, ['Fly from the flight master at Splintertree Post, Ashenvale to Crossroads, The Barrens.']);
   assert.equal(fly.how, 'Go to the flight master at Splintertree Post, Ashenvale (566 yd to the south-east) and fly to Crossroads, The Barrens.');
-  // (From the step before it: Kuray'bin.)
+  // (From the step before it: Bhaldaran, beside Kuray'bin.)
   // A quest in the log: its goal, its objectives with progress, the game's own waypoint text.
   assert.equal(objective.goal, 'Kill the Kolkar leaders in the Barrens and return to Thork.');
   assert.deepEqual(objective.objectives, [{ text: 'Barak Kodobane slain: 1/1', done: true }, { text: 'Verog the Dervish slain: 0/1', done: false }]);
@@ -630,8 +667,8 @@ test('"Show on map" points the waypoint at that step until the current step chan
     local a = { first = wp() }
     ns.UI:Show()
     ns.RouteUI:ShowView()
-    ns.RouteUI:ToggleDetails(4)
-    ns.RouteUI.rows[4].showOnMap.scripts.OnClick()
+    ns.RouteUI:ToggleDetails(5)
+    ns.RouteUI.rows[5].showOnMap.scripts.OnClick()
     a.shown, a.said = wp(), ns.RouteUI.viewParts.status.text
     -- Still the same current step: it stays.
     RUN_FRAMES(70)
@@ -641,7 +678,7 @@ test('"Show on map" points the waypoint at that step until the current step chan
     a.back = wp()
     -- The player's own waypoint: a click asks for the step's, so it is replaced.
     WAYPOINT = { uiMapID = 1440, position = CreateVector2D(0.1, 0.1) }
-    a.ownState = ns.RouteUI:ShowOnMap(4)
+    a.ownState = ns.RouteUI:ShowOnMap(5)
     a.ownSaid = ns.RouteUI.viewParts.status.text
     a.ownWp = wp()
     RESULT = ns.Json.Encode(a)`);
@@ -693,7 +730,7 @@ test('re-sort: a step done ahead of the current one orders the rest again from h
     -- An AI plan, with its reasons and its ways there.
     for _, st in ipairs(r.steps) do st.why = "why " .. (st.stop or st.kind) ; st.how = "how " .. (st.stop or st.kind) end
     r.source, r.model = "ai", "AI"
-    ns.Route:Skip(2) -- Wood for the Front skipped by hand
+    ns.Route:Skip(2) -- Wood for the Front skipped by hand (its hand-in with it)
     local a = { before = KINDS(r) }
     -- In order: no re-sort.
     TURN_IN(6571)
@@ -710,24 +747,26 @@ test('re-sort: a step done ahead of the current one orders the rest again from h
     a.diag = ns.Route:Diagnostics().plan.resorted
     a.status = ns.Route:StatusLine()
     RESULT = ns.Json.Encode(a)`);
-  assert.equal(out.before, 'turnin:t6571,pickup:p100=skipped,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+  assert.equal(out.before, 'turnin:t6571,pickup:p100=skipped,turnin:t100=skipped,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(out.inOrder, true, 'a step done in order re-sorts nothing');
   // Done and skipped steps first, as they were; the rest from where the character stands: the
   // flight is no longer needed, and Kolkar Leaders' objective still comes before its turn-in.
-  assert.equal(out.after, 'turnin:t6571=done,pickup:p100=skipped,pickup:p851=done,objective:o850,turnin:t850');
-  assert.deepEqual(out.resorted, { trigger: 'out of order', moved: 3 });
+  assert.equal(out.after, 'turnin:t6571=done,pickup:p100=skipped,turnin:t100=skipped,pickup:p851=done,objective:o850,turnin:t850,turnin:t851');
+  assert.deepEqual(out.resorted, { trigger: 'out of order', moved: 4 });
   // The AI's reasons stay with their steps; its "how" only where the step before is the same.
   assert.deepEqual(out.texts, [
-    't6571|why t6571|how t6571', 'p100|why p100|how p100', 'p851|why p851|how p851',
+    't6571|why t6571|how t6571', 'p100|why p100|how p100', 't100|why t100|how t100', 'p851|why p851|how p851',
     // The step before Kolkar Leaders was the flight, now it is Barrens Errand: its "how" goes.
     'o850|why o850|nil',
     // The step before the turn-in is still the objective: its "how" stays.
     't850|why t850|how t850',
+    // Barrens Errand's hand-in now comes after Kolkar Leaders' (Thork and Gazrog side by side).
+    't851|why t851|nil',
   ]);
   assert.match(out.source, /order by the AI \(AI\), re-sorted around you at \d\d:\d\d/);
   assert.equal(out.note, 'Re-sorted around you');
-  assert.match(out.diag, /^\d\d:\d\d out of order, 3 moved$/);
-  assert.match(out.status, /, last re-sort \d\d:\d\d out of order, 3 moved$/);
+  assert.match(out.diag, /^\d\d:\d\d out of order, 4 moved$/);
+  assert.match(out.status, /, last re-sort \d\d:\d\d out of order, 4 moved$/);
 });
 
 test('re-sort: the quest order is kept, the details stay open on their step, and the waypoint follows', () => {
@@ -735,7 +774,7 @@ test('re-sort: the quest order is kept, the details stay open on their step, and
     local r = PLAN(true)
     ns.UI:Show()
     ns.RouteUI:ShowView()
-    ns.RouteUI:ToggleDetails(5) -- Kolkar Leaders' turn-in
+    ns.RouteUI:ToggleDetails(6) -- Kolkar Leaders' turn-in
     -- Standing at the Crossroads: the pickup there is done first, ahead of the plan.
     GO(1413, 0.515, 0.303, "The Barrens")
     ACCEPT(851, "Barrens Errand", 24)
@@ -743,12 +782,12 @@ test('re-sort: the quest order is kept, the details stay open on their step, and
     local open = ns.RouteUI.expanded and r.steps[ns.RouteUI.expanded].stop
     local wp = WAYPOINT and (WAYPOINT.uiMapID .. ":" .. WAYPOINT.position.x .. "," .. WAYPOINT.position.y)
     RESULT = ns.Json.Encode({ order = order, open = open, wp = wp, trigger = r.resorted.trigger })`);
-  // From the Crossroads: Kolkar Leaders' objective before its turn-in, even though the turn-in is
-  // nearer; then back north by air for Kuray'bin.
-  assert.equal(out.order, 'pickup:p851=done,objective:o850,turnin:t850,fly:2>1,turnin:t6571,pickup:p100');
+  // From the Crossroads: Barrens Errand handed in right there, then Kolkar Leaders' objective before
+  // its turn-in, even though the turn-in is nearer; then back north by air for Kuray'bin.
+  assert.equal(out.order, 'pickup:p851=done,turnin:t851,objective:o850,turnin:t850,fly:2>1,turnin:t6571,pickup:p100,turnin:t100');
   assert.equal(out.trigger, 'out of order');
   assert.equal(out.open, 't850', 'the open details follow their step');
-  assert.equal(out.wp, '1413:0.4,0.2', 'the waypoint points at the new current step');
+  assert.equal(out.wp, '1413:0.515,0.303', 'the waypoint points at the new current step');
 });
 
 test('re-sort: a quest picked up outside the route joins it; one out of reach marks the route out of date; abandoning re-sorts', () => {
@@ -837,7 +876,7 @@ test('re-sort off: exactly the planned order, and an estimate never counts as "e
     off.box = ns.RouteUI.viewParts.resort.checked
     off.label = ns.RouteUI.viewParts.resort.label.text
     RESULT = ns.Json.Encode(off)`);
-  assert.equal(out.order, 'turnin:t6571,pickup:p100,fly:1>2=done,objective:o850=done,turnin:t850,pickup:p851');
+  assert.equal(out.order, 'turnin:t6571,pickup:p100,turnin:t100,fly:1>2=done,objective:o850=done,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(out.resorted, true);
   assert.equal(out.diag, false);
   assert.equal(out.box, false);
@@ -856,9 +895,10 @@ test('the icon in front of a step says its kind: "!" to pick up, "?" to hand in;
     local rows = {}
     for _, row in ipairs(ns.Route:Rows()) do rows[#rows + 1] = { row.kind, row.icon, row.state } end
     local view = {}
-    for i = 1, 3 do
+    -- (The current step, the pick-up skipped by hand, and the flight after its hand-in.)
+    for k, i in ipairs({ 1, 2, 4 }) do
       local row = ns.RouteUI.rows[i]
-      view[i] = { state = row.check.shown and row.check.texture or "none", kind = row.kindIcon.shown and row.kindIcon.texture or "none",
+      view[k] = { state = row.check.shown and row.check.texture or "none", kind = row.kindIcon.shown and row.kindIcon.texture or "none",
         dimmed = row.kindIcon.alpha < 1, title = row.title.text }
     end
     local t = ns.RouteUI.trackerParts
@@ -867,10 +907,12 @@ test('the icon in front of a step says its kind: "!" to pick up, "?" to hand in;
   assert.deepEqual(out.rows, [
     ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'current'],
     ['pickup', 'Interface\\GossipFrame\\AvailableQuestIcon', 'skipped'],
+    ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'skipped'],
     ['fly', 'Interface\\TaxiFrame\\UI-Taxi-Icon-Green', 'todo'],
     ['objective', 'Interface\\Icons\\Ability_DualWield', 'todo'],
     ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'todo'],
     ['pickup', 'Interface\\GossipFrame\\AvailableQuestIcon', 'todo'],
+    ['turnin', 'Interface\\GossipFrame\\ActiveQuestIcon', 'todo'],
     ['hearth', 134414, 'todo'],
     ['travel', 'Interface\\Icons\\inv_misc_map02', 'todo'],
   ]);
@@ -907,8 +949,8 @@ test('an icon the game does not have, or cannot load, leaves the coloured kind w
     -- The tracker's current step is the flight: its texture fails to load.
     t.icon.SetTexture = function(self, v) if tostring(v):find("Taxi") then return false end self.texture = v return true end
     ns.RouteUI:RefreshTracker()
-    local objRow = ns.RouteUI.rows[4]
-    RESULT = ns.Json.Encode({ icon = rows[4].icon or "none", viewIcon = objRow.kindIcon.shown, viewWord = objRow.marker.text,
+    local objRow = ns.RouteUI.rows[5]
+    RESULT = ns.Json.Encode({ icon = rows[5].icon or "none", viewIcon = objRow.kindIcon.shown, viewWord = objRow.marker.text,
       trackerIcon = t.icon.texture, trackerText = t.current.text, next1 = t.next[1].text, next1Icon = t.next[1].icon.shown })`);
   assert.equal(out.icon, 'none');
   assert.equal(out.viewIcon, false);
@@ -1003,13 +1045,13 @@ test('waypoint: a read-back rounded by the game still counts as set; a different
     ns.RouteUI:ShowView()
     -- Kept to a step of 0.002: Thork at 51.5, 30.3 comes back as 0.516, 0.304.
     QUANT = 0.002
-    local a = { click = ns.RouteUI:ShowOnMap(5), said = ns.RouteUI.viewParts.status.text, wp = WP() }
+    local a = { click = ns.RouteUI:ShowOnMap(6), said = ns.RouteUI.viewParts.status.text, wp = WP() }
     -- The automatic rule takes it as its own on the next check (not the player's).
     RUN_FRAMES(70)
     a.auto = ns.Route.waypointState
     -- A game that moves it much further than rounding: not reported as set.
     QUANT = 0.03
-    a.far = ns.RouteUI:ShowOnMap(4)
+    a.far = ns.RouteUI:ShowOnMap(5)
     a.farSaid = ns.RouteUI.viewParts.status.text
     a.refused = ns.Route:Diagnostics().waypointRefused
     RESULT = ns.Json.Encode(a)`);
@@ -1032,14 +1074,14 @@ test('waypoint: each reason it can\'t be set has its own message, in both langua
     local a = {}
     a.noPlace = try(#r.steps)
     NO_WAYPOINT_MAPS[1413] = true
-    a.notAllowed = try(4)
+    a.notAllowed = try(5)
     a.refused = ns.Route:Diagnostics().waypointRefused
     NO_WAYPOINT_MAPS[1413] = nil
     ns.Route:SetOption("waypoint", false)
-    a.off = try(4)
+    a.off = try(5)
     ns.Route:SetOption("waypoint", true)
     C_Map.SetUserWaypoint = nil
-    a.unavailable = try(4)
+    a.unavailable = try(5)
     RESULT = ns.Json.Encode(a)`;
   assert.deepEqual(json(script), {
     noPlace: 'This step has no exact position to show on the map.',
@@ -1362,8 +1404,10 @@ test('zones: what is at hand in the current zone comes first; a not-started ques
 
 test('zones: a zone can be the destination for what can be picked up there, with nothing in the log', () => {
   const out = json(`
-    -- The Barrens' quests are only to pick up (Kolkar Leaders out of the log).
+    -- The Barrens' quests are only to pick up (Kolkar Leaders out of the log), each with its work.
     table.remove(LOG, 4) ; table.remove(LOG, 3)
+    NPCS[9850] = { name = "Kolkar Leader", spawns = { [17] = { { 40, 20 }, { 41, 20 } } } }
+    QUESTS[850].objectives = { { { 9850 } } }
     local r = PLAN(true)
     local barrens
     for _, z in ipairs(r.outlook) do if z.name == "The Barrens" then barrens = z end end
@@ -1376,7 +1420,7 @@ test('zones: a zone can be the destination for what can be picked up there, with
     RESULT = ns.Json.Encode({ barrens = { barrens.log, barrens.pickups, barrens.min, barrens.max, barrens.chosen }, picks = picks })`);
   // QuestieDB's outlook for the Barrens: Kolkar Leaders (25) and Barrens Errand (24), near by air.
   assert.deepEqual(out.barrens, [0, 2, 24, 25, true]);
-  assert.deepEqual(out.picks, ['p850', 'p851']);
+  assert.deepEqual(out.picks, ['o850', 'p850', 'p851', 't850', 't851']);
 });
 
 test('zones: a re-sort keeps the zone blocks, unless the character has gone on to a later zone', () => {
@@ -1585,26 +1629,25 @@ test('a flight row says where it goes first, so a cut row still shows it', () =>
     local r = PLAN(true)
     local rows = ns.Route:Rows()
     local es = ns.Route:Rows()
-    RESULT = ns.Json.Encode({ title = rows[3].title })`);
+    RESULT = ns.Json.Encode({ title = rows[4].title })`);
   assert.equal(out.title, 'to Crossroads, The Barrens (from Splintertree Post, Ashenvale)');
   const es = json(`
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ marker = ns.Route:Rows()[3].marker, title = ns.Route:Rows()[3].title })`, { LOCALE: 'esES' });
+    RESULT = ns.Json.Encode({ marker = ns.Route:Rows()[4].marker, title = ns.Route:Rows()[4].title })`, { LOCALE: 'esES' });
   assert.deepEqual(es, { marker: 'Volar', title: 'a Crossroads, The Barrens (desde Splintertree Post, Ashenvale)' });
 });
 
 // Skipping a step skips what depends on it ---------------------------------------------------
 
-// The route with Wood for the Front's objective and turn-in after its pick-up (as a plan can have).
+// The route with Wood for the Front's objective between its pick-up and its turn-in (as a plan can have).
 const WITH_CHAIN = `
   local r = PLAN(true)
   local P = ns.Route.Place
-  local o, t = P(1440, 62, 52), P(1440, 60, 50)
+  local o = P(1440, 62, 52)
   o.id, o.kind, o.q, o.title, o.lvl = "o100", "objective", 100, "Wood for the Front", 25
-  t.id, t.kind, t.q, t.title, t.lvl = "t100", "turnin", 100, "Wood for the Front", 25
-  r.stops.o100, r.stops.t100 = o, t
+  r.stops.o100 = o
+  r.stops.t100.handInOnly, r.stops.t100.afterObjective = nil, true
   table.insert(r.steps, 3, { kind = "objective", stop = "o100" })
-  table.insert(r.steps, 4, { kind = "turnin", stop = "t100" })
   for n, st in ipairs(r.steps) do st.n = n end
   local function S(id) for _, st in ipairs(r.steps) do if st.stop == id then return st.state, st.skippedWith end end end
 `;
@@ -1711,7 +1754,7 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
     ns.RouteUI:RefreshTracker()
     a.failed = t.status.text
     RESULT = ns.Json.Encode(a)`);
-  assert.equal(out.header, 'Route 0/6');
+  assert.equal(out.header, 'Route 0/8');
   assert.equal(out.plan, 'Plan');
   assert.deepEqual(out.calls, ['false'], 'the view\'s "Plan again": local order, then the AI');
   assert.deepEqual(out.planning, ['...', 0.5, '|cff66ccffPlanning the route...|r']);
@@ -1719,7 +1762,7 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
   assert.deepEqual(out.asking, ['asking', '|cff66ccffAsking the AI...|r', '...']);
   assert.deepEqual(out.arrived, ['|cff66ccffThe AI\'s order arrived.|r', 'Plan']);
   assert.equal(out.later, false);
-  assert.equal(out.stale[0], 'Route 0/5', 'the header stays short');
+  assert.equal(out.stale[0], 'Route 0/7', 'the header stays short');
   assert.match(out.stale[1], /out of date/);
   assert.match(out.failed, /AI order not used \(The AI did not answer with a route[^)]*\.\.\.\): local order kept\./);
 });

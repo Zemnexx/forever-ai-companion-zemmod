@@ -44,7 +44,7 @@ const WORLD = `
   }
   for i, w in ipairs({ "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }) do _G["FACTION_STANDING_LABEL" .. i] = w end
   -- Furze, by the character; its quests where they could come in:
-  --   4101 a pick-up close by, 4102 at +3 (for later), 4103 a green one by the camp (on the way).
+  --   4101 a pick-up close by, 4102 at +3 (above the limit), 4103 a green one by the camp (on the way).
   QUEST(4101, "Encroaching Corruption", 30, 51, 51, 53, 51, 414)
   QUEST(4102, "Deadwood Later", 33, 51, 49, 53, 49, 414)
   QUEST(4103, "Deadwood Green", 25, 52.5, 51, 55, 51, 414)
@@ -55,12 +55,12 @@ const WORLD = `
   QUEST(4105, "Plain Template", 30, 51, 48, 53, 48, 35)
 `;
 
-test('a giver of a faction never met whose base is -3500 (Timbermaw Hold) offers nothing: left out close by, for later and on the way; at Neutral known from the game, planned', () => {
+test('a giver of a faction never met whose base is -3500 (Timbermaw Hold) offers nothing: left out close by, above the limit and on the way; at Neutral known from the game, planned', () => {
   const run = (value) => json(`
     REP[576] = ${value}
     local r = PLAN(true)
     local a = { excluded = r.excluded, why = ns.Route:RouteReason(r, 4101, 0) or false, line = ns.Route:Diagnostics().reputation or false,
-      later = r.stops.p4102 and r.stops.p4102.forLater or false, green = r.stops.p4103 and r.stops.p4103.onWay or false }
+      green = r.stops.p4103 and r.stops.p4103.onWay or false }
     for _, q in ipairs({ 4101, 4102, 4103, 4104, 4105 }) do a[tostring(q)] = IN_PLAN(r, q) end
     RESULT = ns.Json.Encode(a)`, {}, WORLD);
   const never = run('nil');
@@ -71,8 +71,10 @@ test('a giver of a faction never met whose base is -3500 (Timbermaw Hold) offers
   assert.equal(never.why, 'its giver Furze is of Timbermaw Hold, which is Hostile to you: it won\'t offer quests until you are Neutral');
   assert.match(never.line, /4101 giver Furze: Timbermaw Hold Hostile \(-3500\), its base/);
   const neutral = run(0);
-  assert.deepEqual([neutral['4101'], neutral.later, neutral.green], [true, true, 'green']);
+  // (4102, 3 levels above with the limit at +2: never picked up, too hard.)
+  assert.deepEqual([neutral['4101'], neutral['4102'], neutral.green], [true, false, 'green']);
   assert.equal(neutral.excluded.rep, undefined);
+  assert.equal(neutral.excluded.hard, 1);
   const known = run(-1000);
   assert.equal(known['4101'], false, 'Unfriendly by the game: still refused');
   assert.match(known.line, /4101 giver Furze: Timbermaw Hold Unfriendly \(-1000\), the game's/);

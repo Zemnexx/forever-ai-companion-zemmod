@@ -241,13 +241,13 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.deepEqual(req.ext, { name: 'route', kind: 'plan', v: 1 });
   assert.equal(req.question, 'Plan my questing route');
   const plan = req.context.route_plan;
-  assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 'o850', 't850', 'p851']);
+  assert.deepEqual(plan.stops.map((s) => s.id), ['t6571', 'p100', 't100', 'o850', 't850', 'p851', 't851']);
   assert.deepEqual(plan.stops[0], { id: 't6571', kind: 'turnin', quest: 6571, title: 'Warsong Supplies', level: 25, zone: 'Ashenvale', x: 60, y: 50, c: 1, wx: 2400, wy: 2000, xp: 900, giver: "Kuray'bin", complete: true, levelsAbove: 0, worth: 547.8, minutes: 0.5,
     nearestFlight: { id: 1, name: 'Splintertree Post, Ashenvale', yards: 566 }, zoneOrder: 1 });
   assert.deepEqual(plan.flights.map((f) => f.id), [1, 2, 3]);
   assert.deepEqual(plan.hearth, { bind: 'Orgrimmar', zone: 'Orgrimmar', cooldownMin: 0 });
-  assert.equal(plan.localOrder.length, 6);
-  assert.deepEqual(plan.localOrder[2], { kind: 'fly', from: 1, to: 2 });
+  assert.equal(plan.localOrder.length, 8);
+  assert.deepEqual(plan.localOrder[3], { kind: 'fly', from: 1, to: 2 });
   assert.equal(plan.level, 25);
   assert.equal(plan.at.zone, 'Ashenvale');
   assert.equal(plan.horizonMinutes, 120);
@@ -267,10 +267,12 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
       steps: [
         { kind: 'pickup', stop: 'p100', why: 'Grab it while here.' },
         { kind: 'turnin', stop: 't6571', why: 'Same NPC.' },
+        { kind: 'turnin', stop: 't100', why: 'Bhaldaran stands right there.' },
         { kind: 'fly', from: 1, to: 2, why: 'Long way south.' },
         { kind: 'pickup', stop: 'p851', why: 'At the Crossroads.' },
         { kind: 'turnin', stop: 't850' },
         { kind: 'objective', stop: 'o850', why: 'Kolkar camp.' },
+        { kind: 'turnin', stop: 't851' },
         { kind: 'fly', from: 3, to: 99 },
       ],
       advice: 'After this, head to Stonetalon.',
@@ -282,7 +284,7 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   });
   assert.equal(answer.ok, true);
   assert.equal(answer.ext, 'route');
-  assert.equal(order(answer.data), 'pickup:p100,turnin:t6571,fly:1>2,pickup:p851,objective:o850,turnin:t850');
+  assert.equal(order(answer.data), 'pickup:p100,turnin:t6571,turnin:t100,fly:1>2,pickup:p851,objective:o850,turnin:t850,turnin:t851');
   assert.deepEqual(dropped(answer.data), { 'unknown flight point': 1, 'order repaired': 1 });
   assert.equal(answer.data.xpRates.keptLocal, undefined, 'the AI\'s order is not 20% worse');
   assert.ok(answer.data.xpRates.ai > 0 && answer.data.xpRates.own > 0);
@@ -295,9 +297,9 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
     local r = ns.Route:Current()
     local v = ns.RouteUI:ViewData()
     RESULT = ns.Json.Encode({ order = KINDS(r), source = r.source, advice = v.advice, sourceText = v.source,
-      why = v.rows[3].why, dropped = r.dropped, ai = r.ai })
+      why = v.rows[4].why, dropped = r.dropped, ai = r.ai })
   `, { SAVED: sent.saved, INBOX: inbox }, ROUTE_FILES, ROUTE_PRELUDE));
-  assert.equal(got.order, 'pickup:p100,turnin:t6571,fly:1>2,pickup:p851,objective:o850,turnin:t850');
+  assert.equal(got.order, 'pickup:p100,turnin:t6571,turnin:t100,fly:1>2,pickup:p851,objective:o850,turnin:t850,turnin:t851');
   assert.equal(got.source, 'ai');
   assert.equal(got.ai.state, 'done');
   assert.equal(got.advice, 'Advice: After this, head to Stonetalon.');
@@ -333,7 +335,7 @@ test('game to app and back: an AI that fails leaves the local order, and says wh
   assert.equal(got.source, 'local');
   // The reason only, without "Error:".
   assert.match(got.text, /the AI's order could not be used \(The AI did not answer with a route the app could read\.\), so the local order stays/);
-  assert.equal(got.order, 'turnin:t6571,pickup:p100,fly:1>2,objective:o850,turnin:t850,pickup:p851');
+  assert.equal(got.order, 'turnin:t6571,pickup:p100,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
 });
 
 // The route's own room for an answer --------------------------------------------------

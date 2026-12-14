@@ -1,12 +1,12 @@
 // A quest in the log above the level limit (Route.lua, route.js): by
-// Route.LATER_LEVELS at most (one picked up "for later", say), its work is
+// Route.LATER_LEVELS at most, its work is
 // planned only on the way ("above", Route.Select's on-the-way pass): every
 // place of it still to do in the same zone as, and within ON_WAY_YARDS of,
 // the character or an objective the plan does for another quest, and worth
 // the plan's experience per minute, its work counting its difficulty.
-// Farther above it is left out; a quest to pick up above the limit is still
-// only picked up in passing. Each zone map is 4000 yd across: one map unit
-// is 40 yd.
+// Farther above it is left out; a quest to pick up above the limit is never
+// picked up (the owner's rule: the level limit always applies). Each zone
+// map is 4000 yd across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -95,12 +95,13 @@ test('a quest in the log past LATER_LEVELS (+5) is never taken; a complete one a
   assert.equal(out.done, true);
 });
 
-test('a quest to pick up above the limit is still only a "for later" pick-up, even with its work right by an objective of the plan', () => {
+test('a quest to pick up above the limit is never picked up, even with its giver and its work right by an objective of the plan: too hard, with why', () => {
   const out = json(`
     ns.Route:SetOption("levelCap", 1)
     local r = PLAN(true)
-    local p = r.stops.p3885
-    RESULT = ns.Json.Encode({ p = p ~= nil, forLater = p and p.forLater or false, way = p and p.onWay or false, o = r.stops.o3885 ~= nil })`, {},
+    local nearby = ns.Route:Diagnostics().nearbyLeftOut or {}
+    RESULT = ns.Json.Encode({ p = r.stops.p3885 ~= nil, o = r.stops.o3885 ~= nil, t = r.stops.t3885 ~= nil, hard = r.excluded.hard or 0,
+      why = ns.Route:RouteReason(r, 3885, 2) or false, nearby = nearby[1] or false })`, {},
   UNGORO(false) + `
     -- (Read into QuestHelp's index at the start.)
     NPCS[47000] = { name = "Spraggle", friendlyToFaction = "H", spawns = { [331] = { { 31, 66 } } } }
@@ -108,7 +109,10 @@ test('a quest to pick up above the limit is still only a "for later" pick-up, ev
     QUESTS[3885] = QUEST_ROW("Roll the Bones", 331, 53, 47000, { objectives = { { { 47001 } } }, finishedBy = { { 47000 } } })
     QUESTS[3885].requiredLevel = 48
   `);
-  assert.deepEqual(out, { p: true, forLater: true, way: false, o: false });
+  assert.deepEqual([out.p, out.o, out.t], [false, false, false], 'its giver 40 yd away and its work 20 yd from Alien Ecology\'s: still not');
+  assert.equal(out.hard, 1);
+  assert.equal(out.why, 'level limit (+2, limit +1)');
+  assert.equal(out.nearby, 'p3885 Roll the Bones: level limit (+2, limit +1)');
 });
 
 test('the reasons in both languages; the AI is told what "above" means', () => {

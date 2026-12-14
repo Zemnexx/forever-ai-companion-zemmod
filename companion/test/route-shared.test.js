@@ -75,14 +75,15 @@ test('the owner\'s case: both quests from the givers nearby are picked up before
   assert.deepEqual(out.shared, [{ title: 'Dragonmurk Scouts', names: 'Firemane Scout' }, { title: 'Flamecaller Menace', names: 'Firemane Flamecaller' }]);
 });
 
-test('without knowing what the quests need (the old route): the givers come after the Dragonmurk', () => {
+test('without knowing what the quests need: no group, the Dragonmurk\'s objectives first, and the quests to pick up left out (no place for their work)', () => {
   const out = json(SHAPE + `
     for _, id in ipairs({ 7101, 7102, 7201, 7202 }) do QUESTS[id].objectives = nil end
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ order = KINDS(r), groups = r.groups or false })`, {}, FIREMANE);
+    RESULT = ns.Json.Encode({ order = KINDS(r), groups = r.groups or false, noPlace = r.excluded.noPlace or 0 })`, {}, FIREMANE);
   assert.equal(out.groups, false);
-  // The nearest stop first: the Dragonmurk's objectives, then the givers past it.
-  assert.match(out.order, /^objective:o710\d,objective:o710\d,.*pickup:p7201/);
+  assert.match(out.order, /^objective:o710\d,objective:o710\d,/);
+  assert.doesNotMatch(out.order, /pickup/, 'never only picked up');
+  assert.equal(out.noPlace, 2);
 });
 
 test('what a quest needs is read from QuestieDB: kill, collect through a dropped item, kill credit, the areas', () => {
@@ -171,7 +172,6 @@ test('the caps and the level limit still hold with shared work', () => {
     local r = PLAN(true)
     a.hard = r.excluded.hard or 0
     a.p7203 = r.stops.p7203 ~= nil
-    a.forLater = r.stops.p7203 and r.stops.p7203.forLater or false
     a.o7203 = r.stops.o7203 ~= nil
     a.group7203 = r.stops.p7203 and r.stops.p7203.group or false
     a.hint = false
@@ -183,15 +183,14 @@ test('the caps and the level limit still hold with shared work', () => {
     a.stops, a.steps = n, #r.steps
     a.groups = r.groups
     RESULT = ns.Json.Encode(a)`, {}, FIREMANE + `
-    -- Needs the same scouts, but 3 levels above (the limit is +2): its giver stands by Krog's, so it is
-    -- picked up "for later" in passing, and nothing more (no objective, no group, no hint).
+    -- Needs the same scouts, but 3 levels above (the limit is +2): though its giver stands by Krog's,
+    -- it is never picked up (no objective, no group, no hint): too hard.
     GIVER(7303, "Mok", 69, 79)
     QUESTS[7203] = QUEST_ROW("Scout Warlord", 15, 28, 7303, { objectives = { { { 7001 } } } })
     QUESTS[7203].requiredLevel = 25
   `);
-  assert.equal(out.hard, 0);
-  assert.equal(out.p7203, true);
-  assert.equal(out.forLater, true);
+  assert.equal(out.hard, 1);
+  assert.equal(out.p7203, false);
   assert.equal(out.o7203, false);
   assert.equal(out.group7203, false);
   assert.equal(out.hint, false);
@@ -472,13 +471,16 @@ test('the tracker reads a pass as one piece of work, and the view has the hints 
 
 test('diagnostics: the groups, the pick-ups that came in through one, and what was left out of a group', () => {
   const out = json(`
+    -- (An hour: no time for Feralas on its own worth.)
+    ns.Route.HORIZON_MINUTES = 60
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, FIREMANE + `
     -- Needs the same scouts, but its giver is in Feralas, far out of the way: only the group would
     -- pull it in, and it is too far.
     QUESTS[7205] = QUEST_ROW("Far Scouts", 357, 25, 7305, { objectives = { { { 7001 } } } })
     GIVER(7305, "Far Giver", 50, 50, 357)
-    for i = 1, 3 do QUESTS[7380 + i] = QUEST_ROW("Barrens Errand " .. i, 17, 25, 905) end
+    -- (Three deliveries in the Barrens: nothing to do but hand them in to Gazrog, by their giver.)
+    for i = 1, 3 do QUESTS[7380 + i] = QUEST_ROW("Barrens Errand " .. i, 17, 25, 905, { finishedBy = { { 907 } } }) end
   `);
   assert.deepEqual(out.groups, ['G1: quests 7101+7102+7201+7202 (pick up 7201+7202), shared Firemane Scout, Firemane Flamecaller, Firemane Flame, area Dustwallow Marsh (61, 70)']);
   assert.deepEqual(out.groupPickups, ['p7201 via G1 (with Dragonmurk Scouts)', 'p7202 via G1 (with Flamecaller Menace)']);

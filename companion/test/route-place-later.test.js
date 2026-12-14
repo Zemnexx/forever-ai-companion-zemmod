@@ -3,8 +3,9 @@
 // next waypoint) may come a moment after the quest is accepted. The owner's
 // case (addon 1.30.0): "Scarlet Diversions", a predicted follow-up whose work
 // QuestieDB has no place for, picked up at the Bulwark; the route never took
-// its objective in and sent the character on to Hillsbrad. Each zone map is
-// 4000 yd across: one map unit is 40 yd.
+// its objective in and sent the character on to Hillsbrad. (Such a follow-up
+// is no longer predicted: a quest to pick up comes only with its work.) Each
+// zone map is 4000 yd across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -46,16 +47,15 @@ const CAMP = `
   function POI_704() UIMAP[704] = 1440; ONMAP[1440] = { { questID = 704, x = 0.3, y = 0.7 } } end
 `;
 
-test('a predicted follow-up with no place for its work, picked up before the game has its place: it joins the route once the game gives one, before the far jobs', () => {
+test('a follow-up with no place for its work is not planned; picked up anyway before the game has its place, it joins the route once the game gives one, before the far jobs', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
-    local a = { predicted = r.stops.p704 and r.stops.p704.predicted or false, planned = r.stops.o704 ~= nil }
+    local a = { planned = r.stops.p704 ~= nil or r.stops.o704 ~= nil, chains = ns.Route:Diagnostics().chainLeftOut or false }
     TURN_IN(700)
     WAIT(5)
     -- Accepted: the game has no place for it yet.
     ACCEPT(704, "Scarlet Diversions", 48)
-    a.atAccept = { o = r.stops.o704 ~= nil, notAdded = r.notAdded and table.concat(r.notAdded, ", ") or false,
-      waiting = ns.Route:Diagnostics().waitingForPlace or false }
+    a.atAccept = { o = r.stops.o704 ~= nil, stale = ns.Route:StaleText(r) or false, waiting = ns.Route:Diagnostics().waitingForPlace or false }
     WAIT(6)
     a.stillNone = r.stops.o704 == nil
     -- The game's place comes.
@@ -68,7 +68,7 @@ test('a predicted follow-up with no place for its work, picked up before the gam
     a.beforeFly = (i and fly and i < fly) or false
     a.kinds = KINDS(r)
     a.trigger = r.resorted and r.resorted.trigger or false
-    a.notAdded = r.notAdded or false
+    a.staleAfter = ns.Route:StaleText(r) or false
     a.added = r.added or false
     local d = ns.Route:Diagnostics()
     a.placedLater = d.placedLater or false
@@ -76,26 +76,25 @@ test('a predicted follow-up with no place for its work, picked up before the gam
     a.left = ns.RouteUI:ViewData().leftOut or ""
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP);
   const en = run('enUS');
-  assert.equal(en.predicted, true, 'predicted after the hand-in that opens it');
-  assert.equal(en.planned, false, 'QuestieDB has no place for its work: only its pick-up is planned');
+  assert.equal(en.planned, false, 'QuestieDB has no place for its work: never only picked up, so not planned');
+  assert.deepEqual(en.chains, ['704 Scarlet Diversions (48) after 700: no place for its work']);
   assert.equal(en.atAccept.o, false, 'no place yet: not in the route');
-  assert.equal(en.atAccept.notAdded, 'Scarlet Diversions', 'out of this route\'s reach, as before');
+  assert.match(en.atAccept.stale, /^Out of date: you picked up Scarlet Diversions/);
   assert.equal(en.atAccept.waiting, '704 Scarlet Diversions');
   assert.equal(en.stillNone, true);
   assert.deepEqual(en.o704, [1440, 30, 70, 'Ashenvale'], 'the game\'s place');
   assert.equal(en.t704, true, 'its hand-in at the giver QuestieDB knows');
   assert.equal(en.beforeFly, true, 'worked before the flight to the Barrens: ' + en.kinds);
-  assert.match(en.kinds, /pickup:p704=done,objective:o704,turnin:t704,fly:/);
+  assert.match(en.kinds, /turnin:t700=done,objective:o704,turnin:t704,fly:/);
   assert.equal(en.trigger, 'placed');
-  assert.equal(en.notAdded, false, 'no longer "out of this route\'s reach"');
+  assert.equal(en.staleAfter, false, 'in the route now: no longer out of date');
   assert.deepEqual(en.added, ['Scarlet Diversions']);
   assert.match(en.placedLater, /704 Scarlet Diversions joined \(Ashenvale\)/);
   assert.equal(en.waitingAfter, false);
   assert.match(en.left, /Added on the way: Scarlet Diversions\./);
-  assert.doesNotMatch(en.left, /out of this route's reach/);
   const es = run('esES');
   assert.equal(es.beforeFly, true);
-  assert.doesNotMatch(es.left, /fuera del alcance/);
+  assert.match(es.left, /Scarlet Diversions/);
 });
 
 // The stand-in's world (route-game.js): at Splintertree Post with a quest in
@@ -142,7 +141,7 @@ test('a stop with no place takes the game\'s place when it comes (an objective, 
   assert.deepEqual(out.t881, [1440, 45, 55]);
   assert.deepEqual(out.o850, [40, 20], 'the place it had stays');
   assert.equal(out.trigger, 'placed');
-  assert.equal(out.after, 'turnin:t881,turnin:t6571,pickup:p100,objective:o880,turnin:t880,fly:1>2,objective:o850,turnin:t850,pickup:p851',
+  assert.equal(out.after, 'turnin:t881,turnin:t6571,pickup:p100,turnin:t100,objective:o880,turnin:t880,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851',
     'Hidden Errand worked where it is, before the flight; no flight back for its hand-in');
   assert.equal(out.stopsAfter.unplaced, 0);
   assert.equal(out.stopsAfter.unplacedStops, undefined);

@@ -2786,13 +2786,13 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- zone named in `names` (the character's continent), the quests this
 -- character can pick up there now, within the route's options, wherever the
 -- character stands on the continent. opts: { cap = levels above the
--- character at most (0 = any), later = levels above kept as "for later"
--- (picked up only in passing, Route.ForLaterLevel) when cap is set, grey =
+-- character at most (0 = any), later = levels above it read and marked
+-- `above` when cap is set (never planned: counted as too hard), grey =
 -- keep grey quests, easyBelow = keep elite and group quests at least this
 -- many levels below the character (none without it), max = quests kept in
 -- all (POOL_MAX), share = { keys, areas, zones }: what the route's quests
 -- need, see below }. Of the other kinds (QuestHelp.Kind) dungeon quests are
--- kept within the cap (never for later), raid and pvp quests never: the
+-- kept within the cap (never above it), raid and pvp quests never: the
 -- route takes an elite, group or dungeon quest only on the way.
 --
 -- A quest's level and required level are read first: one the character
@@ -2804,13 +2804,13 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- with no place) leaves it under its own zone. At most `max` are kept: the
 -- ones nearest the character's level first, then those of the zones with
 -- the most quests, by zone name and id; elite, group and dungeon quests
--- after the others, and "for later" ones after all.
+-- after the others, and those above the cap after all.
 -- Nothing here depends on where the character stands: the same pool from
 -- any place on the continent.
 --
 -- Returns { [zone name] = { n = quests there (kept or not), levels = sorted
 -- list of their levels, rows = the quests kept in the pool (as ForRoute gives
--- them, forLater marked), extra = up to EXTRA_ROWS of those past the bound
+-- them, those above the cap marked `above`), extra = up to EXTRA_ROWS of those past the bound
 -- that share work with the route (in share.zones only) } }, or nil without
 -- QuestieDB or its index. What was read is left in QuestHelp.lastPool = {
 -- read, prefiltered, kept, beyond, zones }. Runs a little per frame (yield).
@@ -2858,7 +2858,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
           if row then
             row.kind = QuestHelp.Kind(id)
             if kindKept(row) then
-              if cap > 0 and row.level and row.level - p.level > cap then row.forLater = true end
+              if cap > 0 and row.level and row.level - p.level > cap then row.above = true end
               local target = row.at and row.at.zone
               if not (target and names[target]) then target = name end
               local bucket = buckets[target]
@@ -2883,7 +2883,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     for _, row in ipairs(buckets[name].rows) do all[#all + 1] = row end
   end
   local function gap(r) return abs((r.level or p.level) - p.level) end
-  local function late(r) return r.forLater and 2 or (r.kind and 1) or 0 end
+  local function late(r) return r.above and 2 or (r.kind and 1) or 0 end
   table.sort(all, function(a, b)
     if late(a) ~= late(b) then return late(a) < late(b) end
     if gap(a) ~= gap(b) then return gap(a) < gap(b) end

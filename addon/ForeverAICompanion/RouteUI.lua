@@ -102,7 +102,6 @@ function RouteUI:ViewData()
   left[#left + 1] = Route:ProfessionLeftText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
   left[#left + 1] = Route.ElsewhereText(r)
-  left[#left + 1] = Route.PassingDroppedText(r)
   left[#left + 1] = aiLeftOutText(r)
   if (r.pickedUp or 0) > 0 then left[#left + 1] = string.format(L.ROUTE_PICKED_UP, r.pickedUp) end
   if r.added and #r.added > 0 then left[#left + 1] = string.format(L.ROUTE_ADDED_QUESTS, table.concat(r.added, ", ")) end
@@ -552,11 +551,9 @@ local function rowSub(row)
   elseif row.together == "more" then parts[#parts + 1] = L.ROUTE_PASS_MORE end
   if row.place then parts[#parts + 1] = row.place end
   if row.shared then parts[#parts + 1] = row.shared end
-  if row.later then parts[#parts + 1] = row.later end
-  if row.away then parts[#parts + 1] = row.away end
   if row.predicted then parts[#parts + 1] = row.predicted end
   if row.why then parts[#parts + 1] = row.why end
-  if row.addedPassing then parts[#parts + 1] = L.ROUTE_ADDED_PASSING
+  if row.addedLooked then parts[#parts + 1] = L.ROUTE_ADDED_LOOKED
   elseif row.added then parts[#parts + 1] = L.ROUTE_ADDED end
   if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
   return table.concat(parts, " · ")

@@ -33,8 +33,6 @@ export const MAX_LEFT_OUT = 20;
 export const FLY_MIN = 1500;           // yards: a shorter leg is walked (as Route.FLY_MIN)
 export const FLY_CUT = 1 / 3;          // without the addon's ground data: a leg into another zone needs a flight when one cuts the ground distance by a third
 export const CROSS_MAX = 2;            // crossings to the other continent in one route: there and back (as Route.CROSS_MAX)
-export const PASSING_YARDS = 400;      // a pick-up in passing goes next to a stop this close in its zone (as Route.PASSING_YARDS)
-export const PASSING_MAX = 4;          // ...that many at most in a route (as Route.PASSING_MAX)
 export const STEER_MIN_MINUTES = 15;   // the play time the player's steering may set: at least... (as Route.STEER_MIN_MINUTES)
 export const STEER_MAX_MINUTES = 240;  // ...and at most (as Route.STEER_MAX_MINUTES)
 export const STEER_LIST_MAX = 20;      // zones, quests, givers or titles in one of the steer's lists at most (as Route.STEER_LIST_MAX)
@@ -170,101 +168,6 @@ export function repairOrder(steps, stops) {
     }
   }
   return { steps: out, moved };
-}
-
-// Pick-ups in passing ("forLater", "workElsewhere") never lead an order (as
-// Route.RepairPassing in the addon): each moves right next to (before or
-// after) a stop of the order within "passingYards" of its giver and in the
-// same zone, or to the start when the place the plan was made ("at") is,
-// wherever it adds the fewest minutes; the nearest to such a stop first,
-// "passingMax" at most. One with no such stop leaves the order. Returns
-// { steps, moved, dropped (stop ids) }.
-const isPassing = (s) => !!s && s.kind === 'pickup' && !!(s.forLater || s.workElsewhere);
-export function repairPassing(steps, plan, stops, flights, tr, cross) {
-  const prereq = prerequisite(stops);
-  const needed = new Set();
-  for (const st of steps) {
-    const s = st?.stop && stops.get(st.stop);
-    const p = s && prereq(s);
-    if (p) needed.add(p);
-  }
-  const passing = [];
-  const prevOf = new Map();
-  const rest = [];
-  let last = 'start';
-  for (const st of steps) {
-    const s = st?.stop && stops.get(st.stop);
-    if (s && isPassing(s) && !needed.has(s.id)) {
-      passing.push(st);
-      prevOf.set(s.id, last);
-    } else {
-      rest.push(st);
-    }
-    if (s) last = s.id;
-  }
-  if (!passing.length) return { steps, moved: 0, dropped: [] };
-  const maxYards = Number(plan?.passingYards) > 0 ? Number(plan.passingYards) : PASSING_YARDS;
-  const maxCount = Number(plan?.passingMax) > 0 ? Number(plan.passingMax) : PASSING_MAX;
-  const at = plan?.at;
-  const near = (o, p) => {
-    if (!o || !p.zone || o.zone !== p.zone) return null;
-    const d = yards(o, p);
-    return d != null && Number.isFinite(d) && d <= maxYards ? d : null;
-  };
-  const leg = (a, b) => legMinutes(a, b, flights, tr, cross);
-  const cands = [];
-  const dropped = [];
-  for (const st of passing) {
-    const p = stops.get(st.stop);
-    let best = near(at, p);
-    for (const o of rest) {
-      const d = o.stop ? near(stops.get(o.stop), p) : null;
-      if (d != null && (best == null || d < best)) best = d;
-    }
-    if (best == null) dropped.push(p.id);
-    else cands.push({ st, p, d: best });
-  }
-  cands.sort((x, y) => x.d - y.d || (x.p.id < y.p.id ? -1 : x.p.id > y.p.id ? 1 : 0));
-  const out = [...rest];
-  const isAttached = new Set();
-  let n = 0;
-  for (const { st, p } of cands) {
-    let best = null;
-    if (n < maxCount) {
-      const need = prereq(p);
-      let lo = 0;
-      out.forEach((o, i) => { if (need && o.stop === need) lo = Math.max(lo, i + 1); });
-      const stopBefore = (k) => { for (let i = k - 1; i >= 0; i--) if (out[i].stop) return stops.get(out[i].stop); return at; };
-      const stopFrom = (k) => { for (let i = k; i < out.length; i++) if (out[i].stop) return stops.get(out[i].stop); return null; };
-      const tryAt = (k) => {
-        if (k < lo) return;
-        const prev = stopBefore(k);
-        const next = stopFrom(k);
-        let c = leg(prev, p);
-        if (next) c += leg(p, next) - leg(prev, next);
-        if (!best || c < best.c - 1e-9) best = { k, c };
-      };
-      if (near(at, p) != null) tryAt(0);
-      out.forEach((o, i) => {
-        if (o.stop && !isAttached.has(o.stop) && near(stops.get(o.stop), p) != null) { tryAt(i); tryAt(i + 1); }
-      });
-    }
-    if (best) {
-      out.splice(best.k, 0, st);
-      isAttached.add(p.id);
-      n++;
-    } else {
-      dropped.push(p.id);
-    }
-  }
-  let moved = 0;
-  let prev = 'start';
-  for (const st of out) {
-    if (!st.stop) continue;
-    if (isAttached.has(st.stop) && prevOf.get(st.stop) !== prev) moved++;
-    prev = st.stop;
-  }
-  return { steps: out, moved, dropped };
 }
 
 // Lower case for the steer's names, as the addon's Lua does it (string.lower:
@@ -915,7 +818,7 @@ export function xpPerHour(steps, plan, stops, flights, crossings = crossingsOf(p
   const cross = { crossings, hearth: readyHearth(plan) };
   const horizon = Number(plan?.horizonMinutes) > 0 ? Number(plan.horizonMinutes) : null;
   const last = new Map();
-  steps.forEach((st, i) => { const s = st.stop && stops.get(st.stop); if (s && !s.pickOnly) last.set(s.quest, i); });
+  steps.forEach((st, i) => { const s = st.stop && stops.get(st.stop); if (s) last.set(s.quest, i); });
   let pos = plan?.at || null;
   let minutes = 0;
   let inside = 0;
@@ -1019,6 +922,23 @@ export function checkPlan(answer, plan) {
       leftOut.push({ stop: id, why: plainText(e.why ?? e.reason, REASON_MAX) });
     }
   }
+  // A quest to pick up goes whole (never a pick-up without its work, nor its
+  // work without the pick-up): any of its stops left out takes the others,
+  // with the same reason (as Route.CheckAnswer).
+  const toPickUp = new Set([...stops.values()].filter((s) => s.kind === 'pickup').map((s) => s.quest));
+  const outQuest = new Map();
+  for (const e of leftOut) {
+    const s = stops.get(e.stop);
+    if (s && toPickUp.has(s.quest) && !outQuest.has(s.quest)) outQuest.set(s.quest, e.why);
+  }
+  if (outQuest.size) {
+    const before = steps.length;
+    steps = steps.filter((st) => { const s = st.stop && stops.get(st.stop); return !(s && outQuest.has(s.quest)); });
+    if (steps.length < before) drop('left out with its quest', before - steps.length);
+    for (const s of stops.values()) {
+      if (outQuest.has(s.quest) && !leftOut.some((x) => x.stop === s.id)) leftOut.push({ stop: s.id, why: outQuest.get(s.quest) });
+    }
+  }
   const order = [...list(plan?.localOrder).map((st) => st?.stop).filter(Boolean), ...stops.keys()];
   let forgotten = 0;
   for (const id of order) {
@@ -1042,10 +962,6 @@ export function checkPlan(answer, plan) {
   const repaired = repairOrder(steps, stops);
   steps = repaired.steps;
   if (repaired.moved) drop('order repaired', repaired.moved);
-  const passed = repairPassing(steps, plan, stops, flights, travelModel(plan), { crossings, hearth: null });
-  steps = passed.steps;
-  if (passed.moved) drop('passing pick-up moved next to its stop', passed.moved);
-  if (passed.dropped.length) drop('passing pick-up: no stop near, left out', passed.dropped.length);
   const flown = addMissingFlights(steps, plan, stops, flights, crossings);
   steps = flown.steps;
   if (flown.added) drop('flight added', flown.added);
@@ -1139,12 +1055,12 @@ const LANGUAGE = {
 export function buildRouteSystem(lang = 'en') {
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
 - "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known; "continent": its name), and "level";
-- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience per minute the addon worked out for its quest (higher is better); "minutes": the work there in minutes (killing, collecting, talking), travel not included; "pickOnly": true for a quest only picked up in this route (close by, or in passing), its work left for later; "predicted": true for a follow-up quest that is not available yet: it opens when the turn-in "opensAfter" (a stop id) is done; "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "forLater": true for a quest to pick up that is above the level limit, picked up only because the route passes its giver; "onWay": why a quest is in the route only because all its places are close to the route's other stops (for "elite", "dungeon" and "above": close to the character or to the objectives of the other quests; an "above" quest's hand-in may be close to any stop) and it is worth the time: "green" (a green quest to pick up, 5 or more levels below the character, less experience), "elite" (an elite or group quest easy for the character, ${ELITE_EASY_BELOW} or more levels below), "dungeon" (a dungeon quest) or "above" (a quest in the log above the player's level limit, taken only because it is right there); "workElsewhere": where a quest to pick up has all its work, on another continent; "continent": only for a stop on the other continent than the character's;
+- "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when estimated from its level); "worth": the experience per minute the addon worked out for its quest (higher is better); "minutes": the work there in minutes (killing, collecting, talking), travel not included; "predicted": true for a follow-up quest that is not available yet: it opens when the turn-in "opensAfter" (a stop id) is done; "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "onWay": why a quest is in the route only because all its places are close to the route's other stops (for "elite", "dungeon" and "above": close to the character or to the objectives of the other quests; an "above" quest's hand-in may be close to any stop) and it is worth the time: "green" (a green quest to pick up, 5 or more levels below the character, less experience), "elite" (an elite or group quest easy for the character, ${ELITE_EASY_BELOW} or more levels below), "dungeon" (a dungeon quest) or "above" (a quest in the log above the player's level limit, taken only because it is right there); "continent": only for a stop on the other continent than the character's;
 - "flights": the flight points the character knows, with "id", "name", "zone" and world position; "flightNearYou": the known one nearest the character; and each stop's "nearestFlight": the known flight point nearest it, with "yards" from it to the stop;
 - "hearth": the hearthstone: where it is bound ("bind", "zone", world position when known) and "cooldownMin" (0 = ready);
 - "crossings" (only when stops are on the other continent): the zeppelins and boats between the continents, each way its own "id", with its "kind", where it leaves ("from", "fromZone", world position c, wx, wy) and arrives ("to", "toZone", toC, toWx, toWy), and its "minutes" (the wait and the ride);
 - "localOrder": the order the addon worked out for the most experience per minute (its time model, "travel"). Improve it.
-- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; "repeat" (a repeatable quest already done), daily and weekly: never planned; "repeatable": every other repeatable quest, by the player's option "Skip repeatable quests"; "rep": quests that need a reputation the character doesn't have; "notOffered": quests their giver didn't offer when the player was there; "skipped": quests the player skipped by hand; grey: by the player's options; "green": green quests not on the way, or not worth the time), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
+- "excluded": how many quests the addon left out (group, elite and dungeon: not easy, or not on the way; raid and pvp: never planned; "repeat" (a repeatable quest already done), daily and weekly: never planned; "repeatable": every other repeatable quest, by the player's option "Skip repeatable quests"; "rep": quests that need a reputation the character doesn't have; "notOffered": quests their giver didn't offer when the player was there; "skipped": quests the player skipped by hand; grey: by the player's options; "green": green quests not on the way, or not worth the time; "noPlace": quests to pick up whose work the quest database gives no place for), and "profession": quests that need a profession the character cannot use, or profession quests that name no rank (the player does those on their own). They are not sent: do not plan them.
 - "levelCap": the hardest quests the player wants, in levels above the character (0 = any); harder ones are not sent, except a quest in the log with "onWay": "above".
 - "greenBelow": green quests (5 or more levels below the character, above grey) the player wants planned like any other, down to this many levels below (0 = none); lower ones are sent only with "onWay": "green". A quest in the log is sent whatever its colour.
 - "zoneOutlook": the zones of this continent in the order the addon plans them ("order"; "inRoute" for this route's): their quest "levels", how many "quests", the "xp" they add up to, how far ("yards"), a "knownFlightPoint" in them, and "why" they are where they are. Each stop's "zoneOrder" is its zone's place in that order.
@@ -1161,11 +1077,11 @@ The stops are already limited to about two hours of play: the quests worth the m
 ## Rules
 - Use only the stops, flight points and zones in the data. Never invent a quest, an NPC, a place or a flight point.
 - A quest is picked up before its objective, and its objective is done before it is handed in.
+- Every quest to pick up comes with its work: its objective and its hand-in (a quest with nothing to do but hand it in has only its hand-in). Never pick up a quest whose work this route does not do: leave out its pick-up, objective and hand-in together.
 - Keep to quests around the character's level and prefer more experience for less effort. Put quests 2 or more levels above the character late in the route (the character may have levelled by then), or leave them out with the reason, unless they are "started": finish those where the route already is. Never leave out handing in a complete quest because of its level.
 - Finish a zone's stops (pick-ups, objectives, hand-ins) before leaving it, and do not come back to a zone you left unless a follow-up there only opens later. Order the zones to keep travel short; among equal choices, lower-level zones first (the order of "zoneOutlook").
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
-- A stop with "forLater" or "workElsewhere" is picked up when passing its quest giver: never plan its objective or hand-in, and never make a detour for it (leave it out rather than go out of the way). It never leads the route: the addon puts it right next to a stop of your order within "passingYards" of it in the same zone (or first, when it is that close to "at"), and leaves it out when there is none.
 - Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon". A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it (leave it out rather than go out of the way).
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.

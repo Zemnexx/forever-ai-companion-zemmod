@@ -127,6 +127,8 @@ const CAMP = `
   OFFER(703, "Two Keys", 48, 8700, { preQuestGroup = { 700, 799 } })
   QUESTS[799] = QUEST_ROW("Elsewhere", 17, 48, 905)
   QUESTS[799].requiredLevel = 55
+  -- (Each with its work by its giver: a quest to pick up comes only with its work.)
+  GIVE_WORK()
   function STEP_OF(r, id) for k, st in ipairs(r.steps) do if st.stop == id then return k end end end
   function WAIT(seconds) RUN_FRAMES(math.floor(seconds / 0.016) + 1) end
 `;
@@ -155,6 +157,26 @@ test('chains: Home on the Range predicts Gettin\' Buzzed at the same camp, no tr
   assert.match(es.sub, /se abre al entregar Home on the Range/);
 });
 
+test('chains: a follow-up whose work has no place is not picked up (listed among the chains left out); a delivery comes with its hand-in', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local d = ns.Route:Diagnostics()
+    RESULT = ns.Json.Encode({ trace = { r.stops.p705 ~= nil, r.stops.o705 ~= nil, r.stops.t705 ~= nil }, left = d.chainLeftOut or false,
+      word = { r.stops.p706 and r.stops.p706.predicted or false, r.stops.o706 ~= nil, r.stops.t706 and r.stops.t706.giver or false }, kinds = KINDS(r) })`, {},
+  CAMP + `
+    -- Its one target has no spawn in QuestieDB.
+    NPCS[8799] = { name = "Shadow" }
+    OFFER(705, "No Trace", 48, 8700, { preQuestSingle = { 700 }, objectives = { { { 8799 } } }, finishedBy = { { 8700 } } })
+    -- Nothing to do but take word to someone else at the camp.
+    GIVER(9706, "Runner", 51.5, 50)
+    OFFER(706, "Word to the Runner", 48, 8700, { preQuestSingle = { 700 }, finishedBy = { { 9706 } } })
+  `);
+  assert.deepEqual(out.trace, [false, false, false]);
+  assert.ok(out.left.includes('705 No Trace (48) after 700: no place for its work'), JSON.stringify(out.left));
+  assert.deepEqual(out.word, [true, false, 'Runner'], 'predicted, with its hand-in as its work');
+  assert.match(out.kinds, /^turnin:t700,pickup:p706,.*turnin:t706/);
+});
+
 test('chains: confirmed by the game after the hand-in, or dropped with a note (and what it opens with it), in both languages', () => {
   const confirmed = json(`
     local r = PLAN(true)
@@ -175,7 +197,7 @@ test('chains: confirmed by the game after the hand-in, or dropped with a note (a
     RESULT = ns.Json.Encode({ kinds = KINDS(r), dropped = r.chainDropped, notes = ns.RouteUI:ViewData().leftOut or "",
       diag = ns.Route:Diagnostics().chainDropped or false })`, { LOCALE: locale }, CAMP);
   const en = run('enUS');
-  assert.equal(en.kinds, 'turnin:t700=done,pickup:p701=gone,objective:o701=gone,turnin:t701=gone,pickup:p702=gone');
+  assert.equal(en.kinds, 'turnin:t700=done,pickup:p701=gone,objective:o701=gone,turnin:t701=gone,pickup:p702=gone,objective:o702=gone,turnin:t702=gone');
   assert.deepEqual(en.dropped, ['Buzzed Again', "Gettin' Buzzed"]);
   assert.match(en.notes, /Not offered after its hand-in, dropped: Buzzed Again, Gettin' Buzzed\./);
   assert.ok(en.diag);
@@ -193,6 +215,7 @@ const OWNER48 = `
   OFFER(95326, "The Big Payback", 39, 8700, { preQuestSingle = { 700 } })
   OFFER(95327, "Small Change", 38, 8700, { preQuestSingle = { 700 } })
   QUESTS[95326].requiredLevel, QUESTS[95327].requiredLevel = 35, 34
+  GIVE_WORK()
 `;
 
 test('grey as the player sees it (level 48): a level 39 follow-up is predicted with "Grey quests" off and drawn green; a level 38 one is left out and listed', () => {

@@ -52,7 +52,7 @@ const WORLD = `
 // Needing Argent Dawn Friendly (3,000), each where it could come in:
 //   3811 a quest to pick up by the character (51, 51);
 //   3812 a green one (25) by the camp (taken on the way, as Green A of route-green.test.js);
-//   3813 one at +3 (for later, the limit at +2) by the character (51, 49);
+//   3813 one at +3 (above the limit at +2: never picked up) by the character (51, 49);
 //   3815 the follow-up of Camp 1 (predicted after its hand-in), given at the camp.
 // And 3814, only below Friendly (requiredMaxRep).
 const DAWN = `
@@ -66,12 +66,12 @@ const DAWN = `
   QUESTS[3814].requiredMaxRep = { 529, 3000 }
 `;
 
-test('a quest needing reputation you don\'t have stays out wherever it could come in (close by, on the way, for later, a predicted follow-up); at that standing it is planned; requiredMaxRep the other way', () => {
+test('a quest needing reputation you don\'t have stays out wherever it could come in (close by, on the way, a predicted follow-up); at that standing it is planned; requiredMaxRep the other way', () => {
   const run = (value) => json(`
     REP[529] = ${value}
     local r = PLAN(true)
     local a = { excluded = r.excluded, why = ns.Route:RouteReason(r, 3811, 0) or false, why14 = ns.Route:RouteReason(r, 3814, 0) or false,
-      later = r.stops.p3813 and r.stops.p3813.forLater or false, follow = r.stops.p3815 and r.stops.p3815.predicted or false,
+      follow = r.stops.p3815 and r.stops.p3815.predicted or false,
       green = r.stops.p3812 and r.stops.p3812.onWay or false, line = ns.Route:Diagnostics().reputation or false }
     for _, q in ipairs({ 3811, 3812, 3813, 3814, 3815 }) do a[tostring(q)] = IN_PLAN(r, q) end
     local payload = ns.Route:Payload(r)
@@ -89,7 +89,7 @@ test('a quest needing reputation you don\'t have stays out wherever it could com
   assert.equal(friendly['3811'], true);
   assert.equal(friendly.green, 'green', 'on the way');
   assert.equal(friendly['3812'], true);
-  assert.equal(friendly.later, true, 'for later');
+  assert.equal(friendly['3813'], false, 'above the level limit: never picked up');
   assert.equal(friendly.follow, true, 'predicted after Camp 1\'s hand-in');
   assert.equal(friendly['3814'], false, 'Friendly: the requiredMaxRep quest is closed');
   assert.equal(friendly.why14, 'needs reputation you don\'t have (Argent Dawn below Friendly)');

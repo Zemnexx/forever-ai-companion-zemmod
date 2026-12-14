@@ -157,7 +157,7 @@ test('plan notes: nothing to show hides the toggle, even when saved open; the st
   const out = json(HELPERS + `
     ns.Route:SetOption("grey", true)
     -- (No group or dungeon quest: the route leaves those out whatever the options.)
-    QUESTS[130] = nil
+    QUESTS[130], QUESTS[861] = nil, nil
     for i, e in ipairs(LOG) do if e.id == 861 then table.remove(LOG, i) break end end
     local r = PLAN(true)
     r.outlook, r.advice = nil, nil
