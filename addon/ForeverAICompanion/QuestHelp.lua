@@ -548,6 +548,9 @@ end
 -- { npc, faction, have, base (true: the faction's base, the game gave no
 -- standing) }, or nil.
 local function npcRefuses(db, npc, raceId, classId)
+  -- Seen in the game not to deal with the character (QuestHelp:NoteReaction).
+  local seen = QuestHelp.SeenUnfriendly and QuestHelp.SeenUnfriendly(npc)
+  if seen then return { npc = npc, seen = true, reaction = seen.reaction, seenName = seen.name } end
   local fd = ns.FactionData
   if type(fd) ~= "table" or type(fd.templates) ~= "table" then return nil end
   local template = num(get(db.npc, npc, "factionID"))
@@ -570,9 +573,36 @@ local function allRefuse(db, npcs, raceId, classId)
   end
   if first then
     local name = get(db.npc, first.npc, "name")
-    first.name = type(name) == "string" and name or nil
+    first.name = type(name) == "string" and name or first.seenName
   end
   return first
+end
+
+-- What the giver rule sees for quest id's givers, for the diagnostics: {
+-- { npc, name, template (QuestieDB's factionID, or nil: none in its data),
+-- faction (FactionData's, or nil: not a reputation faction), have, base
+-- (the faction's base, the game gave no standing), seen (the NPC seen not
+-- to deal with the character) } }, or nil without QuestieDB.
+function QuestHelp.GiverRepSeen(id)
+  local db = database()
+  if not db or not num(id) then return nil end
+  local by = get(db.quest, id, "startedBy")
+  local out = {}
+  local raceId, classId = raceAndClass()
+  local fd = ns.FactionData
+  for _, npc in ipairs(type(by) == "table" and list(by[1]) or {}) do
+    if num(npc) then
+      local e = { npc = npc, name = get(db.npc, npc, "name"), template = num(get(db.npc, npc, "factionID")) }
+      e.faction = e.template and type(fd) == "table" and type(fd.templates) == "table" and fd.templates[e.template] or nil
+      if e.faction then
+        e.have = repValue(e.faction)
+        if e.have == nil then e.have, e.base = QuestHelp.FactionBase(e.faction, raceId, classId), true end
+      end
+      e.seen = QuestHelp.SeenUnfriendly(npc) ~= nil
+      out[#out + 1] = e
+    end
+  end
+  return out
 end
 
 -- The NPCs of a quest's startedBy or finishedBy (group 1) that a character
@@ -798,6 +828,9 @@ local CHECKS = {
     if r then
       r.giver = true
       if c.p.repOut then c.p.repOut[c.id] = r end
+    end
+    if explain and r and r.seen then
+      return false, string.format("giver %s seen unfriendly in the game (reaction %s)", tostring(r.name or r.npc), tostring(r.reaction))
     end
     return r == nil, explain and r and string.format("giver %s of faction %s at %s (%s)", tostring(r.name or r.npc), tostring(r.faction),
       tostring(r.have), r.base and "its base" or "the game's") or nil
@@ -1293,15 +1326,28 @@ function QuestHelp:Refresh(after)
   if runner then runner:SetScript("OnUpdate", onUpdate) end
 end
 
+-- The quest giver's windows and the units the character looks at
+-- (QuestHelp:OnWindow, QuestHelp:NoteReaction): nothing else of the lists.
+local WINDOW_EVENTS = { GOSSIP_SHOW = true, QUEST_GREETING = true, GOSSIP_CLOSED = true, QUEST_DETAIL = true, QUEST_PROGRESS = true,
+  QUEST_COMPLETE = true, QUEST_FINISHED = true }
+local UNIT_EVENTS = { PLAYER_TARGET_CHANGED = "target", UPDATE_MOUSEOVER_UNIT = "mouseover" }
+
 if runner then
   for _, e in ipairs({ "PLAYER_LOGIN", "ZONE_CHANGED_NEW_AREA", "PLAYER_LEVEL_UP", "QUEST_ACCEPTED", "QUEST_REMOVED",
-                       "GOSSIP_SHOW", "QUEST_GREETING" }) do
+                       "GOSSIP_SHOW", "QUEST_GREETING", "GOSSIP_CLOSED", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE",
+                       "QUEST_FINISHED", "PLAYER_TARGET_CHANGED", "UPDATE_MOUSEOVER_UNIT" }) do
     pcall(runner.RegisterEvent, runner, e)
   end
   runner:SetScript("OnEvent", function(_, event)
-    -- A quest giver's window: the quests that come round again are noted (QuestHelp.Repeatable).
-    if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
-      local ok, err = pcall(QuestHelp.NoteOffered, QuestHelp, event)
+    -- A quest giver's window: what it offers (QuestHelp:OnWindow).
+    if WINDOW_EVENTS[event] then
+      local ok, err = pcall(QuestHelp.OnWindow, QuestHelp, event)
+      if not ok then QuestHelp.lastError = tostring(err) end
+      return
+    end
+    -- A unit looked at: whether an NPC will deal with the character (QuestHelp:NoteReaction).
+    if UNIT_EVENTS[event] then
+      local ok, err = pcall(QuestHelp.NoteReaction, QuestHelp, UNIT_EVENTS[event])
       if not ok then QuestHelp.lastError = tostring(err) end
       return
     end
@@ -1488,12 +1534,12 @@ end
 -- giver's window does not list was held back by something the data doesn't
 -- show (a reputation, often). Kept per character (questsNotOffered: { [id] =
 -- { npc, level, rep, at } }) and left out of the route until the level or
--- the reputations change (QuestHelp.RepPrint), or NOT_OFFERED_SECONDS pass:
+-- a standing changes (QuestHelp.RepPrint), or NOT_OFFERED_SECONDS pass:
 -- the player can pass the giver again. A quest the window lists drops its
--- record. (QUEST_DETAIL is not used: it also opens for one quest picked in
--- a gossip list, and would make the others look not offered. A giver the
--- character can't talk to, Unfriendly or worse, opens no window: nothing
--- is learned there.)
+-- record. A quest panel the NPC opens straight away, with no list, is
+-- learned too (QuestHelp:OnWindow), but never one reached from a list. A
+-- giver the character can't talk to, Unfriendly or worse, opens no window:
+-- that is learned from its reaction instead (QuestHelp:NoteReaction).
 QuestHelp.NOT_OFFERED_KEPT = 100
 QuestHelp.NOT_OFFERED_SECONDS = 24 * 3600
 
@@ -1507,28 +1553,42 @@ local function offeredStore(create)
   return data.questsNotOffered
 end
 
--- A cheap fingerprint of the character's reputations: how many rows the
--- reputation list shows and the sum of their values ("12:45210"). Any
--- reputation gained or lost changes it (folding a header too: a quest then
--- comes back early). false when the game gives no list.
+-- A fingerprint of the character's standings: each faction of the
+-- reputation list (its id; headers without one are skipped) with its
+-- standing level (1 Hated .. 8 Exalted: the game's reaction or standingId,
+-- else worked out from the value), sorted by id and hashed ("24:183920577").
+-- Reputation gained within a standing (any quest handed in) leaves it as it
+-- is; a faction crossing a standing, the one thing that changes whether a
+-- giver deals with the character or offers a quest, changes it (folding a
+-- header too: a record then goes early). false when the game gives no list.
 function QuestHelp.RepPrint()
-  local n, sum = 0, 0
+  local pairsSeen = {}
+  local function add(id, level, value)
+    level = num(level) or (num(value) and QuestHelp.StandingOf(value))
+    if num(id) and num(level) then pairsSeen[#pairsSeen + 1] = { id = id, level = level } end
+  end
   if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
     local ok, count = pcall(C_Reputation.GetNumFactions)
     for i = 1, ok and num(count) or 0 do
       local okD, d = pcall(C_Reputation.GetFactionDataByIndex, i)
-      if okD and type(d) == "table" and num(d.currentStanding) then n, sum = n + 1, sum + d.currentStanding end
+      if okD and type(d) == "table" and not (d.isHeader and not d.isHeaderWithRep) then add(d.factionID, d.reaction, d.currentStanding) end
     end
   elseif GetNumFactions and GetFactionInfo then
     local ok, count = pcall(GetNumFactions)
     for i = 1, ok and num(count) or 0 do
-      local okF, _, _, _, _, _, value = pcall(GetFactionInfo, i)
-      if okF and num(value) then n, sum = n + 1, sum + value end
+      local okF, _, _, standingId, _, _, value, _, _, isHeader, _, hasRep, _, _, factionId = pcall(GetFactionInfo, i)
+      if okF and not (isHeader and not hasRep) then add(factionId, standingId, value) end
     end
   else
     return false
   end
-  return string.format("%d:%d", n, sum)
+  table.sort(pairsSeen, function(a, b) return a.id < b.id end)
+  local h = 0
+  for _, e in ipairs(pairsSeen) do
+    local text = e.id .. "=" .. e.level .. ";"
+    for k = 1, #text do h = (h * 31 + text:byte(k)) % 2147483629 end
+  end
+  return string.format("%d:%d", #pairsSeen, h)
 end
 
 local function clock() return time and time() or 0 end
@@ -1678,6 +1738,177 @@ function QuestHelp:NoteOffered(event)
   end
   if event and answered then self:LearnNotOffered(offered) end
   return added
+end
+
+-- A quest giver's window, by the event (QuestHelp's events). A list
+-- (GOSSIP_SHOW, QUEST_GREETING) is read whole (QuestHelp:NoteOffered). A
+-- quest panel (QUEST_DETAIL, QUEST_PROGRESS, QUEST_COMPLETE) the NPC opened
+-- straight away, with no list shown for the same NPC in this interaction,
+-- means the NPC has that one quest and nothing else (the game skips the
+-- list for one): the other quests QuestieDB places at it are learned as not
+-- offered (QuestHelp:LearnNotOffered). The interaction is followed by the
+-- NPC's GUID:
+--   * a list is open from GOSSIP_SHOW or QUEST_GREETING to GOSSIP_CLOSED (a
+--     greeting: to QUEST_FINISHED), and still counts for a panel opened
+--     within LIST_GRACE seconds of closing (picking a quest from a gossip
+--     list closes the list as the panel opens, in either order);
+--   * the panels that follow one another (a progress panel, then the
+--     reward panel) keep the first one's verdict until the quest frame
+--     closes (QUEST_FINISHED), and LIST_GRACE seconds after.
+-- So a panel reached from a list never counts as straight away.
+QuestHelp.LIST_GRACE = 2
+
+local function windowGuid()
+  if not UnitGUID then return nil end
+  local ok, guid = pcall(UnitGUID, "npc")
+  if not ok or type(guid) ~= "string" or (issecretvalue and issecretvalue(guid)) then return nil end
+  return guid
+end
+
+local function nowSeconds()
+  if not GetTime then return 0 end
+  local ok, t = pcall(GetTime)
+  return ok and num(t) or 0
+end
+
+local function within(at) return num(at) ~= nil and nowSeconds() - at <= QuestHelp.LIST_GRACE end
+
+function QuestHelp:OnWindow(event)
+  if event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
+    self.listGuid, self.listOpen, self.listKind = windowGuid(), true, event
+    return self:NoteOffered(event)
+  end
+  if event == "GOSSIP_CLOSED" then
+    if self.listOpen and self.listKind == "GOSSIP_SHOW" then self.listOpen, self.listClosedAt = false, nowSeconds() end
+    return
+  end
+  if event == "QUEST_FINISHED" then
+    if self.listOpen and self.listKind == "QUEST_GREETING" then self.listOpen, self.listClosedAt = false, nowSeconds() end
+    if self.panelOpen then self.panelOpen, self.panelClosedAt = false, nowSeconds() end
+    return
+  end
+  -- A quest panel.
+  local guid = windowGuid()
+  if not guid then return end
+  local direct
+  if guid == self.panelGuid and (self.panelOpen or within(self.panelClosedAt)) then
+    direct = self.panelDirect
+  else
+    direct = not (guid == self.listGuid and (self.listOpen or within(self.listClosedAt)))
+  end
+  self.panelGuid, self.panelOpen, self.panelDirect = guid, true, direct
+  if not direct then return end
+  local id
+  if GetQuestID then
+    local ok, q = pcall(GetQuestID)
+    id = ok and num(q) or nil
+  end
+  if not id or id <= 0 then return end
+  return self:LearnNotOffered({ [id] = true })
+end
+
+-- NPCs the character saw would not deal with them ----------------------------------------
+-- An NPC the character targets or points at (PLAYER_TARGET_CHANGED,
+-- UPDATE_MOUSEOVER_UNIT) whose reaction to them (UnitReaction) is
+-- Unfriendly or worse (3 or lower) won't give or take quests: kept per
+-- character (npcUnfriendly: { [npc id] = { name, reaction, rep, at } }),
+-- only for an NPC QuestieDB knows as a quest giver or ender, not of the
+-- other side (friendlyToFaction), while the reputation fingerprint
+-- (QuestHelp.RepPrint) is unchanged; Neutral or better (4 or higher) drops
+-- the record. At most UNFRIENDLY_KEPT (the oldest go). Never read in combat,
+-- nor when the game keeps the unit's identity secret (Collect.UnitHidden).
+-- The giver rule (giverRep, and the hand-in NPCs of QuestHelp.RepGate)
+-- counts such an NPC as one that refuses: this catches the givers whose
+-- faction isn't in the data.
+QuestHelp.UNFRIENDLY_KEPT = 100
+
+local function unfriendlyStore(create)
+  local data = ns.Core and ns.Core.CharData and ns.Core:CharData()
+  if type(data) ~= "table" then return nil end
+  if type(data.npcUnfriendly) ~= "table" then
+    if not create then return nil end
+    data.npcUnfriendly = {}
+  end
+  return data.npcUnfriendly
+end
+
+local function secretValue(v) return issecretvalue and issecretvalue(v) or false end
+
+function QuestHelp:NoteReaction(unit)
+  local function yes(fn, ...)
+    if type(fn) ~= "function" then return false end
+    local ok, v = pcall(fn, ...)
+    return ok and v and not secretValue(v) and true or false
+  end
+  if yes(InCombatLockdown) or yes(UnitAffectingCombat, "player") then return nil end
+  local C = ns.Collect
+  if C and C.UnitHidden and C.UnitHidden("ShouldUnitIdentityBeSecret", unit) then return nil end
+  if not UnitGUID or not UnitReaction then return nil end
+  local okG, guid = pcall(UnitGUID, unit)
+  if not okG or type(guid) ~= "string" or secretValue(guid) then return nil end
+  local kind, id = guid:match("^(%a+)%-%d+%-%d+%-%d+%-%d+%-(%d+)%-")
+  id = tonumber(id)
+  if (kind ~= "Creature" and kind ~= "Vehicle") or not id then return nil end
+  local okR, reaction = pcall(UnitReaction, unit, "player")
+  if not okR or secretValue(reaction) or not num(reaction) then return nil end
+  if reaction >= 4 then
+    local store = unfriendlyStore(false)
+    if store and store[id] then store[id] = nil; return "cleared" end
+    return nil
+  end
+  -- Only an NPC that gives or takes quests.
+  local db = database()
+  if not db then return nil end
+  if next(list(get(db.npc, id, "questStarts"))) == nil and next(list(get(db.npc, id, "questEnds"))) == nil then return nil end
+  -- (Not one of the other side's: it never deals with the character anyway.)
+  local friendly = get(db.npc, id, "friendlyToFaction")
+  local okF, group = false, nil
+  if UnitFactionGroup then okF, group = pcall(UnitFactionGroup, "player") end
+  local side = okF and ((group == "Alliance" and "A") or (group == "Horde" and "H")) or nil
+  if type(friendly) == "string" and side and not friendly:find(side, 1, true) then return nil end
+  local store = unfriendlyStore(true)
+  if not store then return nil end
+  local name
+  if UnitName then
+    local okN, n = pcall(UnitName, unit)
+    if okN and type(n) == "string" and not secretValue(n) then name = n end
+  end
+  store[id] = { name = name or get(db.npc, id, "name"), reaction = reaction, rep = QuestHelp.RepPrint(), at = clock() }
+  local all = {}
+  for npc, rec in pairs(store) do if type(rec) == "table" then all[#all + 1] = { npc = npc, at = num(rec.at) or 0 } end end
+  if #all > self.UNFRIENDLY_KEPT then
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.npc < b.npc end)
+    for i = 1, #all - self.UNFRIENDLY_KEPT do store[all[i].npc] = nil end
+  end
+  return "recorded"
+end
+
+-- The record that NPC npc won't deal with the character, while the
+-- standings are as they were then (a record that no longer holds is
+-- dropped), or nil. fp: the fingerprint, when already worked out.
+function QuestHelp.SeenUnfriendly(npc, fp)
+  local store = unfriendlyStore(false)
+  local rec = store and store[npc]
+  if type(rec) ~= "table" then return nil end
+  if fp == nil then fp = QuestHelp.RepPrint() end
+  if (rec.rep or false) ~= (fp or false) then
+    store[npc] = nil
+    return nil
+  end
+  return rec
+end
+
+-- The records still holding: { { npc, name, reaction, at } }, newest first.
+function QuestHelp.SeenUnfriendlyList()
+  local store = unfriendlyStore(false)
+  local out = {}
+  local fp = QuestHelp.RepPrint()
+  for npc in pairs(store or {}) do
+    local rec = num(npc) and QuestHelp.SeenUnfriendly(npc, fp)
+    if rec then out[#out + 1] = { npc = npc, name = rec.name, reaction = rec.reaction, at = rec.at } end
+  end
+  table.sort(out, function(a, b) if a.at ~= b.at then return a.at > b.at end return a.npc < b.npc end)
+  return out
 end
 
 -- Has the character done quest `id` before? The game's flag

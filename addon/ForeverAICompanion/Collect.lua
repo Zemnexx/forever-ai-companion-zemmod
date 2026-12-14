@@ -120,6 +120,7 @@ local function unitHidden(question, unit)
   if not S or ask(S.HasSecretRestrictions) == false then return false end
   return ask(S[question], unit) or false
 end
+Collect.UnitHidden = unitHidden
 
 local function hiddenText()
   return fighting() and HIDDEN_COMBAT or HIDDEN

@@ -5831,6 +5831,10 @@ function Route.RepReason(gate, texts)
   texts = texts or L
   gate = type(gate) == "table" and gate or {}
   if gate.hostile then return texts.ROUTE_WHY_REP_HOSTILE end
+  -- Its giver (or hand-in NPC) was seen in the game not to deal with the character.
+  if gate.seen then
+    return string.format(gate.ender and texts.ROUTE_WHY_REP_SEEN_ENDER or texts.ROUTE_WHY_REP_SEEN, tostring(gate.name or gate.npc or "?"))
+  end
   local QH = ns.QuestHelp
   -- Its giver (or hand-in NPC) is of a faction the character is Unfriendly or worse with.
   if gate.giver or gate.ender then
@@ -5857,18 +5861,22 @@ function Route.RepLeftList(repLeft)
   for i = 1, math.min(#ids, Route.REP_KEPT) do
     local g = repLeft[ids[i]]
     out.list[i] = { q = ids[i], faction = g.faction, need = g.need, have = g.have, below = g.below, hostile = g.hostile,
-      giver = g.giver, ender = g.ender, name = g.name, npc = g.npc, base = g.base }
+      giver = g.giver, ender = g.ender, name = g.name, npc = g.npc, base = g.base, seen = g.seen, reaction = g.reaction }
   end
   return out
 end
 
--- For the diagnostics: the quests the plan left out for reputation (up to
--- REP_KEPT: id, faction, what it needs and what the character has) and the
--- quests their givers didn't offer, still held (up to REP_KEPT: id, the
--- giver's id, when): "left out: 2 (81855 Argent Dawn at least Friendly
--- (3000), have Neutral (1200); 4101 giver Furze: Timbermaw Hold Hostile
--- (-3500), its base); not offered: 1 (81860 by 15000 at 2026-12-13 10:00)",
--- or nil.
+-- For the diagnostics, always a line: the quests the plan left out for
+-- reputation (up to REP_KEPT: id, faction, what it needs and what the
+-- character has), the quests their givers didn't offer, still held (up to
+-- REP_KEPT: id, the giver's id, when), the NPCs seen not to deal with the
+-- character (up to REP_KEPT), and what the giver rule saw for the plan's
+-- pick-ups (up to GIVERS_KEPT: each giver's npc id, QuestieDB's factionID,
+-- FactionData's faction and the standing used). "left out: 1 (4101 giver
+-- Furze: Timbermaw Hold Hostile (-3500), its base); not offered: none;
+-- unfriendly seen: none; givers: 86799 giver 15542 Furze: factionID none in
+-- Questie's data".
+Route.GIVERS_KEPT = 8
 function Route.ReputationText(r)
   local QH = ns.QuestHelp
   local function standing(v)
@@ -5876,6 +5884,8 @@ function Route.ReputationText(r)
     local word = QH and QH.StandingWord and QH.StandingWord(v)
     return word and word ~= tostring(v) and string.format("%s (%d)", word, v) or tostring(v)
   end
+  local function factionName(f) return QH and QH.FactionName and QH.FactionName(f) or ("#" .. tostring(f)) end
+  local function when(at) return date and num(at) and date("%Y-%m-%d %H:%M", at) or tostring(at) end
   local parts = {}
   local rl = type(r) == "table" and r.repLeft or nil
   if type(rl) == "table" and num(rl.n) then
@@ -5883,28 +5893,82 @@ function Route.ReputationText(r)
     for _, e in ipairs(type(rl.list) == "table" and rl.list or {}) do
       if e.hostile then
         items[#items + 1] = string.format("%d with a faction hostile to you", e.q)
+      elseif e.seen then
+        items[#items + 1] = string.format("%d %s %s: seen unfriendly in the game (reaction %s)", e.q, e.ender and "ender" or "giver",
+          tostring(e.name or e.npc), tostring(e.reaction or "?"))
       elseif e.giver or e.ender then
-        local name = QH and QH.FactionName and QH.FactionName(e.faction) or ("#" .. tostring(e.faction))
-        items[#items + 1] = string.format("%d %s %s: %s %s, %s", e.q, e.ender and "ender" or "giver", tostring(e.name or e.npc), name,
-          standing(e.have), e.base and "its base" or "the game's")
+        items[#items + 1] = string.format("%d %s %s: %s %s, %s", e.q, e.ender and "ender" or "giver", tostring(e.name or e.npc),
+          factionName(e.faction), standing(e.have), e.base and "its base" or "the game's")
       else
-        local name = QH and QH.FactionName and QH.FactionName(e.faction) or ("#" .. tostring(e.faction))
-        items[#items + 1] = string.format("%d %s %s %s, have %s", e.q, name, e.below and "below" or "at least", standing(e.need), standing(e.have))
+        items[#items + 1] = string.format("%d %s %s %s, have %s", e.q, factionName(e.faction), e.below and "below" or "at least",
+          standing(e.need), standing(e.have))
       end
     end
     parts[#parts + 1] = string.format("left out: %d%s%s", rl.n, #items > 0 and (" (" .. table.concat(items, "; ")) or "",
       #items > 0 and ((rl.n > #items and "; ...)") or ")") or "")
+  else
+    parts[#parts + 1] = r and "left out: none" or "left out: no plan"
   end
   local no = QH and QH.NotOfferedList and QH.NotOfferedList() or {}
   if #no > 0 then
     local items = {}
     for i = 1, math.min(#no, Route.REP_KEPT) do
       local e = no[i]
-      items[i] = string.format("%d by %s at %s", e.q, tostring(e.npc), date and date("%Y-%m-%d %H:%M", e.at) or tostring(e.at))
+      items[i] = string.format("%d by %s at %s", e.q, tostring(e.npc), when(e.at))
     end
     parts[#parts + 1] = string.format("not offered: %d (%s%s)", #no, table.concat(items, "; "), #no > #items and "; ..." or "")
+  else
+    parts[#parts + 1] = "not offered: none"
   end
-  if #parts == 0 then return nil end
+  local seen = QH and QH.SeenUnfriendlyList and QH.SeenUnfriendlyList() or {}
+  if #seen > 0 then
+    local items = {}
+    for i = 1, math.min(#seen, Route.REP_KEPT) do
+      local e = seen[i]
+      items[i] = string.format("%d %s, reaction %s at %s", e.npc, tostring(e.name or "?"), tostring(e.reaction or "?"), when(e.at))
+    end
+    parts[#parts + 1] = string.format("unfriendly seen: %d (%s%s)", #seen, table.concat(items, "; "), #seen > #items and "; ..." or "")
+  else
+    parts[#parts + 1] = "unfriendly seen: none"
+  end
+  -- What the giver rule saw for the plan's pick-ups, in the plan's order.
+  if type(r) ~= "table" or type(r.steps) ~= "table" or type(r.stops) ~= "table" then
+    parts[#parts + 1] = "givers: no plan"
+  else
+    local items, done, more = {}, {}, 0
+    for _, st in ipairs(r.steps) do
+      local s = st.stop and r.stops[st.stop]
+      if type(s) == "table" and s.kind == "pickup" and num(s.q) and not done[s.q] and st.state ~= "done" then
+        done[s.q] = true
+        if #items >= Route.GIVERS_KEPT then
+          more = more + 1
+        else
+          local seenBy = QH and QH.GiverRepSeen and QH.GiverRepSeen(s.q)
+          local givers = {}
+          for _, g in ipairs(seenBy or {}) do
+            local what
+            if not g.template then
+              what = "factionID none in Questie's data"
+            elseif not g.faction then
+              what = string.format("factionID %d: not a reputation faction", g.template)
+            else
+              what = string.format("factionID %d: %s, %s, %s", g.template, factionName(g.faction), standing(g.have),
+                g.base and "its base" or "the game's")
+            end
+            givers[#givers + 1] = string.format("giver %d %s: %s%s", g.npc, tostring(g.name or "?"), what, g.seen and ", seen unfriendly" or "")
+          end
+          if not seenBy then givers[1] = "no Questie data"
+          elseif #givers == 0 then givers[1] = "no NPC gives it" end
+          items[#items + 1] = string.format("%d %s", s.q, table.concat(givers, " / "))
+        end
+      end
+    end
+    if #items == 0 then
+      parts[#parts + 1] = "givers: no pick-ups"
+    else
+      parts[#parts + 1] = string.format("givers: %s%s", table.concat(items, "; "), more > 0 and string.format("; %d more", more) or "")
+    end
+  end
   return table.concat(parts, "; ")
 end
 
@@ -9096,7 +9160,9 @@ function Route:Diagnostics()
   local skip = self:Option("repeatables") and true or false
   d.repeatable = string.format("option %s (%s); %s", skip and "on" or "off", skip and "every repeatable quest skipped" or "first times planned",
     ns.QuestHelp and ns.QuestHelp.RepeatableText and ns.QuestHelp.RepeatableText() or "none found")
-  -- Reputation: the quests the plan left out for it, and those their givers didn't offer.
+  -- Reputation, always: the quests the plan left out for it, those their
+  -- givers didn't offer, the NPCs seen not to deal with the character, and
+  -- what the giver rule saw for the plan's pick-ups.
   d.reputation = Route.ReputationText(r)
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).

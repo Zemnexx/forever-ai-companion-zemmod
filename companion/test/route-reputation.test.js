@@ -37,7 +37,9 @@ const WORLD = `
   C_Reputation = {
     GetFactionDataByID = function(id)
       if REP[id] == nil then return nil end
-      return { factionID = id, name = FNAMES[id] or ("Faction " .. id), currentStanding = REP[id], reaction = 4 }
+      local level = 1
+      for i, min in ipairs({ -42000, -6000, -3000, 0, 3000, 9000, 21000, 42000 }) do if REP[id] >= min then level = i end end
+      return { factionID = id, name = FNAMES[id] or ("Faction " .. id), currentStanding = REP[id], reaction = level }
     end,
     GetNumFactions = function() return 1 end,
     GetFactionDataByIndex = function(i) if i == 1 then return C_Reputation.GetFactionDataByID(529) end end,
@@ -82,7 +84,7 @@ test('a quest needing reputation you don\'t have stays out wherever it could com
   assert.ok(!neutral.sent.some((id) => /^[pot]381[1235]$/.test(id)), neutral.sent.join());
   assert.equal(neutral.excluded.rep, 3, 'the current zone\'s three (the follow-up is not open yet)');
   assert.equal(neutral.why, 'needs reputation you don\'t have (Argent Dawn at least Friendly)');
-  assert.match(neutral.line, /^left out: 3 \(3811 Argent Dawn at least Friendly \(3000\), have Neutral \(1200\); 3812 .*; 3813 .*\)$/);
+  assert.match(neutral.line, /^left out: 3 \(3811 Argent Dawn at least Friendly \(3000\), have Neutral \(1200\); 3812 .*; 3813 .*\); not offered: none; /);
   const friendly = run(3000);
   assert.equal(friendly['3811'], true);
   assert.equal(friendly.green, 'green', 'on the way');
@@ -133,7 +135,7 @@ const GIVER = `
   end
 `;
 
-test('the giver\'s window: a quest it doesn\'t list is learned and left out, back after a level-up, a reputation change or a day; one it lists is unaffected and drops a record', () => {
+test('the giver\'s window: a quest it doesn\'t list is learned and left out, back after a level-up, a standing crossed or a day (not reputation gained within a standing); one it lists is unaffected and drops a record', () => {
   const out = json(`
     local function state()
       local r = PLAN(true)
@@ -152,10 +154,12 @@ test('the giver\'s window: a quest it doesn\'t list is learned and left out, bac
     -- A level up: back.
     LEVEL = 31
     a.level = state()
-    -- Learned again at level 31, then a reputation gained: back.
+    -- Learned again at level 31; reputation gained within Neutral (any hand-in): still out; Friendly reached: back.
     TALK(43830, { 3831 })
     a.again = state()
     REP[529] = 1500
+    a.within = state()
+    REP[529] = 3000
     a.rep = state()
     -- Learned again, then a day later: back.
     TALK(43830, { 3831 })
@@ -170,9 +174,10 @@ test('the giver\'s window: a quest it doesn\'t list is learned and left out, bac
   assert.deepEqual(out.recorded, [43830, false, 43840], 'the zone\'s quests it starts when QuestieDB has no questStarts');
   assert.deepEqual(out.after, { orders: false, supplies: true, ridge: false, notOffered: 2 });
   assert.equal(out.why, 'its giver didn\'t offer it to you when you were there (a requirement the data doesn\'t show, often reputation)');
-  assert.match(out.line, /not offered: 2 \((3830 by 43830|3840 by 43840) at \d{4}-\d\d-\d\d \d\d:\d\d; (3830 by 43830|3840 by 43840) at .*\)$/);
+  assert.match(out.line, /not offered: 2 \((3830 by 43830|3840 by 43840) at \d{4}-\d\d-\d\d \d\d:\d\d; (3830 by 43830|3840 by 43840) at [^;]*\); unfriendly seen: none; /);
   assert.equal(out.level.orders, true);
   assert.equal(out.again.orders, false);
+  assert.equal(out.within.orders, false, 'the same standing: the record holds');
   assert.equal(out.rep.orders, true);
   assert.equal(out.day.orders, true);
   assert.deepEqual(out.listed, [false, true]);

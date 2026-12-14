@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.23.0 (addon 1.29.1)
+## 2.23.0 (addon 1.29.2)
 
 ### Changed
 
@@ -20,6 +20,17 @@ Tested against a stand-in only. A quest giver of a faction you are Unfriendly or
   - **The reason** reads "its giver Furze is of Timbermaw Hold, which is Hostile to you: it won't offer quests until you are Neutral". The `reputation` line in `/ia datos` lists these, and says whether the standing was the game's or the starting one.
 
 Tested against a stand-in only. To check in the game: `/ia datos` near Furze should list the quest under `reputation` with "its base". If it says "the game's" with a standing of 0, this client reports factions never met as Neutral, and the rule needs another look.
+
+### Fixed (addon 1.29.2, from the next data out of the game)
+
+The route still planned "Report to Rageroar" from Ekkal in Azshara while the player stood at Ekkal and the quest wasn't there, and "Encroaching Corruption" from Furze. Both are Forever's own quests, and Questie's data knows nothing of what they need.
+
+- **A quest giver's window that opens straight onto one quest teaches the route too.** When a giver has only one thing for you, the game skips its list and opens that quest at once: Ekkal opened the player's Legashi Horns progress. The route only learned from the list, so it never saw that Report to Rageroar wasn't offered. Now a window opened straight away also counts: the giver offers nothing else, and the other quests the route expected from it are left out. A quest window opened from a giver's list doesn't count, and neither does a quest another player shares.
+- **The route learns which quest givers are unfriendly to you.** When you target or mouse over a quest giver out of combat, and the game doesn't hide who it is, the addon notes whether it is unfriendly to you. A quest whose every giver was seen unfriendly is left out, with the reason "its giver Furze is unfriendly to you (seen in the game)". The same goes for a hand-in NPC. This doesn't need the giver's faction in Questie's data.
+- **These records last while your standings stay the same.** They change only when a faction crosses into a new standing, not with every bit of reputation a quest gives. A quest not offered also comes back after a level or a day, and a giver seen friendly again is cleared.
+- `/ia datos`: the `reputation` line always appears. For each pick-up in the plan, it says what the route knew about the giver's faction: none in Questie's data, not a reputation faction, or the faction and your standing. That shows why a giver like Furze passed.
+
+Tested against a stand-in only. To check in the game: open Ekkal's window, then plan again (Report to Rageroar should be gone), and target Furze before planning.
 
 ## 2.22.0 (addon 1.28.0)
 
