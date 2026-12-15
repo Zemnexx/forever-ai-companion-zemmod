@@ -496,3 +496,97 @@ test('the AI is told to fill givers and titles from the notes even when none of 
   assert.match(sys, /"applied": one short sentence saying what is skipped and avoided, and what a route can't do \(for example "Skipping quests from Field Captain Arunnel\. Avoiding Blasted Lands\./);
   assert.match(sys, /which quests to skip \(by name, by their quest giver or by a part of their title\)/);
 });
+
+// Border Job: given at Ashenvale (2, 2), its creatures at (95, 95), taken
+// back by its giver or by a clerk in Orgrimmar, the one nearest its work:
+// its hand-in stop stands at the giver (who takes it back too), in
+// Ashenvale, but QuestieDB's ender is in Orgrimmar.
+const BORDER = `
+  NPCS[46000] = { name = "Border Giver", friendlyToFaction = "H", spawns = { [331] = { { 2, 2 } } } }
+  NPCS[46001] = { name = "Orgrimmar Clerk", friendlyToFaction = "H", spawns = { [1637] = { { 2, 2 } } } }
+  NPCS[46002] = { name = "Border Beast", spawns = { [331] = { { 95, 95 }, { 96, 95 } } } }
+  QUESTS[2300] = QUEST_ROW("Border Job", 331, 30, 46000, { objectives = { { { 46002 } } }, finishedBy = { { 46000, 46001 } } })
+`;
+
+test('one steer rule after the plan as at plan time: a quest to pick up goes whole when its ender\'s zone or a target area is avoided, though its stops stand elsewhere: the steer the AI brings, the AI\'s order, the app', () => {
+  const out = json(FLIGHTS + `
+    ns.Route.FILL_SHARE = 0
+    ns.Route:SetNotes("Avoid Orgrimmar")
+    local r = PLAN(true)
+    local a = { stops = { r.stops.p2300 and r.stops.p2300.zone or false, r.stops.o2300 and r.stops.o2300.zone or false,
+      r.stops.t2300 and r.stops.t2300.zone or false }, fz = r.needs[2300] and r.needs[2300].fz or false }
+    local p = ns.Route:Payload(r)
+    for _, s in ipairs(p.stops) do if s.quest == 2300 then a[s.id] = { s.workZones or false, s.handInZone or false } end end
+    a.payload = p
+    local steer = { avoidZones = { "Orgrimmar" } }
+    -- The AI's order (all of it) checked against the steer: Border Job's steps dropped as steered.
+    local steps = {}
+    for _, st in ipairs(r.steps) do if st.stop then steps[#steps + 1] = { kind = st.kind, stop = st.stop } end end
+    a.answer = steps
+    r.steer = steer
+    local checked, dropped = ns.Route.CheckAnswer({ steps = steps }, r, {}, {})
+    a.checked = 0
+    for _, st in ipairs(checked) do if st.stop and st.stop:match("2300$") then a.checked = a.checked + 1 end end
+    a.dropped = dropped["left out by the steering"] or 0
+    -- The steer applied to the plan: gone whole.
+    r.steer = nil
+    a.removed = {}
+    for id in pairs(ns.Route.SteerPlan(r, steer)) do if id:match("2300$") then a.removed[#a.removed + 1] = id end end
+    table.sort(a.removed)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + BORDER);
+  assert.deepEqual(out.stops, ['Ashenvale', 'Ashenvale', 'Ashenvale'], 'all its stops in Ashenvale');
+  assert.equal(out.fz, 'Orgrimmar');
+  assert.deepEqual(out.p2300, [false, 'Orgrimmar'], 'the app is sent the zone its stops don\'t show, on its pick-up');
+  assert.deepEqual(out.o2300, [false, false], 'its other stops: nothing more');
+  assert.equal(out.checked, 0);
+  assert.equal(out.dropped, 3);
+  assert.deepEqual(out.removed, ['o2300', 'p2300', 't2300']);
+  // The app: the same rule by the zones it is sent.
+  const app = checkPlan({ steps: out.answer, steer: { avoidZones: ['Orgrimmar'] } }, out.payload);
+  assert.ok(!app.steps.some((st) => /2300$/.test(st.stop || '')), JSON.stringify(app.steps));
+  assert.deepEqual(app.dropped.find((d) => d.why === 'left out by the steering'), { why: 'left out by the steering', n: 3 });
+});
+
+test('one steer rule: a re-sort, and a quest picked up after the plan whose work QuestieDB puts in an avoided zone, though the game places it elsewhere', () => {
+  const run = (locale) => json(FLIGHTS + `
+    ns.Route.FILL_SHARE = 0
+    local r = PLAN(true)
+    r.steer = { avoidZones = { "Orgrimmar" } }
+    ns.Route:Resort("test")
+    local a = { resorted = r.stops.p2300 ~= nil or r.stops.o2300 ~= nil or r.stops.t2300 ~= nil }
+    -- Picked up: the Clerk's quest, its work in Orgrimmar by QuestieDB (most of its rats), the game's place in
+    -- Ashenvale by the two rats there (kept: a target spawns there), handed in at the Border Giver.
+    UIMAP[2310] = 1440
+    ONMAP[1440] = { { questID = 2310, x = 0.6, y = 0.5 } }
+    ACCEPT(2310, "Clerk's Errand", 30)
+    a.added = r.stops.o2310 ~= nil
+    a.stale = ns.Route:StaleText(r) or false
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + BORDER + `
+    NPCS[46003] = { name = "City Rat", spawns = { [1637] = { { 50, 50 }, { 51, 50 }, { 52, 50 }, { 50, 51 } }, [331] = { { 60, 50 }, { 61, 50 } } } }
+    QUESTS[2310] = QUEST_ROW("Clerk's Errand", 1637, 30, 46000, { objectives = { { { 46003 } } }, finishedBy = { { 46000 } } })`);
+  const en = run('enUS');
+  assert.equal(en.resorted, false, 'the re-sort leaves Border Job out whole');
+  assert.equal(en.added, false);
+  assert.match(en.stale, /which your steering leaves out/);
+});
+
+test('one steer rule: a quest found on the way (a look) whose ender is in an avoided zone, though its stops stand elsewhere, is not added', () => {
+  const run = (steer) => json(FLIGHTS + `
+    ns.Route.FILL_SHARE = 0
+    GO(1440, 0.01, 0.01, "Ashenvale")
+    local r = PLAN(true)
+    r.steer = ${steer}
+    -- Its prerequisite done now: the look finds it (its giver 60 yd away).
+    DONE[#DONE + 1] = 999; DONE_SET[999] = true
+    ns.Route:StartLook()
+    for i = 1, 800 do if not ns.Route.looking then break end RUN_FRAMES(1) end
+    local p = r.stops.p2330
+    RESULT = ns.Json.Encode({ added = p ~= nil, t = r.stops.t2330 and r.stops.t2330.zone or false })`, {}, WORLD + `
+    NPCS[46020] = { name = "Corner Giver", friendlyToFaction = "H", spawns = { [331] = { { 2, 2 } } } }
+    NPCS[46021] = { name = "Orgrimmar Clerk", friendlyToFaction = "H", spawns = { [1637] = { { 2, 2 } } } }
+    NPCS[46022] = { name = "Far Corner Beast", spawns = { [331] = { { 95, 95 }, { 96, 95 } } } }
+    QUESTS[2330] = QUEST_ROW("Corner Job", 331, 30, 46020, { objectives = { { { 46022 } } }, finishedBy = { { 46020, 46021 } } })
+    QUESTS[2330].preQuestSingle = { 999 }`);
+  assert.deepEqual(run('nil'), { added: true, t: 'Ashenvale' }, 'without the steer: added, handed in at its giver');
+  assert.deepEqual(run('{ avoidZones = { "Orgrimmar" } }'), { added: false, t: false });
+});

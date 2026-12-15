@@ -96,13 +96,15 @@ test('what a quest needs is read from QuestieDB: kill, collect through a dropped
     QUESTS[7212] = QUEST_ROW("Unknown Item", 15, 25, 7301, { objectives = { nil, nil, { { 9999, "Strange Scale" } } } })
     local raw = ns.QuestHelp:Needs({ 7202, 7210, 7211, 7212, 99999 })
     RESULT = ns.Json.Encode({ item = raw[7202], mixed = raw[7210], odd = raw[7211], unnamed = raw[7212].targets, unknown = raw[99999] == nil })`, {}, FIREMANE);
-  // An item: what it is called, the creature it drops from, where that creature is, and its
-  // spawn points there (the route's respawn floor).
+  // An item: what it is called, the creature it drops from, where that creature is, its
+  // spawn points there (the route's respawn floor) and the zones it spawns in (the
+  // route checks the game's place for a quest in the log against them).
   assert.deepEqual(out.item.targets, [{ key: 'i7401', name: 'Firemane Flame', kind: 'collect', via: ['n7002'], viaNames: ['Firemane Flamecaller'],
-    at: { zone: 'Dustwallow Marsh', x: 62.2, y: 71.4 }, spawns: 5 }]);
+    at: { zone: 'Dustwallow Marsh', x: 62.2, y: 71.4 }, spawns: 5, zones: ['Dustwallow Marsh'] }]);
   assert.deepEqual(out.item.areas, [{ zone: 'Dustwallow Marsh', x: 62.2, y: 71.4, n: 5 }]);
   assert.equal(out.item.zone, 'Dustwallow Marsh');
-  assert.deepEqual(out.item.finisher, { name: 'Tharg', at: { zone: 'Dustwallow Marsh', x: 71, y: 80 } });
+  // (Who takes it back, with the NPC's key: the route learns how long each NPC takes to reach.)
+  assert.deepEqual(out.item.finisher, { name: 'Tharg', key: 'n7302', at: { zone: 'Dustwallow Marsh', x: 71, y: 80 } });
   // An object to use (a point in an instance, -1, skipped) and a kill credit for several creatures.
   assert.deepEqual(out.mixed.targets.map((t) => [t.key, t.name, t.kind, t.via || []]), [
     ['o7501', 'Firemane Egg', 'use', []], ['n7003', 'Firemane Whelp', 'kill', ['n7001']]]);

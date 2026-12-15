@@ -263,7 +263,10 @@ export function validateSteer(answer, plan, stops, zones) {
 // it stays in, a stop of a quest it skips, a pick-up whose giver's name has
 // one of its givers in it (in any capitals; only a pick-up: a stop of a
 // quest in the log names who takes it back), or a stop whose quest title has
-// one of its titles in it (as Route.SteerWhy).
+// one of its titles in it (as Route.SteerWhy); a quest to pick up's
+// pick-up also by the zones of its work and of its hand-in its stops don't
+// show, as the addon sends them (workZones, handInZone: as Route.SteerQuest),
+// which takes the whole quest (checkPlan).
 export function steerExcludes(steer) {
   if (!steer) return () => false;
   const avoid = new Set((steer.avoidZones || []).map((z) => z.toLowerCase()));
@@ -282,9 +285,12 @@ export function steerExcludes(steer) {
       const t = asciiLower(p.title);
       if (titles.some((n) => t.includes(n))) return true;
     }
-    const z = typeof p.zone === 'string' ? p.zone.toLowerCase() : null;
-    if (!z) return false;
-    return avoid.has(z) || (only !== null && !only.has(z));
+    const out = (zone) => {
+      const z = typeof zone === 'string' && zone ? zone.toLowerCase() : null;
+      return !!z && (avoid.has(z) || (only !== null && !only.has(z)));
+    };
+    if (out(p.zone)) return true;
+    return list(p.workZones).some(out) || out(p.handInZone);
   };
 }
 

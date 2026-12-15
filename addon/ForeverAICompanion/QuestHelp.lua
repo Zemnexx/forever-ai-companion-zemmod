@@ -923,43 +923,81 @@ function QuestHelp.XpKind(id)
   return "delivery"
 end
 
--- Who gives the quest and where: an NPC friendly to the player (one with a
--- place first), or an object. A quest that starts from an item isn't one to
--- pick up somewhere. key: "n" or "o" and its id (to tell whether it also
--- takes the quest back).
-local function questGiver(db, id, p, area)
-  local by = get(db.quest, id, "startedBy")
-  if type(by) ~= "table" then return nil end
-  local function place(name, spawns, key)
-    local zone, x, y = spawnIn(spawns, area)
-    local g = { name = name, key = key }
-    if zone and x then
-      g.at = { zone = (index and index.names[zone]) or areaName(zone), x = round1(x), y = round1(y) }
-      if zone == p.area and p.x then g.dist = sqrt((x - p.x) ^ 2 + (y - p.y) ^ 2) end
-    end
-    return g
-  end
-  local unplaced
-  for _, npc in ipairs(list(by[1])) do
-    local friendly = get(db.npc, npc, "friendlyToFaction")
-    if type(friendly) ~= "string" or (p.faction and friendly:find(p.faction, 1, true)) then
-      local name = get(db.npc, npc, "name")
-      if type(name) == "string" then
-        local g = place(name, get(db.npc, npc, "spawns"), "n" .. tostring(npc))
-        if g.at then return g end
-        unplaced = unplaced or g
+-- Every spawn point with a position of the NPCs of a startedBy or
+-- finishedBy list (`by`: with `p`, only those friendly to the player, as a
+-- giver must be), else of its objects: { { name, key ("n" or "o" and its
+-- id), area, x, y } }, those in area `home` first, then by area id, each
+-- NPC's in the list's order; an instance's negative points skipped (they
+-- have no place on a map). SPAWN_POINTS at most. Also the first NPC (else
+-- object) of the list with a name, placed or not ({ name, key }).
+QuestHelp.SPAWN_POINTS = 40
+local function spawnPoints(db, by, home, p)
+  local inHome, rest, named = {}, {}, nil
+  local function add(entity, id, key)
+    local name = get(entity, id, "name")
+    if type(name) ~= "string" then return end
+    named = named or { name = name, key = key }
+    local spawns = get(entity, id, "spawns")
+    if type(spawns) ~= "table" then return end
+    local areas = {}
+    for area, points in pairs(spawns) do if num(area) and type(points) == "table" then areas[#areas + 1] = area end end
+    table.sort(areas)
+    for _, area in ipairs(areas) do
+      for _, pt in ipairs(spawns[area]) do
+        local x, y = type(pt) == "table" and num(pt[1]), type(pt) == "table" and num(pt[2])
+        if x and y and x >= 0 and y >= 0 then
+          local into = area == home and inHome or rest
+          into[#into + 1] = { name = name, key = key, area = area, x = x, y = y }
+        end
       end
     end
   end
-  for _, object in ipairs(list(by[2])) do
-    local name = get(db.object, object, "name")
-    if type(name) == "string" then
-      local g = place(name, get(db.object, object, "spawns"), "o" .. tostring(object))
-      if g.at then return g end
-      unplaced = unplaced or g
+  for _, npc in ipairs(list(by[1])) do
+    local friendly = p and get(db.npc, npc, "friendlyToFaction")
+    if not p or type(friendly) ~= "string" or (p.faction and friendly:find(p.faction, 1, true)) then add(db.npc, npc, "n" .. tostring(npc)) end
+  end
+  if #inHome + #rest == 0 then
+    for _, object in ipairs(list(by[2])) do add(db.object, object, "o" .. tostring(object)) end
+  end
+  local out = {}
+  for _, e in ipairs(inHome) do if #out < QuestHelp.SPAWN_POINTS then out[#out + 1] = e end end
+  for _, e in ipairs(rest) do if #out < QuestHelp.SPAWN_POINTS then out[#out + 1] = e end end
+  return out, named
+end
+
+-- A spawn point as the route reads places: { zone (its area's name), x, y }.
+local function spawnAt(e)
+  return { zone = (index and index.names[e.area]) or areaName(e.area), x = round1(e.x), y = round1(e.y) }
+end
+
+-- Who gives the quest and where: of every spawn of every NPC that gives it
+-- (friendly to the player; else the objects that do), one in the quest's
+-- own zone (`area`) when any is there (the first), else the first
+-- (spawnPoints). A quest that starts from an item isn't one to pick up
+-- somewhere. key: "n" or "o" and its id (to tell whether it also takes the
+-- quest back). With more than one place to choose from (in that zone, else
+-- anywhere): spots, { { zone, x, y, name, key } } (GIVER_SPOTS at most),
+-- for the route to take the one nearest the quest's work once it knows it
+-- (Route.PickGiver). One known with no place: { name, key } alone.
+QuestHelp.GIVER_SPOTS = 8
+local function questGiver(db, id, p, area)
+  local by = get(db.quest, id, "startedBy")
+  if type(by) ~= "table" then return nil end
+  local points, named = spawnPoints(db, by, area, p)
+  local first = points[1]
+  if not first then return named and { name = named.name, key = named.key } or nil end
+  local g = { name = first.name, key = first.key, at = spawnAt(first) }
+  if first.area == p.area and p.x then g.dist = sqrt((first.x - p.x) ^ 2 + (first.y - p.y) ^ 2) end
+  local spots = {}
+  for _, e in ipairs(points) do
+    if (first.area ~= area or e.area == area) and #spots < QuestHelp.GIVER_SPOTS then
+      local s = spawnAt(e)
+      s.name, s.key = e.name, e.key
+      spots[#spots + 1] = s
     end
   end
-  return unplaced
+  if #spots > 1 then g.spots = spots end
+  return g
 end
 
 -- The rules that decide whether the player can pick a quest up now: one
@@ -1181,7 +1219,7 @@ local function available(db, id, p, area)
   local giver = c.giver
   return {
     id = id, name = c.name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
-    giver = giver.name, giverKey = giver.key, at = giver.at, dist = giver.dist, grey = c.grey or nil,
+    giver = giver.name, giverKey = giver.key, at = giver.at, dist = giver.dist, grey = c.grey or nil, spots = giver.spots,
   }
 end
 
@@ -1367,7 +1405,7 @@ local function zoneList(db, area, p, max, step, keepEmpty)
   local quests = {}
   for i = 1, math.min(max, #rows) do
     rows[i].dist = nil
-    if not p.forRoute then rows[i].giverKey = nil end
+    if not p.forRoute then rows[i].giverKey, rows[i].spots = nil, nil end
     quests[i] = rows[i]
   end
   return { zone = index.names[area], quests = quests, more = #rows > max and (#rows - max) or nil }
@@ -2834,33 +2872,65 @@ function QuestHelp.Kind(id, suggestedGroup, inLog)
   return nil
 end
 
+-- Yards between two places as QuestieDB gives them ({ zone (name), x, y }):
+-- in the world (the route's measure, Route.Distance) when it can tell,
+-- else on one zone's map (a map unit about 35 yards); nil when neither.
+local function spawnYards(a, b)
+  local R = ns.Route
+  if R and R.NamedPlace and R.Distance then
+    local ok, d, how = pcall(function() return R.Distance(R.NamedPlace(a), R.NamedPlace(b)) end)
+    if ok and num(d) and how ~= "rough" then return d end
+  end
+  if a.zone and a.zone == b.zone and num(a.x) and num(b.x) then return sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) * 35 end
+  return nil
+end
+QuestHelp.SpawnYards = spawnYards
+
 -- Who a quest is handed in to and where (QuestieDB's finishedBy: NPCs, then
--- objects), in the quest's own zone when they stand there.
-local function finisher(db, id)
+-- objects): of every spawn of every one of them (spawnPoints), the one
+-- nearest the quest's work (`work`: its target areas, { { zone, x, y } }),
+-- else the first in the quest's own zone, else the first. { name, key, at,
+-- spots }: with more than one spawn, spots lists them (ENDER_SPOTS at most,
+-- { zone, x, y, name, key }), for the route to check the game's point for
+-- the hand-in against (Route.CheckHandIn).
+QuestHelp.ENDER_SPOTS = 20
+local function finisher(db, id, work)
   local by = get(db.quest, id, "finishedBy")
   if type(by) ~= "table" then return nil end
   local area = num(get(db.quest, id, "zoneOrSort"))
-  local function place(name, spawns)
-    local zone, x, y = spawnIn(spawns, area)
-    if type(name) == "string" and zone and x then
-      return { name = name, at = { zone = (index and index.names[zone]) or areaName(zone), x = round1(x), y = round1(y) } }
+  local points = spawnPoints(db, by, area, nil)
+  local best, bestD = points[1], nil
+  if not best then return nil end
+  if type(work) == "table" and #work > 0 then
+    for _, e in ipairs(points) do
+      local at, d = spawnAt(e), nil
+      for _, w in ipairs(work) do
+        local dw = type(w) == "table" and spawnYards(at, w)
+        if dw and (not d or dw < d) then d = dw end
+      end
+      if d and (not bestD or d < bestD - 1e-9) then best, bestD = e, d end
     end
   end
-  for _, npc in ipairs(list(by[1])) do
-    local f = place(get(db.npc, npc, "name"), get(db.npc, npc, "spawns"))
-    if f then return f end
+  local f = { name = best.name, key = best.key, at = spawnAt(best) }
+  if #points > 1 then
+    f.spots = {}
+    for i = 1, math.min(#points, QuestHelp.ENDER_SPOTS) do
+      local at = spawnAt(points[i])
+      at.name, at.key = points[i].name, points[i].key
+      f.spots[i] = at
+    end
   end
-  for _, object in ipairs(list(by[2])) do
-    local f = place(get(db.object, object, "name"), get(db.object, object, "spawns"))
-    if f then return f end
-  end
+  return f
 end
 
 -- Where a quest is handed in (for a quest picked up after the route was
--- planned): { name, at = { zone, x, y } } or nil without QuestieDB.
+-- planned): { name, key, at = { zone, x, y } } (nearest its work when
+-- QuestHelp:Needs has read it) or nil without QuestieDB.
 function QuestHelp.Finisher(id)
   local db = database()
-  return db and finisher(db, id) or nil
+  if not db then return nil end
+  local need = QuestHelp.NeedRead and QuestHelp.NeedRead(id)
+  return finisher(db, id, need and need.areas) or nil
 end
 
 -- What a quest needs, before it is picked up ----------------------------------------
@@ -3139,18 +3209,28 @@ end
 
 -- Each target's spawn points (t.spawns: in the work zone, else in all; for
 -- the route's respawn floor), whether only rare creatures give it (t.rare),
--- and the targets the work zone doesn't hold: a quest's work spread over
+-- the zones it spawns in (t.zones: their names by area id, TARGET_ZONES at
+-- most; the route checks the game's place for a quest against them), and
+-- the targets the work zone doesn't hold: a quest's work spread over
 -- several zones. Returns { { zone names it is found in } } for those (an
 -- empty list: its sources were cut and none read is placed, so nobody
 -- knows where), or nil. Reads the clusters: before questAreas.
+QuestHelp.TARGET_ZONES = 6
 local function spreadOver(targets, zone)
   local split
   for _, t in ipairs(targets) do
     local here, total, areas, seenArea = 0, 0, {}, {}
+    local all, seenAll = {}, {}
     for _, c in ipairs(t.clusters) do
       total = total + c.n
+      if not seenAll[c.area] then seenAll[c.area] = true; all[#all + 1] = c.area end
       if c.area == zone then here = here + c.n
       elseif not seenArea[c.area] then seenArea[c.area] = true; areas[#areas + 1] = c.area end
+    end
+    table.sort(all)
+    for _, a in ipairs(all) do
+      local name = zoneName(a)
+      if name and #(t.zones or {}) < QuestHelp.TARGET_ZONES then t.zones = t.zones or {}; t.zones[#t.zones + 1] = name end
     end
     if total > 0 then t.spawns = here > 0 and here or total end
     -- (Rare only when every source read is, and none was cut off unread.)
@@ -3256,7 +3336,8 @@ local function questNeeds(db, id, step)
     for _, p in ipairs(list(get(Q, id, key))) do if num(p) and #pre < 5 then pre[#pre + 1] = p end end
   end
   need.pre = pre
-  need.finisher = finisher(db, id)
+  -- (The hand-in NPC's spawn nearest the work: its target areas.)
+  need.finisher = finisher(db, id, need.areas)
   -- Who takes it back, and whether one of them gives it too.
   need.enders = keysOf(get(Q, id, "finishedBy"))
   for k in pairs(keysOf(get(Q, id, "startedBy"))) do if need.enders[k] then need.endsAtGiver = true end end
@@ -3322,6 +3403,12 @@ function QuestHelp.NeedKeys(need)
     for _, v in ipairs(list(t.via)) do keys[v] = true end
   end
   return keys
+end
+
+-- What QuestHelp:Needs read for quest id, if it read it (the cache), or nil.
+function QuestHelp.NeedRead(id)
+  local need = num(id) and needCache[id]
+  return type(need) == "table" and need or nil
 end
 
 -- What each quest of `ids` needs: { [id] = need } (see questNeeds), from a
@@ -3395,7 +3482,9 @@ function QuestHelp:ForRoute(yield, hereOnly)
   end
   local finishers = {}
   for id in pairs(p.log) do
-    finishers[id] = finisher(db, id)
+    -- (Nearest its work when QuestHelp:Needs has read it already.)
+    local need = needCache[id]
+    finishers[id] = finisher(db, id, need and need.areas)
     yield()
   end
   return { zones = zones, finishers = finishers, repOut = p.repOut, offerOut = p.offerOut, skipOut = p.skipOut }

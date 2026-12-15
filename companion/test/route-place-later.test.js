@@ -101,7 +101,8 @@ test('a follow-up with no place for its work is not planned; picked up anyway be
 // the Barrens. "Hidden Errand" is in the log when the plan is made, but the
 // game has no place for its objective yet (QuestieDB knows only its ender,
 // south-west of the post); "Lost Letter" is complete, with no waypoint yet
-// and no ender in QuestieDB.
+// and no ender in QuestieDB. Then the game moves Kolkar Leaders' place
+// 2,000 yd east on the Barrens' map (QuestieDB has no place for its work).
 const NO_PLACE = `
   ADD_QUEST(880, "Hidden Errand", 1440, 0.3, 0.7)
   UIMAP[880] = nil
@@ -118,7 +119,7 @@ const NO_PLACE = `
   end
 `;
 
-test('a stop with no place takes the game\'s place when it comes (an objective, a complete quest\'s hand-in) and the route is re-sorted; a place a stop has is never replaced; /ia datos names the stops with none', () => {
+test('a stop with no place takes the game\'s place when it comes (an objective, a complete quest\'s hand-in) and the route is re-sorted; a placed stop is read again when the game\'s place moves; /ia datos names the stops with none', () => {
   const out = json(`
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
@@ -139,9 +140,11 @@ test('a stop with no place takes the game\'s place when it comes (an objective, 
   assert.equal(out.stops.unplacedStops, 'o880 Hidden Errand (Ashenvale), t881 Lost Letter (Ashenvale)');
   assert.deepEqual(out.o880, [1440, 30, 70]);
   assert.deepEqual(out.t881, [1440, 45, 55]);
-  assert.deepEqual(out.o850, [40, 20], 'the place it had stays');
+  assert.deepEqual(out.o850, [90, 20], 'read again: the game\'s new place (QuestieDB has none for its work)');
   assert.equal(out.trigger, 'placed');
-  assert.equal(out.after, 'turnin:t881,turnin:t6571,pickup:p100,turnin:t100,objective:o880,turnin:t880,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851',
+  // (Kolkar Leaders' work is 2,000 yd east of the Crossroads now: the
+  // delivery at the Crossroads first, then the trip east and back to Thork.)
+  assert.equal(out.after, 'turnin:t881,turnin:t6571,pickup:p100,turnin:t100,objective:o880,turnin:t880,fly:1>2,pickup:p851,turnin:t851,objective:o850,turnin:t850',
     'Hidden Errand worked where it is, before the flight; no flight back for its hand-in');
   assert.equal(out.stopsAfter.unplaced, 0);
   assert.equal(out.stopsAfter.unplacedStops, undefined);

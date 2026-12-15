@@ -526,7 +526,42 @@ test('an easy elite (4 or more levels below) is unaffected, at the offer window 
   assert.deepEqual(out.offer, ['nil', 'nil', 'nil']);
   assert.deepEqual(out.log, ['done', 'nil', 'nil']);
   assert.equal(out.chat, 0);
-  assert.deepEqual(out.rule, ['elite 1', 'group 0', 'nil nil', 'elite -3', 'nil nil', 'nil nil'],
-    '+1, 0: not easy; a dungeon tag: not this rule; 3 below: not easy; 4 below: easy; no tag: nothing');
+  // (The rule is QuestHelp.Kind with the plan's own Route.KindRule: a dungeon
+  // quest the plan took for a normal one goes too, as one planned only on the way would not.)
+  assert.deepEqual(out.rule, ['elite 1', 'group 0', 'dungeon 0', 'elite -3', 'nil nil', 'nil nil'],
+    '+1, 0: not easy; a dungeon tag: out, not planned on the way; 3 below: not easy; 4 below: easy; no tag: nothing');
   assert.equal(out.gameLevel, 'elite -3');
+});
+
+test('after the plan, any kind its rule leaves out goes, as the plan would have: a raid tag at the offer window, a dungeon quest planned as a normal one in the log; one planned on the way stays', () => {
+  const run = (locale) => json(`
+    local r = PLAN(true)
+    local a = {}
+    local n = #PRINTED
+    -- Ley of the Land: the game tags it a raid quest in the offer window.
+    TAGS[3601] = { tagID = 62 }
+    QUEST_ID = 3601
+    FIRE("QUEST_DETAIL")
+    a.raid = { STATE(r, "p3601"), STATE(r, "o3601"), STATE(r, "t3601") }
+    a.rows = { ROW(r, "o3601") }
+    -- Hold the Line, picked up as planned: in the log, the game calls it a dungeon quest.
+    TAGS[3602] = { tagID = 81 }
+    ACCEPT(3602, "Hold the Line", 30)
+    a.dungeon = { STATE(r, "p3602"), STATE(r, "o3602"), STATE(r, "t3602") }
+    a.chat = SINCE(n)
+    a.line = ns.Route:Diagnostics().questTags
+    -- The rule itself: a dungeon quest planned only on the way stays.
+    a.onWay = tostring(ns.Route.HardTag(3602, 30, true, "dungeon"))
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + LEY);
+  const en = run('enUS');
+  assert.deepEqual(en.raid, ['gone:raid', 'gone:raid', 'gone:raid']);
+  assert.match(en.rows[0], /raid, never planned$/);
+  assert.deepEqual(en.dungeon, ['done', 'gone:dungeon', 'gone:dungeon']);
+  assert.deepEqual(en.chat, ['|cff66ccffForever AI:|r Route: Ley of the Land left the route: raid, never planned.',
+    '|cff66ccffForever AI:|r Route: Hold the Line left the route: dungeon, only taken when it is right where you are or next to your other objectives.']);
+  assert.match(en.line, /left out of this plan: 3601 raid \+1 at the offer window, 3602 dungeon \+0 in the log$/);
+  assert.equal(en.onWay, 'nil');
+  const es = run('esES');
+  assert.match(es.rows[0], /de banda, nunca se planea$/);
+  assert.equal(es.chat[0], '|cff66ccffForever AI:|r Ruta: Ley of the Land queda fuera de la ruta: de banda, nunca se planea.');
 });
