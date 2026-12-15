@@ -109,7 +109,7 @@ const SEA = `
   function COUNT(r, kind) local n = 0 for _, st in ipairs(r.steps) do if st.kind == kind then n = n + 1 end end return n end
 `;
 
-test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and pull no crossing; the first times are planned, the repeats handed in by them', () => {
+test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and pull no crossing; the first times are planned, the repeats are not handed in by them (no experience)', () => {
   const run = (all) => json(`
     -- (First times planned: the option "Skip repeatable quests" off.)
     ns.Route:SetOption("repeatables", false)
@@ -135,8 +135,9 @@ test('the owner\'s Bloodmage quests: the complete repeats count 0 experience and
   const all = run(true);
   assert.equal(all.cross, 1, 'the first times are worth the crossing');
   assert.deepEqual(all.firsts, [true, true, true]);
-  assert.deepEqual(all.repeats, [true, true], 'handed in by the first times\' stops');
-  assert.deepEqual(all.t2582, [0, false, 0]);
+  // (A complete quest handed in close to a stop kept comes in only with experience: NEAR_TURNIN's rule.)
+  assert.deepEqual(all.repeats, [false, false], 'worth nothing: not handed in by the first times\' stops');
+  assert.equal(all.t2582, false);
   assert.equal(all.stv, 3 * 4700, 'Zones ahead counts the first times\' experience only');
   assert.equal(all.excluded.repeat, undefined, 'complete: handed in, not left out');
   assert.match(all.line, /^option off \(first times planned\); 5 found: 2582 repeat \(questiedb\), 2586 repeat \(questiedb\), 2583 first time \(questiedb\), 2601 first time \(questiedb\), 2603 first time \(questiedb\); 0 seen at quest givers$/);

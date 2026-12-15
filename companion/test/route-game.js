@@ -123,6 +123,14 @@ export const DRIVE = `
     end
     error("still planning")
   end
+  -- The plan's floor (Route.Floor: what killing creatures where the
+  -- character stands earns per minute, the bar every choice passes). Off
+  -- unless a test turns it on (BOOT): in this world of level 25 quests worth
+  -- 900 experience a zone or two away, it leaves most of them out, and the
+  -- tests here are about the rest of the route; route-floor.test.js and the
+  -- tests of what a plan chooses turn it on.
+  function FLOOR_OFF() ns.Route.Floor = function() return 0, { kill = 0, perKill = 0, rested = 0 } end end
+  function FLOOR_ON() ns.Route.Floor = REAL_FLOOR end
   -- Lua source for a table (the saved variables, for a "reload").
   function SERIALIZE(v)
     if type(v) == "table" then
@@ -408,7 +416,7 @@ export const WORLD = `
 
 export const ROUTE_PRELUDE = FAKE_UI + DRIVE + WORLD;
 
-// Starts the addon, builds QuestHelp's index, and learns the flight points
+// Starts the addon (the plan's floor off: FLOOR_ON turns it on), builds QuestHelp's index, and learns the flight points
 // (as a flight master's map would have shown them). The game's flight network
 // (FlightData.lua) uses the game's ids, which the stand-in's flight points
 // (1-9) reuse for other places: a test gives its own network (FLIGHT_DATA, in
@@ -420,6 +428,8 @@ export const BOOT = `
   ns.FlightData = FLIGHT_DATA
   ns.GroundData = GROUND_DATA
   ns.QuestHelp.START_DELAY = 0
+  REAL_FLOOR = REAL_FLOOR or ns.Route.Floor
+  FLOOR_OFF()
   START()
   RUN_FRAMES(200)
   ns.Core:CharData().flights = { [1414] = { name = "Kalimdor", seenAt = "2026-12-01 10:00",

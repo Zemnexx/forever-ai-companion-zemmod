@@ -16,7 +16,7 @@ const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
 // Level 30 at (50, 50) in Ashenvale, two camps of four quests at level 32
-// (as route-green.test.js): one by the character (52, 50), one at (20, 20).
+// (as route-green.test.js): one by the character (52, 50), one at (10, 10).
 // REP: the character's reputation values by faction (Argent Dawn 529 at
 // 1,200: Neutral); the game's standing words (FACTION_STANDING_LABELn).
 const WORLD = `
@@ -31,7 +31,7 @@ const WORLD = `
     QUESTS[id].requiredLevel = level - 3
   end
   for i = 1, 4 do QUEST(3000 + i, "Camp " .. i, 32, 52, 50, 55, 50) end
-  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 32, 20, 20, 23, 20) end
+  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 32, 10, 10, 13, 10) end
   function IN_PLAN(r, q) return (r.stops["p" .. q] or r.stops["o" .. q] or r.stops["t" .. q]) ~= nil end
   REP, FNAMES = { [529] = 1200 }, { [529] = "Argent Dawn" }
   C_Reputation = {
@@ -58,6 +58,8 @@ const WORLD = `
 const DAWN = `
   QUEST(3811, "Dawn Errand", 30, 51, 51, 53, 51)
   QUEST(3812, "Dawn Green", 25, 52.5, 51, 55, 51)
+  -- (Its creatures of the character's level, as QuestieDB gives them: their kills worth the plan's rate on the way.)
+  NPCS[50000 + 3812].minLevel, NPCS[50000 + 3812].maxLevel = 30, 30
   QUEST(3813, "Dawn Later", 33, 51, 49, 53, 49)
   QUEST(3815, "Camp Follow", 32, 52, 50, 55, 50)
   QUESTS[3815].preQuestSingle = { 3001 }

@@ -1,5 +1,6 @@
--- The quest route: an easy-to-read order of steps for about the next two hours of
--- questing, like a leveling guide, that checks itself off as the player goes.
+-- The quest route: an easy-to-read order of steps for the next 45 minutes to
+-- three hours of questing, like a leveling guide, that checks itself off as
+-- the player goes.
 --
 --   1. Stops, from the game's data (Route:Build): every quest in the log is an
 --      "objective" (where the game's map puts it) and a "turnin" (where it is
@@ -13,8 +14,11 @@
 --      elite, group and dungeon quests only on the way
 --      (Route.ELITE_EASY_BELOW); grey quests only with the option. What is
 --      left out is counted.
---   1a. Two hours (Route.Select): a model of the minutes each quest takes
---      (travel and work) fills HORIZON_MINUTES with the most experience,
+--   1a. The plan (Route.Select): a model of the minutes each quest takes
+--      (travel and work, calibrated from real play) and of its experience
+--      (its reward and the creatures its work kills) takes what is worth
+--      more than killing creatures where the character stands (the floor),
+--      PLAN_MIN_MINUTES to PLAN_MAX_MINUTES of it, the most experience first,
 --      area by area, keeping the last plan's quests unless a new one is
 --      clearly better (KEEP_MARGIN).
 --   1b. Shared work (Route.FindGroups): what each quest needs, from QuestieDB
@@ -46,7 +50,7 @@ local L = ns.L
 local Route = {}
 ns.Route = Route
 
-Route.MAX_STOPS = 55        -- stops in one plan at most: about two hours (Route.HORIZON_MINUTES), room left for travel and flights
+Route.MAX_STOPS = 55        -- stops in one plan at most: room left in MAX_STEPS for travel and flights
 Route.MAX_STEPS = 60        -- steps in one plan, the local order's and the AI's: the stops and the travel between them
 Route.TEXT_STEPS = 25       -- steps the AI writes a reason and directions for (the order alone beyond)
 Route.MAX_FLIGHTS = 30      -- known flight points sent to the AI (nearest first)
@@ -1153,7 +1157,7 @@ end
 -- the objective's type: "monster" kill, "item" collect, "object" use, any
 -- other "talk"; nil when the game gives none), done } }, and whether it is
 -- started (an objective with progress: done, or a count above 0).
-local LOG_KIND = { monster = "kill", item = "collect", object = "use" }
+Route.LOG_KIND = { monster = "kill", item = "collect", object = "use" }
 local function logCounts(id, q)
   local out, started = {}, false
   local function add(text, need, have, finished, otype)
@@ -1163,7 +1167,7 @@ local function logCounts(id, q)
     if tonumber(got) and tonumber(got) > 0 then started = true end
     local n = num(need) or tonumber(total)
     local g = num(have) or tonumber(got)
-    local kind = type(otype) == "string" and otype ~= "" and (LOG_KIND[otype] or "talk") or nil
+    local kind = type(otype) == "string" and otype ~= "" and (Route.LOG_KIND[otype] or "talk") or nil
     out[#out + 1] = { text = text:lower(), need = n, left = n and g and math.max(0, n - g) or nil, kind = kind,
       done = finished == true or nil }
   end
@@ -1240,7 +1244,8 @@ end
 -- needsItems, explore, and spread: the yards between its target places
 -- still to do in the work zone, walked in turn (Route.WorkMinutes adds
 -- that travel to its work). A target keeps rare (only rare creatures give
--- it), spawns (its spawn points) and noSource (an item found nowhere).
+-- it), spawns (its spawn points), noSource (an item found nowhere) and lvl
+-- (the level of the creatures it comes from: Route.KillXp).
 function Route.NeedOf(raw, counts)
   if type(raw) ~= "table" then return nil end
   local n = { t = {}, a = {}, nx = num(raw.next), nxName = raw.nextName, pre = raw.pre, fin = raw.finisher }
@@ -1255,7 +1260,7 @@ function Route.NeedOf(raw, counts)
       if i then used[i] = true end
       n.t[#n.t + 1] = { k = t.key, n = t.name, c = c, left = left, count = num(t.count), kind = t.kind, via = t.via,
         from = from, at = type(t.at) == "table" and t.at or nil, rare = t.rare or nil, spawns = num(t.spawns),
-        noSource = t.noSource or nil }
+        noSource = t.noSource or nil, lvl = num(t.level) }
     end
   end
   -- The game's own counts where no target's name matched: one target left
@@ -1478,7 +1483,7 @@ function Route.SplitText(zones)
 end
 
 -- Builds every stop the game (and QuestieDB through QuestHelp) gives, before
--- Route.Select keeps what two hours can hold. yield: called between pieces of
+-- Route.Select keeps what is worth the time. yield: called between pieces of
 -- work. Returns { stops (list), excluded = { reason = count }, questie,
 -- logQuests = { questID = true }, level }.
 -- A quest's goal text in the log (e: its Route.Log entry), or nil.
@@ -1563,9 +1568,13 @@ function Route:Build(yield)
         crafted = need.crafted, noPlace = need.noPlace }
     end
   end
-  local function exclude(why, id)
+  -- (Too hard: how many levels above the character, for the note on a short
+  -- plan: Route.ShortText.)
+  local hardRel = {}
+  local function exclude(why, id, qlevel)
     excluded[why] = (excluded[why] or 0) + 1
     if id then excludedIds[id] = why end
+    if why == "hard" and id and num(qlevel) then hardRel[id] = qlevel - level end
   end
   local function add(s)
     if seen[s.id] then return end
@@ -1626,7 +1635,7 @@ function Route:Build(yield)
       if Route.ForLaterLevel(q.level, level, cap) then way = way or "above" else why = "hard" end
     end
     if why then
-      exclude(why, id)
+      exclude(why, id, q.level)
     else
       -- The game's number for it, else what it gave before, else the
       -- estimate for its kind (Route.QuestXp).
@@ -1665,7 +1674,7 @@ function Route:Build(yield)
       -- Above the level limit: never picked up (the level limit always applies).
       if not why and tooHard(row.level) then why = "hard" end
       if why then
-        exclude(why, row.id)
+        exclude(why, row.id, row.level)
       elseif not log[row.id] and not completed(row.id) then
         local p = namedPlace(row.at) or { zone = z.zone }
         p.giver, p.giverKey = row.giver, row.giverKey
@@ -1802,7 +1811,7 @@ function Route:Build(yield)
       for _, row in ipairs(rows) do
         if row.above and not log[row.id] and not completed(row.id) and not excludedIds[row.id] then
           -- Above the level limit (read to be counted): never picked up.
-          exclude("hard", row.id)
+          exclude("hard", row.id, row.level)
         elseif not log[row.id] and not completed(row.id) and not seen["p" .. row.id] and not excludedIds[row.id] then
           local need = self:ProfessionBlock(row.id)
           -- (The pool keeps a quest of a kind only when its rule allows: QuestHelp:ZoneOutlook.)
@@ -1950,7 +1959,7 @@ function Route:Build(yield)
     repLeft = repLeft, offerLeft = offerLeft, skipLeft = skipLeft, gateLeft = Route.GateLeftList(gated, log),
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
-    chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil, rareLeft = rareLeft, itemLeft = itemLeft }
+    chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil, rareLeft = rareLeft, itemLeft = itemLeft, hardRel = hardRel }
 end
 
 -- Why the route never picks up a quest, by what it needs (n: Route.NeedOf),
@@ -1986,14 +1995,25 @@ function Route.MissingItem(n)
   return nil
 end
 
--- Two hours ---------------------------------------------------------------------------
--- The plan fills HORIZON_MINUTES of play for the most experience
--- (Route.Select), from a model of the time each quest takes: the travel
--- between its stops (walked, ridden or flown, by the same rule as the steps
--- the route makes) and the work at each (a fixed cost to pick up and hand in,
--- per kill, item and object at an objective). Every number here is a first
--- guess, to be checked in the game (/ia datos: minutes, xpPerHour).
-Route.HORIZON_MINUTES = 120   -- the plan's length
+-- The plan's length ---------------------------------------------------------------------
+-- The plan takes what is worth the time (Route.Select), from a model of the
+-- time each quest takes: the travel between its stops (walked, ridden or
+-- flown, by the same rule as the steps the route makes) and the work at
+-- each (a fixed cost to pick up and hand in, per kill, item and object at an
+-- objective), calibrated from real play (Route.Calibration). The owner's
+-- length (2026-12-15): "anytime between 45 minutes and 3 hours. The real
+-- goal is a solid plan that results in good xp gain and time well spent."
+-- So a plan goes on while something is worth more than killing creatures
+-- where the player stands (Route.Floor), PLAN_MAX_MINUTES at most; under
+-- PLAN_MIN_MINUTES the bar is lower (FLOOR_RELAX), so a plan of 45 minutes
+-- still forms where the quests are thin; when even that runs dry the plan is
+-- shorter and says why (Route.ShortText). The player's steering sets its own
+-- play time (steer.horizonMinutes): the most, and the least when under 45.
+-- Every number here is a first guess, to be checked in the game (/ia datos:
+-- minutes, xpPerHour, pace, calibration).
+Route.PLAN_MIN_MINUTES = 45   -- the plan's length at least, when the quests are there (calibrated minutes)
+Route.PLAN_MAX_MINUTES = 180  -- ...and at most
+Route.FLOOR_RELAX = 0.6       -- under PLAN_MIN_MINUTES a choice needs only this share of the floor
 Route.RUN_YPS = 7             -- yards per second on foot (a first guess: the game's run speed)
 Route.MOUNT_YPS = 11          -- ...on a mount with riding 75 (60% faster)
 Route.EPIC_YPS = 14           -- ...with riding 150 (100% faster)
@@ -2005,7 +2025,7 @@ Route.ZONE_PREFER = 0.25      -- among choices this close in experience per minu
 Route.ROAD_FACTOR = 1.2       -- ground distances are straight lines: the way is about this much longer (a zone the ground data has no factor for)
 Route.NO_LINK_FACTOR = 2      -- between zones the ground data does not join: this many times the straight line (a flight wins when there is one)
 Route.FLIGHT_CHAIN_SAVING = 0.10 -- a flight flown on from a flight point without landing: each leg after the first takes this share less (Mapzeroth's figure)
-Route.HEARTH_CAST_MIN = 1     -- minutes for the hearthstone: the cast and the loading screen
+Route.HEARTH_CAST_MIN = 10    -- minutes the hearthstone costs: its cast and the loading screen (about 1), and its hour of cooldown, when it can't take the player anywhere else (about 9: a first guess)
 Route.KILL_MIN = 0.4          -- minutes per creature to kill (a first guess)
 Route.COLLECT_MIN = 0.7       -- ...per item to collect: more than a kill (not every kill drops it)
 Route.USE_MIN = 0.3           -- ...per object to use
@@ -2025,8 +2045,7 @@ Route.SWAP_TRIES = 15         -- new candidates weighed at most for those swaps
 Route.PLAN_MARGIN = 0.25      -- a plan chosen afresh replaces the last plan's when this much better per hour
 Route.REFILL_MARGIN = 0.10    -- the same under a new steer (Route:RefillUnderSteer): lower, as it runs once per steering (no flip-flop) to fill the time the steer freed
 Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at most this many minutes farther
-Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute
-Route.DRY_SHARE = 0.5         -- a plan under this share of the horizon: the continent runs dry
+Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute (and the floor)
 Route.CHAIN_DEPTH = 2         -- follow-ups predicted: those a hand-in opens, and theirs
 Route.CHAIN_LEFT_KEPT = 10    -- follow-ups the plan leaves out, kept for the diagnostics at most
 Route.AI_WORSE = 0.2          -- the AI's order is kept unless it gives this much less experience per hour
@@ -2035,8 +2054,7 @@ Route.POOL_MAX_OTHER = 100    -- ...and on the other continent, reached by a cro
 Route.CROSS_WAIT_MIN = 5      -- minutes waiting for a zeppelin or boat (the owner's figure)
 Route.CROSS_RIDE_MIN = 2      -- minutes of the ride itself (a first guess)
 Route.CROSS_MAX = 2           -- crossings in one plan at most: there and back
-Route.CROSS_PAY = 0.85        -- a choice that adds a crossing: at least this share of the plan's experience per minute so far,
-Route.CROSS_MIN_QUESTS = 3    -- ...or this many quests reached by it (one small quest never pulls the route across)
+Route.CROSS_MIN_QUESTS = 3    -- a choice that adds a crossing brings this many quests with work across the sea at least (a quest or two, or hand-ins, never pull the route across)
 Route.FAR_MIN = 60            -- minutes to another continent no crossing reaches (never planned: a stop there waits)
 
 -- Across the sea ------------------------------------------------------------------------
@@ -2789,6 +2807,63 @@ function Route.LegMinutes(ctx, a, b)
 end
 local legMinutes = Route.LegMinutes
 
+-- Kill experience -------------------------------------------------------------------------
+-- What a creature gives, by the original game's rule: 5 x the character's
+-- level + 45 for one of the character's level; one above gives 5% more per
+-- level (4 levels at most); one below, less by the levels below over the
+-- zero difference for the character's level (ZERO_DIFF), and nothing at
+-- the grey level (QuestHelp.GreyLevel) or below. (Elite creatures give
+-- twice that; the route plans no elite work but on the way, so not counted.)
+-- Doubled while rested, up to the rested pool (Route.Rested).
+Route.ZERO_DIFF = { { 7, 5 }, { 9, 6 }, { 11, 7 }, { 15, 8 }, { 19, 9 }, { 29, 11 }, { 39, 12 }, { 44, 13 }, { 49, 14 }, { 54, 15 },
+  { 59, 16 }, { 999, 17 } } -- { up to this character level, zero difference }
+Route.KILL_ABOVE_MAX = 4      -- levels above the character that still add (a creature higher gives as one 4 above)
+Route.KILLS_PER_ITEM = 1.5    -- kills per item to collect from creatures (not every kill drops it)
+
+-- The experience one creature of level mobLevel gives a character of
+-- plevel (not rested), or 0.
+function Route.KillXp(mobLevel, plevel)
+  local p = num(plevel) or num(safe(UnitLevel, "player")) or 1
+  local m = num(mobLevel) or p
+  local base = 5 * p + 45
+  if m >= p then return floor(base * (1 + 0.05 * math.min(m - p, Route.KILL_ABOVE_MAX)) + 0.5) end
+  local grey = ns.QuestHelp and ns.QuestHelp.GreyLevel and ns.QuestHelp.GreyLevel(p) or 0
+  if m <= grey then return 0 end
+  local zd = 17
+  for _, e in ipairs(Route.ZERO_DIFF) do if p <= e[1] then zd = e[2] break end end
+  return math.max(0, floor(base * (1 - (p - m) / zd) + 0.5))
+end
+
+-- The rested pool: the experience still doubled (GetXPExhaustion), 0 when not rested.
+function Route.Rested()
+  local v = num(safe(GetXPExhaustion))
+  return v and v > 0 and v or 0
+end
+
+-- The floor: what killing creatures where the player stands earns per
+-- minute, the bar every choice of the plan has to pass (Route.Select). The
+-- level's kill experience (Route.KillXp of a creature of the character's
+-- level) per kill minute: KILL_MIN, calibrated (the work factor), with
+-- GRIND_OVERHEAD for looting and resting. A work factor learned from real
+-- play holds that time already (the objectives it is timed on were looted
+-- and rested through), so the overhead only stands in until then: the kill
+-- minute is KILL_MIN x the larger of the work factor and 1 + GRIND_OVERHEAD
+-- (counting both made the floor so low that far one-offs passed it, a tour
+-- of seven zones in the stand-in's thin pool). Rested, the rested pool
+-- doubles what that grinding earns over PLAN_MIN_MINUTES as far as it goes.
+-- Returns the rate (experience per minute) and its parts { kill, perKill
+-- (minutes), rested (the experience doubled) }.
+Route.GRIND_OVERHEAD = 0.25   -- looting and resting, until the work factor is learned: a quarter more time per kill than KILL_MIN (a first guess)
+function Route.Floor(level, workFactor, rested)
+  local p = num(level) or num(safe(UnitLevel, "player")) or 1
+  local kill = Route.KillXp(p, p)
+  local perKill = Route.KILL_MIN * math.max(num(workFactor) or 1, 1 + Route.GRIND_OVERHEAD)
+  local base = kill / math.max(perKill, 0.01)
+  local span = math.max(num(Route.PLAN_MIN_MINUTES) or 0, 1)
+  local doubled = math.min(base * span, num(rested) or 0)
+  return (base * span + doubled) / span, { kill = kill, perKill = perKill, rested = floor(doubled + 0.5) }
+end
+
 -- The work at one stop, in minutes: PICKUP_MIN, TURNIN_MIN, or at an
 -- objective each target's count (what is left of it in the quest log, else
 -- the log's count, else QuestieDB's objectives text, else DEFAULT_COUNTS) x
@@ -2801,22 +2876,37 @@ local legMinutes = Route.LegMinutes
 -- longer). Then the travel between its target areas (need.spread, at
 -- `speed`: the character's, RUN_YPS when not given), not for a group's
 -- objective (its members' areas are one place). shared: { [target key] =
--- count already counted } for a group, whose work is counted once.
-local KIND_OF_KEY = { n = "kill", o = "use", i = "collect", e = "explore" }
+-- count already counted } for a group, whose work is counted once. All of
+-- it x `factor`, the work factor learned from real play (Route.Calibration:
+-- used when not given). Also returns the experience of the creatures it
+-- kills (Route.KillXp, not rested): each kill target at its count, and
+-- KILLS_PER_ITEM kills per item to collect from creatures; each at the
+-- target's creature level (t.lvl), else the quest's (s.lvl). plevel: the
+-- character's level (UnitLevel when not given).
+Route.KIND_OF_KEY = { n = "kill", o = "use", i = "collect", e = "explore" }
 local function perTarget(kind)
   if kind == "collect" then return Route.COLLECT_MIN elseif kind == "use" then return Route.USE_MIN end
   if kind == "explore" then return Route.EXPLORE_MIN elseif kind == "talk" then return Route.TALK_MIN end
   return Route.KILL_MIN
 end
-function Route.WorkMinutes(s, need, shared, speed)
-  if type(s) ~= "table" then return 0 end
-  if s.kind == "pickup" then return Route.PICKUP_MIN end
-  if s.kind == "turnin" then return Route.TURNIN_MIN end
-  if s.kind ~= "objective" then return 0 end
-  local m, any = 0, false
+-- Does an item come from creatures (one of its sources a creature)?
+function Route.FromCreatures(t)
+  for _, v in ipairs(type(t) == "table" and type(t.via) == "table" and t.via or {}) do
+    if type(v) == "string" and v:sub(1, 1) == "n" then return true end
+  end
+  return false
+end
+function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
+  if type(s) ~= "table" then return 0, 0 end
+  if s.kind == "pickup" then return Route.PICKUP_MIN, 0 end
+  if s.kind == "turnin" then return Route.TURNIN_MIN, 0 end
+  if s.kind ~= "objective" then return 0, 0 end
+  factor = num(factor) or Route.Calibration().work
+  local m, any, kills = 0, false, 0
+  local function killed(n, lvl) if n > 0 then kills = kills + n * Route.KillXp(lvl or num(s.lvl), plevel) end end
   for _, t in ipairs(type(need) == "table" and type(need.t) == "table" and need.t or {}) do
     any = true
-    local kind = t.kind or KIND_OF_KEY[type(t.k) == "string" and t.k:sub(1, 1) or ""] or "kill"
+    local kind = t.kind or Route.KIND_OF_KEY[type(t.k) == "string" and t.k:sub(1, 1) or ""] or "kill"
     local known = num(t.left) or num(t.c) or num(t.count)
     local n = known or Route.DEFAULT_COUNTS[kind] or 6
     if shared and t.k then
@@ -2829,6 +2919,8 @@ function Route.WorkMinutes(s, need, shared, speed)
     local spawns = num(t.spawns)
     if known and spawns and spawns > 0 and (kind == "kill" or kind == "collect") then w = math.max(w, n / spawns * Route.RESPAWN_MIN) end
     m = m + w
+    if kind == "kill" then killed(n, num(t.lvl))
+    elseif kind == "collect" and Route.FromCreatures(t) then killed(n * Route.KILLS_PER_ITEM, num(t.lvl)) end
   end
   if not any then
     local lw = type(s.logWork) == "table" and s.logWork or nil
@@ -2836,6 +2928,7 @@ function Route.WorkMinutes(s, need, shared, speed)
       for _, e in ipairs(lw) do
         local n = num(e.n) or 0
         if e.kind == "talk" then m = m + (n > 0 and Route.TALK_MIN or 0) else m = m + n * perTarget(e.kind) end
+        if e.kind == "kill" then killed(n, nil) end
       end
     else
       m = Route.TALK_MIN
@@ -2847,12 +2940,16 @@ function Route.WorkMinutes(s, need, shared, speed)
   if spread and spread > 0 and not s.group then
     m = m + spread * Route.ROAD_FACTOR / math.max(num(speed) or Route.RUN_YPS, 1) / 60
   end
-  return m
+  return m * factor, floor(kills + 0.5)
 end
 
--- Each stop's work (s.minutes), a group's shared targets counted once.
--- speed: the character's (Route.Speed), for the travel between a quest's areas.
-function Route.SetMinutes(stops, needs, speed)
+-- Each stop's work (s.minutes; s.wf: the work factor in it, when not 1)
+-- and its kill experience (s.killXp), a group's shared targets counted
+-- once. speed: the character's (Route.Speed), for the travel between a
+-- quest's areas; factor: the work factor (Route.Calibration's when not
+-- given); plevel: the character's level.
+function Route.SetMinutes(stops, needs, speed, factor, plevel)
+  factor = num(factor) or Route.Calibration().work
   local shared = {}
   for _, s in ipairs(stops) do
     local sh
@@ -2860,7 +2957,10 @@ function Route.SetMinutes(stops, needs, speed)
       shared[s.group] = shared[s.group] or {}
       sh = shared[s.group]
     end
-    s.minutes = Route.WorkMinutes(s, needs and needs[s.q], sh, speed)
+    local kill
+    s.minutes, kill = Route.WorkMinutes(s, needs and needs[s.q], sh, speed, factor, plevel)
+    s.killXp = kill and kill > 0 and kill or nil
+    s.wf = s.kind == "objective" and factor ~= 1 and factor or nil
   end
 end
 
@@ -2873,21 +2973,33 @@ end
 -- The minutes and experience of an order of steps (the local order's, or
 -- the AI's), by the same model: from where the plan started, each stop's
 -- travel and work in turn, a hearthstone step jumping to where it is bound;
--- a quest's experience counts at its last stop in the order. Returns
--- minutes, the experience in all, and the experience within `horizon` minutes.
+-- a quest's experience counts at its last stop in the order, and the
+-- creatures an objective kills at that objective (s.killXp: doubled as far
+-- as the plan's rested pool, r.rested, goes). Returns minutes, the
+-- experience in all, the experience within `horizon` minutes, and the kill
+-- experience in all (rested included).
 function Route.OrderMinutes(steps, r, ctx, horizon)
   local last = {}
   for i, st in ipairs(steps) do
     local s = st.stop and r.stops[st.stop]
     if s then last[s.q] = i end
   end
-  local pos, minutes, xp, inside = r.at, 0, 0, 0
+  local pos, minutes, xp, inside, kills = r.at, 0, 0, 0, 0
+  local restLeft = num(r.rested) or 0
   for i, st in ipairs(steps) do
     local s = st.stop and r.stops[st.stop]
     if s then
       -- (A quest to pick up whose work has no place: its guessed work, GUESS_MIN.)
       minutes = minutes + legMinutes(ctx, pos, s) + stopMinutes(s) + (num(s.guess) or 0)
       pos = s
+      local k = s.kind == "objective" and num(s.killXp) or 0
+      if k > 0 then
+        local bonus = math.min(k, restLeft)
+        restLeft = restLeft - bonus
+        k = k + bonus
+        xp, kills = xp + k, kills + k
+        if not horizon or minutes <= horizon then inside = inside + k end
+      end
       if last[s.q] == i then
         local gain = num(s.xp) or 0
         xp = xp + gain
@@ -2905,7 +3017,7 @@ function Route.OrderMinutes(steps, r, ctx, horizon)
       end
     end
   end
-  return minutes, xp, inside
+  return minutes, xp, inside, kills
 end
 
 -- Experience per hour of an order within the horizon (0 when it takes no time).
@@ -2933,13 +3045,6 @@ end
 -- quests, and the complete ones to hand in). ZONE_OUTLOOK zones at most.
 Route.ZONE_FLIGHT_YARDS = 500
 Route.ZONE_OUTLOOK = 8
-
-local function median(list)
-  if #list == 0 then return nil end
-  table.sort(list)
-  if #list % 2 == 1 then return list[(#list + 1) / 2] end
-  return (list[#list / 2] + list[#list / 2 + 1]) / 2
-end
 
 -- stops: the plan's candidates; here: where the character stands; flights:
 -- the known flight points (list or by id); level. Returns the zones, the
@@ -3007,7 +3112,7 @@ function Route.Outlook(stops, here, flights, raw, level, hearth)
         if not z.min or l < z.min then z.min = l end
         if not z.max or l > z.max then z.max = l end
       end
-      z.mid = median(z.levels) or level
+      z.mid = medianOf(z.levels) or level
       z.here = here and here.zone == z.name or false
       local ground, nearest = UNPLACED, nil
       for _, p in ipairs(z.places) do
@@ -3499,12 +3604,14 @@ function Route.PlanWork(stops, needs)
   return out
 end
 
--- The plan: two hours of play for the most experience ---------------------------------
--- Route.Select keeps what fills HORIZON_MINUTES best, by the time model above:
+-- The plan: what is worth the time, for the most experience -------------------------
+-- Route.Select keeps what is worth the time, by the time model above:
 --   - Units: a quest's stops here (its pick-up, objective, hand-in), or a
---     group's (shared work, Route.FindGroups) as one. Their experience over
---     their minutes in the route is their worth. A quest in the log and the
---     same quest to pick up differ only by the pick-up's cost.
+--     group's (shared work, Route.FindGroups) as one. Their experience (the
+--     quests' rewards and the creatures their work kills, doubled as far as
+--     the rested pool goes) over their minutes in the route is their worth.
+--     A quest in the log and the same quest to pick up differ only by the
+--     pick-up's cost.
 --   - Areas: units whose first stop (a pick-up's giver, a quest's objective,
 --     a hand-in) lies within CLUSTER_YARDS of each other's are one area; the
 --     route goes from area to area. Starting from the character, it adds the
@@ -3512,21 +3619,29 @@ end
 --     or the single quest in an area it already goes to with the best
 --     experience per minute where the route stands at that point (the
 --     travel from its end, flights counted), each stop where it costs the
---     least; until the horizon is full or nothing fits. Among choices
+--     least; while one passes the bar (the floor, Route.Floor, and
+--     FILL_SHARE of the plan's experience per minute; under minMinutes,
+--     FLOOR_RELAX of the floor), up to the horizon (PLAN_MAX_MINUTES, or
+--     the steer's play time). Areas weighed whole carry a crossing to a hub
+--     across the sea, which only CROSS_MIN_QUESTS quests with work there
+--     may add. Then each area is moved whole where it saves the most
+--     minutes (Route.OrOpt). Among choices
 --     within LEVEL_PREFER of the best, the lowest level goes first (content
 --     about to lose value). A predicted follow-up comes after the hand-in
 --     that opens it, and only with it.
 --   - The last plan (opts.prev): its quests still to do go in first, in its
 --     order of areas (those in the character's zone first only when the
---     character left the plan's way: opts.prev.onWay), up to the horizon
---     plus KEEP_MARGIN; then a new quest replaces the one of them worth the
+--     character left the plan's way: opts.prev.onWay), up to the horizon,
+--     one no longer worth the floor where it lands dropped; then a new
+--     quest replaces the one of them worth the
 --     least per minute only when it is worth KEEP_MARGIN more and the plan's
 --     experience per minute within the horizon rises (SWAP_MAX at most);
 --     then what is left of the horizon is filled.
 --     Route:NewPlan also selects without the last plan, and uses that plan
 --     instead when it is worth PLAN_MARGIN more experience per hour.
 --   - Always: a complete quest handed in within NEAR_TURNIN (measured) of
---     the character or a stop kept; a quest giver within NEAR_PICKUP of the
+--     the character; of a stop kept, when it gives experience and its
+--     minutes pass the bar; a quest giver within NEAR_PICKUP of the
 --     character, then of a stop of the plan (NEAR_PICKUP_MAX), its quest
 --     whole (pick-up, work, hand-in) when that fits the horizon and
 --     MAX_STOPS. A quest to pick up is never only picked up: it comes with
@@ -3589,6 +3704,8 @@ local function makeUnits(stops, cont, level, reach)
       return a.id < b.id
     end)
     local lv = 0
+    u.kill = 0
+    local workThere, workAny = {}, {}
     for _, s in ipairs(u.stops) do
       if not u.qs[s.q] then
         u.qs[s.q] = s
@@ -3596,6 +3713,11 @@ local function makeUnits(stops, cont, level, reach)
         u.levels[#u.levels + 1] = num(s.lvl) or level
         lv = lv + (num(s.lvl) or level)
       end
+      -- (The creatures its objectives kill: Route.WorkMinutes.)
+      if s.kind == "objective" then u.kill = u.kill + (num(s.killXp) or 0) end
+      -- Quests with work across the sea (an objective there), for the crossings (Route.Select's crossPays).
+      if s.kind == "objective" and cont and s.cont and s.cont ~= cont then workThere[s.q] = true end
+      if s.kind == "objective" then workAny[s.q] = true end
       if s.afterTurnin then u.after = s.afterTurnin end
       if s.predicted then u.predicted = true end
       if s.onWay then u.onWay = s.onWay end
@@ -3608,6 +3730,9 @@ local function makeUnits(stops, cont, level, reach)
     end
     u.nq = #u.levels
     u.level = u.nq > 0 and lv / u.nq or level
+    u.across, u.nWork = 0, 0
+    for _ in pairs(workThere) do u.across = u.across + 1 end
+    for _ in pairs(workAny) do u.nWork = u.nWork + 1 end
     -- Worth nothing: the game gives its quests no experience (a repeatable
     -- quest done before, Route.RewardXp). Never chosen for its worth, nor
     -- kept from the last plan: it comes in only on the way, a complete one
@@ -3676,6 +3801,13 @@ local function makeUnits(stops, cont, level, reach)
     if not home and placed(u.home) then
       for _, a in ipairs(areas) do
         if not a.unplaced and a.zone == u.home.zone and placed(a.seed) and dist(a.seed, u.home) <= Route.CLUSTER_YARDS then home = a break end
+      end
+    end
+    -- (Known only by its zone: one area with the others of that zone, so
+    -- they are weighed together, a crossing to them shared.)
+    if not home and u.home and not placed(u.home) and u.home.zone then
+      for _, a in ipairs(areas) do
+        if a.unplaced and a.zone == u.home.zone then home = a break end
       end
     end
     if not home then
@@ -3831,6 +3963,20 @@ local function tryUnits(ctx, route, list, atEnd)
   return { seq = seq, added = added, n = #seq - #route.seq, appended = at, area = area, units = list }
 end
 
+-- The route's experience (XP.set): its quests' rewards and the creatures
+-- they kill, those doubled as far as the rested pool goes (route.rested);
+-- XP.gain: what a choice worth reward xp and kill experience `kill` adds to
+-- the route; XP.unit: a unit's worth on its own (its reward and its kills,
+-- not rested).
+local XP = {}
+function XP.bonus(route, kill) return math.min(kill, route.rested or 0) end
+function XP.set(route) route.xp = route.reward + route.kill + XP.bonus(route, route.kill) end
+function XP.gain(route, xp, kill)
+  kill = kill or 0
+  return (xp or 0) + kill + XP.bonus(route, route.kill + kill) - XP.bonus(route, route.kill)
+end
+function XP.unit(u) return (u.xp or 0) + (u.kill or 0) end
+
 local function apply(ctx, route, c)
   route.seq = c.seq
   if c.appended then
@@ -3845,8 +3991,10 @@ local function apply(ctx, route, c)
   end
   for _, u in ipairs(c.units) do
     route.extra = route.extra + (u.extraMinutes or 0)
-    route.xp = route.xp + (u.xp or 0)
+    route.reward = route.reward + (u.xp or 0)
+    route.kill = route.kill + (u.kill or 0)
   end
+  XP.set(route)
   route.minutes = seqMinutes(ctx, route.seq, route.here) + route.extra
   route.crossings = crossingsOf(route.seq, route.here)
 end
@@ -3868,7 +4016,9 @@ local function remove(ctx, route, u)
   end
   u.chosen = false
   route.extra = route.extra - (u.extraMinutes or 0)
-  route.xp = route.xp - (u.xp or 0)
+  route.reward = route.reward - (u.xp or 0)
+  route.kill = route.kill - (u.kill or 0)
+  XP.set(route)
   route.minutes = seqMinutes(ctx, route.seq, route.here) + route.extra
   route.crossings = crossingsOf(route.seq, route.here)
   return before - route.minutes
@@ -3885,6 +4035,60 @@ end
 
 local function ratioOf(xp, minutes) return (xp or 0) / math.max(minutes or 0, 0.5) end
 
+-- Reordering after the fill (or-opt over segments): a segment is a run of
+-- stops in `seq` with the same key (keyOf: Route.Select's areas, the kept
+-- order's blocks; a stop with none goes with the run before it). Each round
+-- moves the one segment whose move to another place in the order saves the
+-- most minutes (seqMinutes from `here`), while ok(seq) holds (prerequisites,
+-- CROSS_MAX); rounds go on while a move saves OR_OPT_SAVE minutes or more
+-- (OR_OPT_ROUNDS at most). The fill adds area after area where each costs
+-- least at that moment, so an area added early can sit between two that
+-- belong together (Barrens > Dustwallow > Barrens > Ashenvale). Returns the
+-- order and how many moves it made.
+Route.OR_OPT_SAVE = 0.5
+Route.OR_OPT_ROUNDS = 20
+function Route.OrOpt(ctx, seq, here, keyOf, ok, yield)
+  local moves = 0
+  for _ = 1, Route.OR_OPT_ROUNDS do
+    local segs, cur = {}, nil
+    for _, s in ipairs(seq) do
+      local k = keyOf(s)
+      if cur and (k == nil or cur.k == nil or k == cur.k) then
+        if cur.k == nil then cur.k = k end
+        cur.stops[#cur.stops + 1] = s
+      else
+        cur = { k = k, stops = { s } }
+        segs[#segs + 1] = cur
+      end
+    end
+    if #segs < 2 then break end
+    local base = seqMinutes(ctx, seq, here)
+    local bestSeq, bestM
+    for i = 1, #segs do
+      local others = {}
+      for k = 1, #segs do if k ~= i then others[#others + 1] = segs[k] end end
+      -- (Before the p-th of the others, or last: p == i is where it is.)
+      for p = 1, #others + 1 do
+        if p ~= i then
+          local flat = {}
+          for k = 1, #others + 1 do
+            if k == p then for _, s in ipairs(segs[i].stops) do flat[#flat + 1] = s end end
+            if others[k] then for _, s in ipairs(others[k].stops) do flat[#flat + 1] = s end end
+          end
+          if ok(flat) and crossingsOf(flat, here) <= Route.CROSS_MAX then
+            local m = seqMinutes(ctx, flat, here)
+            if m <= base - Route.OR_OPT_SAVE + 1e-9 and (not bestM or m < bestM - 1e-9) then bestSeq, bestM = flat, m end
+          end
+        end
+      end
+    end
+    if not bestSeq then break end
+    seq, moves = bestSeq, moves + 1
+    if yield then yield() end
+  end
+  return seq, moves
+end
+
 -- Every choice for the next addition: each unit not in the route alone into
 -- its area (or as a new area), and each area not in the route with its
 -- best units together (by their worth alone, PREFIX_MAX at most). allowed:
@@ -3898,7 +4102,8 @@ local function choices(ctx, route, units, yield, fits, allowed)
     if not u.chosen and not u.blocked and (not allowed or allowed(u)) then
       local c = tryUnits(ctx, route, { u })
       if c then
-        c.xp, c.ratio, c.level = u.xp, ratioOf(u.xp, c.added), u.level
+        c.xp, c.kill, c.level = u.xp, u.kill or 0, u.level
+        c.ratio = ratioOf(XP.gain(route, c.xp, c.kill), c.added)
         if fits(c) then out[#out + 1] = c end
         if not inRoute[u.area] then
           byArea[u.area] = byArea[u.area] or {}
@@ -3916,16 +4121,17 @@ local function choices(ctx, route, units, yield, fits, allowed)
     local l = e.l
     if #l > 1 then
       table.sort(l, function(x, y) if x.ratio ~= y.ratio then return x.ratio > y.ratio end return x.u.key < y.u.key end)
-      local list, xp, lv = {}, 0, 0
+      local list, xp, kill, lv = {}, 0, 0, 0
       for k = 1, math.min(#l, Route.PREFIX_MAX) do
         list[k] = l[k].u
-        xp, lv = xp + l[k].u.xp, lv + l[k].u.level
+        xp, kill, lv = xp + l[k].u.xp, kill + (l[k].u.kill or 0), lv + l[k].u.level
         if k > 1 then
           local copy = {}
           for i, u in ipairs(list) do copy[i] = u end
           local c = tryUnits(ctx, route, copy)
           if c then
-            c.xp, c.ratio, c.level = xp, ratioOf(xp, c.added), lv / k
+            c.xp, c.kill, c.level = xp, kill, lv / k
+            c.ratio = ratioOf(XP.gain(route, xp, kill), c.added)
             if fits(c) then out[#out + 1] = c end
           end
         end
@@ -3968,8 +4174,11 @@ end
 -- stops: the candidates (Build's, with the shared work and the quests' work
 -- added); here: where the character stands; opts: { outlook (the zones, see
 -- Route.Outlook), flights, level, prev = { rank = { [q] = order }, set by
--- Route:NewPlan from the last plan }, yield, horizon, speed, needs (what
--- each quest needs: its target areas, for the on-the-way pass) }. Returns the
+-- Route:NewPlan from the last plan }, yield, horizon (the most minutes),
+-- minMinutes (the least before the bar is the floor's in full), floor
+-- (experience per minute, Route.Floor), rested (the rested pool), speed,
+-- needs (what each quest needs: its target areas, for the on-the-way pass)
+-- }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
@@ -3977,45 +4186,57 @@ end
 -- green = { way, notWorth, far }: quest ids of the green quests left to the
 -- on-the-way rule that went in, that were near but not worth it (or had no
 -- room), and that were not near, onWay = { [q] = "way" / "notWorth" / "far"
--- } for every quest only on the way }.
+-- } for every quest only on the way, reordered (the moves Route.OrOpt
+-- made), xp and killXp (the plan's experience, its kills', rested
+-- included), floor }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
   local level = opts.level or num(safe(UnitLevel, "player")) or 1
   local cont = here and (here.cont or (here.map and continentOf(here.map)))
   local hereZone = here and here.zone
-  local horizon = opts.horizon or Route.HORIZON_MINUTES
+  -- The plan's length: horizon minutes at most, minMinutes before the bar
+  -- is the floor's in full; the floor (Route.Floor) and the rested pool.
+  local horizon = opts.horizon or Route.PLAN_MAX_MINUTES
+  local minMinutes = math.min(num(opts.minMinutes) or Route.PLAN_MIN_MINUTES, horizon)
+  local floorRate = num(opts.floor) or 0
   local ctx = Route.TimeContext(opts.flights, opts.speed, opts.hearth)
   for _, s in ipairs(stops) do if not num(s.minutes) then s.minutes = Route.WorkMinutes(s, nil) end end
   local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level, opts.hearth)
   local units, areas, otherQ, ways, nearOnly = makeUnits(stops, cont, level, function(s) return Route.Reaches(ctx, here, s) end)
   for _, a in ipairs(areas) do a.n = 0 end
-  local route = { seq = {}, areas = {}, here = here, minutes = 0, extra = 0, xp = 0, crossings = 0 }
+  local route = { seq = {}, areas = {}, here = here, minutes = 0, extra = 0, xp = 0, reward = 0, kill = 0, crossings = 0,
+    rested = num(opts.rested) or 0 }
   local unitOfStop = {}
   for _, u in ipairs(units) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(ways) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(nearOnly) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   local function stopsFit(c) return #c.seq <= Route.MAX_STOPS end
-  -- A choice that adds a crossing pays for it: its experience per minute
-  -- (the crossing's minutes shared by all it reaches) is at least CROSS_PAY
-  -- of the plan's so far (any, while the plan has nothing), or it reaches
-  -- CROSS_MIN_QUESTS quests or more. (The best choice is still the one with
-  -- the most experience per minute: this only keeps a quest or two from
-  -- pulling the route across when the plan has nothing better left.)
+  -- A choice that adds a crossing brings CROSS_MIN_QUESTS quests or more
+  -- with work across the sea (an objective there: u.across; on the way
+  -- back, once the route has crossed, an objective on this side): a quest
+  -- or two, or hand-ins alone, never pull the route across; a hub there
+  -- does, weighed whole (its area's best units together, PREFIX_MAX: the
+  -- crossing's minutes shared by all of them, so the floor weighs the hub,
+  -- not its quests one by one). Hand-ins across the sea go in once the route
+  -- crosses for work.
   local function crossPays(c)
-    if crossingsOf(c.seq, here) <= route.crossings or route.minutes <= 0 then return true end
+    if crossingsOf(c.seq, here) <= route.crossings then return true end
     local n = 0
-    for _, u in ipairs(c.units) do n = n + (u.nq or 1) end
-    if n >= Route.CROSS_MIN_QUESTS then return true end
-    return (c.ratio or 0) >= Route.CROSS_PAY * route.xp / route.minutes
+    for _, u in ipairs(c.units) do n = n + (route.crossings > 0 and (u.nWork or 0) or (u.across or 0)) end
+    return n >= Route.CROSS_MIN_QUESTS
   end
-  -- The fill takes a choice only when it is worth FILL_SHARE of the plan's
-  -- experience per minute so far, unless the plan is still under DRY_SHARE
-  -- of the horizon: then whatever fits (a plan is never left thin).
-  local function fillWorth(c)
-    if route.minutes <= 0 or route.minutes < Route.DRY_SHARE * horizon then return true end
-    return (c.ratio or 0) >= Route.FILL_SHARE * route.xp / route.minutes
+  -- The bar a choice passes: its experience per minute added (its quests'
+  -- rewards and their kills, Route.WorkMinutes) at least the floor (what
+  -- killing creatures where the player stands earns) and FILL_SHARE of the
+  -- plan's experience per minute so far; while the plan is under
+  -- minMinutes, only FLOOR_RELAX of the floor, so a plan still forms where
+  -- the quests are thin. Nothing passes: the plan ends there.
+  local function barNow()
+    if route.minutes < minMinutes - 1e-9 then return Route.FLOOR_RELAX * floorRate end
+    return math.max(floorRate, Route.FILL_SHARE * route.xp / math.max(route.minutes, 0.5))
   end
+  local function fillWorth(c) return (c.ratio or 0) >= barNow() - 1e-9 end
   local function within(limit)
     return function(c) return stopsFit(c) and route.minutes + c.added <= limit + 1e-9 and crossPays(c) and fillWorth(c) end
   end
@@ -4079,7 +4300,10 @@ function Route.Select(stops, here, opts)
       if a.rank ~= b.rank then return a.rank < b.rank end
       return a.u.key < b.u.key
     end)
-    local limit = horizon * (1 + Route.KEEP_MARGIN)
+    -- Up to the plan's length at most (horizon). One that no longer passes
+    -- the floor where the kept order puts it is dropped (the fill may still
+    -- take it where it is worth the time).
+    local limit = horizon
     -- (One whose work is spread over several zones after the others: only
     -- when the plan they make goes to its zones.)
     for pass = 1, 2 do
@@ -4088,8 +4312,12 @@ function Route.Select(stops, here, opts)
         if (pass == 1 and not e.u.split) or (pass == 2 and e.u.split and allowed(e.u)) then
           local c = tryUnits(ctx, route, { e.u }, true)
           if c and stopsFit(c) and route.minutes + c.added <= limit then
-            c.ratio = ratioOf(e.u.xp, c.added)
-            apply(ctx, route, c)
+            c.ratio = ratioOf(XP.gain(route, e.u.xp, e.u.kill), c.added)
+            if c.ratio >= floorRate - 1e-9 then
+              apply(ctx, route, c)
+            else
+              for q in pairs(e.u.qs) do lowValue[q] = true end
+            end
           end
           yield()
         end
@@ -4097,19 +4325,19 @@ function Route.Select(stops, here, opts)
     end
     -- One of them worth far less per minute (what taking it out saves) than
     -- the kept plan: not put back, nor taken again by the fill below, unless
-    -- the plan would fall under DRY_SHARE of the horizon. The bar is
-    -- FILL_SHARE less KEEP_MARGIN, below the fill's own, so a quest the fill
-    -- took is not dropped by the next plan.
+    -- the plan would fall under minMinutes. The bar is FILL_SHARE less
+    -- KEEP_MARGIN, below the fill's own, so a quest the fill took is not
+    -- dropped by the next plan.
     for _ = 1, #prevUnits do
       local worst, worstR, worstM
       for _, e in ipairs(prevUnits) do
         if e.u.chosen then
           local m = removalMinutes(ctx, route, e.u)
-          local r0 = ratioOf(e.u.xp, m)
+          local r0 = ratioOf(XP.unit(e.u), m)
           if not worst or r0 < worstR - 1e-9 or (math.abs(r0 - worstR) <= 1e-9 and e.u.key < worst.key) then worst, worstR, worstM = e.u, r0, m end
         end
       end
-      if not (worst and route.minutes > 0 and route.minutes - worstM >= Route.DRY_SHARE * horizon
+      if not (worst and route.minutes > 0 and route.minutes - worstM >= minMinutes
         and worstR < Route.FILL_SHARE * (1 - Route.KEEP_MARGIN) * route.xp / route.minutes) then break end
       remove(ctx, route, worst)
       worst.blocked = true
@@ -4130,24 +4358,26 @@ function Route.Select(stops, here, opts)
   local function rateWithin()
     local last, seen = {}, {}
     for i, s in ipairs(route.seq) do local u = unitOfStop[s]; if u then last[u] = i end end
-    local m, from, xp = 0, here, 0
+    local m, from, xp, kill = 0, here, 0, 0
     for i, s in ipairs(route.seq) do
       local u = unitOfStop[s]
       m = m + legMinutes(ctx, from, s) + (s.minutes or 0)
       if u and not seen[u] then seen[u] = true; m = m + (u.extraMinutes or 0) end
       from = s
-      if u and last[u] == i and m <= horizon + 1e-9 then xp = xp + (u.xp or 0) end
+      if u and last[u] == i and m <= horizon + 1e-9 then xp, kill = xp + (u.xp or 0), kill + (u.kill or 0) end
     end
-    return xp / math.max(math.min(m, horizon), 0.5)
+    return (xp + kill + XP.bonus(route, kill)) / math.max(math.min(m, horizon), 0.5)
   end
   local function snapshot()
     local areas, ns = {}, {}
     for i, a in ipairs(route.areas) do areas[i] = a; ns[a] = a.n end
-    return { seq = route.seq, areas = areas, ns = ns, extra = route.extra, xp = route.xp, minutes = route.minutes, crossings = route.crossings }
+    return { seq = route.seq, areas = areas, ns = ns, extra = route.extra, xp = route.xp, reward = route.reward, kill = route.kill,
+      minutes = route.minutes, crossings = route.crossings }
   end
   local function restore(snap, touched)
     route.seq, route.areas = snap.seq, snap.areas
     route.extra, route.xp, route.minutes, route.crossings = snap.extra, snap.xp, snap.minutes, snap.crossings
+    route.reward, route.kill = snap.reward, snap.kill
     for _, e in ipairs(touched) do
       e.u.chosen, e.u.ratio, e.u.blocked = e.chosen, e.ratio, e.blocked
       e.u.area.n = snap.ns[e.u.area] or 0
@@ -4174,7 +4404,7 @@ function Route.Select(stops, here, opts)
       for _, e in ipairs(prevUnits) do
         if e.u.chosen then
           local m = removalMinutes(ctx, route, e.u)
-          local r0 = ratioOf(e.u.xp, m)
+          local r0 = ratioOf(XP.unit(e.u), m)
           if cand.ratio > r0 * (1 + Route.KEEP_MARGIN) then weak[#weak + 1] = { u = e.u, r = r0, m = m } end
         end
       end
@@ -4191,7 +4421,7 @@ function Route.Select(stops, here, opts)
         local before, snap, touched = rateWithin(), snapshot(), {}
         for _, u in ipairs(cand.units) do touched[#touched + 1] = { u = u, chosen = u.chosen, ratio = u.ratio, blocked = u.blocked } end
         for _, w in ipairs(take) do touched[#touched + 1] = { u = w.u, chosen = w.u.chosen, ratio = w.u.ratio, blocked = w.u.blocked } end
-        cand.ratio = ratioOf(cand.xp, cand.added)
+        cand.ratio = ratioOf(XP.gain(route, cand.xp, cand.kill), cand.added)
         apply(ctx, route, cand)
         local names, gone = {}, {}
         for _, u in ipairs(cand.units) do for q in pairs(u.qs) do names[#names + 1] = q end end
@@ -4212,7 +4442,7 @@ function Route.Select(stops, here, opts)
       end
     end
   end
-  -- Then the best experience per minute until the horizon is full.
+  -- Then the best experience per minute while one passes the bar, up to the horizon.
   local function fill()
     while true do
       local c = best(choices(ctx, route, units, yield, within(horizon), allowedNow()), zoneChanges(route.seq, here), here)
@@ -4236,9 +4466,13 @@ function Route.Select(stops, here, opts)
       for _, q in ipairs(order) do
         local first = u.qs[q]
         local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
-          levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area }
+          levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0 }
         v.level = v.levels[1]
         for _, s in ipairs(v.stops) do
+          if s.kind == "objective" then
+            v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
+            if cont and s.cont and s.cont ~= cont then v.across = 1 end
+          end
           if s.guess then v.extraMinutes = (v.extraMinutes or 0) + s.guess end
           if s.afterTurnin then v.after = s.afterTurnin end
           if s.kind == "pickup" and type(s.split) == "table" then v.split = s.split end
@@ -4329,7 +4563,7 @@ function Route.Select(stops, here, opts)
         if not u.chosen then
           local seq, added = insertUnit(ctx, route.seq, u, 1, #route.seq + 1, here)
           if seq then
-            local c = { seq = seq, added = added, units = { u }, ratio = ratioOf(u.xp, added) }
+            local c = { seq = seq, added = added, units = { u }, ratio = ratioOf(XP.gain(route, u.xp, u.kill), added) }
             if c.ratio >= rate - 1e-9 and fits(c) and zoneChanges(seq, here) <= changes
               and (not pick or c.ratio > pick.ratio + 1e-9 or (abs(c.ratio - pick.ratio) <= 1e-9 and u.key < pick.units[1].key)) then
               pick = c
@@ -4342,7 +4576,8 @@ function Route.Select(stops, here, opts)
       route.seq = pick.seq
       u.chosen, u.ratio = true, pick.ratio
       route.extra = route.extra + (u.extraMinutes or 0)
-      route.xp = route.xp + (u.xp or 0)
+      route.reward, route.kill = route.reward + (u.xp or 0), route.kill + (u.kill or 0)
+      XP.set(route)
       route.minutes = seqMinutes(ctx, route.seq, here) + route.extra
       route.crossings = crossingsOf(route.seq, here)
       yield()
@@ -4408,7 +4643,7 @@ function Route.Select(stops, here, opts)
       if added >= Route.NEAR_PICKUP_MAX then break end
       if not e.u.chosen then
         local c = tryUnits(ctx, route, { e.u })
-        if c then c.ratio = ratioOf(e.u.xp, c.added) end
+        if c then c.ratio = ratioOf(XP.gain(route, e.u.xp, e.u.kill), c.added) end
         if c and stopsFit(c) and route.minutes + c.added <= horizon + 1e-9 and crossPays(c) then
           if fillWorth(c) then
             apply(ctx, route, c)
@@ -4416,14 +4651,63 @@ function Route.Select(stops, here, opts)
             added = added + 1
           else
             local fromYou = e.here ~= nil and e.here <= Route.NEAR_PICKUP
-            local rate = route.minutes > 0 and route.xp / route.minutes or 0
             for q in pairs(e.u.qs) do
-              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(rate), d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
+              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(barNow()), d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
             end
           end
         end
       end
     end
+  end
+  -- Reordered after the fill (orOpt): each area moved whole to where the
+  -- route takes the fewest minutes (a quest on the way goes with the area
+  -- before it), what has to come first kept first: a quest's earlier stops,
+  -- a group's pick-ups before its objectives, a follow-up after the hand-in
+  -- that opens it; and CROSS_MAX.
+  local reordered = 0
+  do
+    local byQ, groupPicks, byId, need, pos = {}, {}, {}, {}, {}
+    for _, s in ipairs(route.seq) do
+      byId[s.id] = s
+      byQ[s.q] = byQ[s.q] or {}
+      table.insert(byQ[s.q], s)
+      if s.group and s.kind == "pickup" then
+        groupPicks[s.group] = groupPicks[s.group] or {}
+        table.insert(groupPicks[s.group], s)
+      end
+    end
+    for _, s in ipairs(route.seq) do
+      local list = {}
+      for _, o in ipairs(byQ[s.q]) do if KIND_RANK[o.kind] < KIND_RANK[s.kind] then list[#list + 1] = o end end
+      if s.group and s.kind == "objective" then for _, o in ipairs(groupPicks[s.group] or {}) do list[#list + 1] = o end end
+      if s.afterTurnin and byId[s.afterTurnin] then list[#list + 1] = byId[s.afterTurnin] end
+      need[s] = list
+    end
+    local function ok(seq)
+      for i, s in ipairs(seq) do pos[s] = i end
+      for i, s in ipairs(seq) do
+        for _, o in ipairs(need[s]) do if pos[o] > i then return false end end
+      end
+      return true
+    end
+    local function areaOf(s)
+      local u = unitOfStop[s]
+      return u and not u.onWay and u.area or nil
+    end
+    local seq, moves = Route.OrOpt(ctx, route.seq, here, areaOf, ok, yield)
+    if moves > 0 then
+      route.seq = seq
+      local order, seen = {}, {}
+      for _, s in ipairs(seq) do
+        local a = areaOf(s)
+        if a and not seen[a] then seen[a] = true; order[#order + 1] = a end
+      end
+      for _, a in ipairs(route.areas) do if not seen[a] then order[#order + 1] = a end end
+      route.areas = order
+      route.minutes = seqMinutes(ctx, route.seq, here) + route.extra
+      route.crossings = crossingsOf(route.seq, here)
+    end
+    reordered = moves
   end
   -- What is kept, with each area's place in the order (a quest on the
   -- way: the place of the stop before it, never before its quest's earlier
@@ -4460,12 +4744,21 @@ function Route.Select(stops, here, opts)
     end
     return bestS
   end
-  -- A complete quest handed in close to a stop kept: with that stop.
+  -- A complete quest handed in close to a stop kept: with that stop, when
+  -- it gives experience and the minutes it adds (where it costs the least
+  -- in the route) pass the bar, within the horizon.
   for _, u in ipairs(units) do
     local s = u.stops[1]
-    if #u.stops == 1 and s.kind == "turnin" and s.complete and not keep[s.id] then
+    if #u.stops == 1 and s.kind == "turnin" and s.complete and not keep[s.id] and (num(s.xp) or 0) > 0 and not u.blocked then
       local near = nearestKept(s, Route.NEAR_TURNIN)
-      if near then
+      local seq, added
+      if near then seq, added = insertUnit(ctx, route.seq, u, 1, #route.seq + 1, here) end
+      if seq and route.minutes + added <= horizon + 1e-9 and ratioOf(XP.gain(route, u.xp, 0), added) >= barNow() - 1e-9 then
+        route.seq = seq
+        u.chosen, u.ratio = true, ratioOf(u.xp, added)
+        route.reward = route.reward + (u.xp or 0)
+        XP.set(route)
+        route.minutes = seqMinutes(ctx, route.seq, here) + route.extra
         keep[s.id] = true
         count = count + 1
         block[s.id] = block[near.id]
@@ -4576,7 +4869,8 @@ function Route.Select(stops, here, opts)
     end
   end
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
-    green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft }
+    green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft, reordered = reordered, xp = route.xp, killXp = route.kill,
+    floor = floorRate }
 end
 
 local function count(set)
@@ -5056,10 +5350,11 @@ end
 -- The last plan's order, for a plan that keeps it (the character still on
 -- its way): the stops of `stops` in the order of the last plan's steps still
 -- to do (oldSteps), each new stop put in where it adds the least travel,
--- after what it needs and before what needs it; then the way between them,
--- as in the local order. nil when that order does not hold (a stop before
--- what it needs, a stop with no place before a placed one), and the local
--- order is used instead; else the steps.
+-- after what it needs and before what needs it; then each block's run moved
+-- whole where it saves the most minutes (orOpt, as a new plan is); then the
+-- way between them, as in the local order. nil when that order does not
+-- hold (a stop before what it needs, a stop with no place before a placed
+-- one), and the local order is used instead; else the steps.
 function Route.KeptOrder(stops, oldSteps, start, flights, opts)
   opts = opts or {}
   if type(oldSteps) ~= "table" then return nil end
@@ -5100,16 +5395,25 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
     end
     table.insert(seq, bestK, s)
   end
-  local done, unplacedSeen = {}, false
-  for _, s in ipairs(seq) do
-    for _, id in ipairs(prereq(s)) do if not done[id] then return nil end end
-    if placed(s) then
-      if unplacedSeen then return nil end
-    else
-      unplacedSeen = true
+  -- Does an order hold: each stop after what it needs, no stop with a
+  -- place after one with none?
+  local function holds(list)
+    local done, unplacedSeen = {}, false
+    for _, s in ipairs(list) do
+      for _, id in ipairs(prereq(s)) do if byId[id] and not done[id] then return false end end
+      if placed(s) then
+        if unplacedSeen then return false end
+      else
+        unplacedSeen = true
+      end
+      done[s.id] = true
     end
-    done[s.id] = true
+    return true
   end
+  if not holds(seq) then return nil end
+  -- Reordered as a new plan is (Route.Select's orOpt): each block's run
+  -- moved whole to where the route takes the fewest minutes.
+  seq = Route.OrOpt(ctx, seq, start, function(s) return s.block end, holds)
   return stepsFor(seq, start, flights, ctx, opts.hearthUsed)
 end
 
@@ -5756,7 +6060,7 @@ end
 -- "Changed since the last plan: added Bluff Errand (picked up by you);
 -- dropped Oasis (handed in)." or nil (CHANGED_NAMED of each at most).
 Route.CHANGED_NAMED = 4
-local CHANGE_WHY = { picked = "ROUTE_WHY_PICKED", opened = "ROUTE_WHY_OPENED", better = "ROUTE_WHY_BETTER", room = "ROUTE_WHY_ROOM",
+Route.CHANGE_WHY = { picked = "ROUTE_WHY_PICKED", opened = "ROUTE_WHY_OPENED", better = "ROUTE_WHY_BETTER", room = "ROUTE_WHY_ROOM",
   handed = "ROUTE_WHY_HANDED", horizon = "ROUTE_WHY_HORIZON", low = "ROUTE_WHY_LOW" }
 function Route.ChangedText(r)
   local c = r and r.changed
@@ -5766,7 +6070,7 @@ function Route.ChangedText(r)
     local parts = {}
     for i, e in ipairs(items) do
       if i > Route.CHANGED_NAMED then parts[#parts + 1] = string.format(L.ROUTE_AND_MORE, #items - Route.CHANGED_NAMED) break end
-      parts[#parts + 1] = string.format("%s (%s)", tostring(e.title or ("#" .. tostring(e.q))), L[CHANGE_WHY[e.why] or "ROUTE_WHY_ROOM"])
+      parts[#parts + 1] = string.format("%s (%s)", tostring(e.title or ("#" .. tostring(e.q))), L[Route.CHANGE_WHY[e.why] or "ROUTE_WHY_ROOM"])
     end
     return string.format(L[key], table.concat(parts, ", "))
   end
@@ -5951,7 +6255,15 @@ function Route:NewPlan(built, yield, opts)
   local at = opts.at or Route.Here()
   local flights = Route.KnownFlights(at)
   local needs = built.needs or {}
-  local speed, riding = Route.Speed()
+  -- What real play taught (Route.Calibration): the work factor goes into
+  -- every objective's minutes (Route.SetMinutes), the ground factor into
+  -- the ground speed the plan is worked out at (and the app is sent).
+  local calib = Route.Calibration()
+  local speedRaw, riding = Route.Speed()
+  local speed = speedRaw / calib.ground
+  -- The floor every choice passes (Route.Floor), with the rested pool.
+  local rested = Route.Rested()
+  local floorRate = Route.Floor(built.level, calib.work, rested)
   local hearth = Route.Hearth()
   local crossings = Route.Crossings()
   local byId = {}
@@ -5972,7 +6284,11 @@ function Route:NewPlan(built, yield, opts)
   if notes and not steer and not opts.dryRun then self.lastBuilt = { built = copyBuilt(built) } else self.lastBuilt = nil end
   local steerOut, steerWhy = {}, {}
   if steer then built.stops, steerOut, steerWhy = Route.SteerStops(built.stops, needs, steer, built.logQuests) end
-  local horizon = steer and num(steer.horizonMinutes) or Route.HORIZON_MINUTES
+  -- The plan's length: PLAN_MAX_MINUTES at most, PLAN_MIN_MINUTES before
+  -- the floor is in full; the steer's play time, when it sets one, for both
+  -- (the least no more than it).
+  local horizon = steer and num(steer.horizonMinutes) or Route.PLAN_MAX_MINUTES
+  local minMinutes = math.min(Route.PLAN_MIN_MINUTES, horizon)
   -- First, the plan without any group: the quests to pick up it makes on
   -- their own worth keep their group whatever the distance, and its stops
   -- count as on the way for the others (Route.FindGroups).
@@ -5981,9 +6297,9 @@ function Route:NewPlan(built, yield, opts)
   local anyway, onWay = {}, {}
   if next(needs) then
     local work = Route.WithWork(Route.PlanWork(plain, needs), at, ctx)
-    Route.SetMinutes(work, needs, speed)
+    Route.SetMinutes(work, needs, speedRaw, calib.work, built.level)
     local first = Route.Select(work, at, { flights = flights, level = built.level, yield = yield, speed = speed, prev = prev, hearth = hearth,
-      needs = needs, horizon = horizon })
+      needs = needs, horizon = horizon, minMinutes = minMinutes, floor = floorRate, rested = rested })
     for _, s in ipairs(first) do
       if s.kind == "pickup" then anyway[s.q] = true end
       if placed(s) then onWay[#onWay + 1] = s end
@@ -5999,7 +6315,7 @@ function Route:NewPlan(built, yield, opts)
   -- A quest to pick up only with its work (the owner's rule: Route.WithWork).
   local noWork
   offered, noWork = Route.WithWork(offered, at, ctx)
-  Route.SetMinutes(offered, needs, speed)
+  Route.SetMinutes(offered, needs, speedRaw, calib.work, built.level)
   yield()
   local outlook = Route.Outlook(offered, at, flights, nil, built.level, hearth)
   -- Still on the last plan's way: the next stop is no more than
@@ -6015,13 +6331,14 @@ function Route:NewPlan(built, yield, opts)
   -- Select marks the stops it keeps, so the plan used is the one chosen last.
   local function choose(withPrev)
     local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level,
-      prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs, horizon = horizon })
+      prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs, horizon = horizon,
+      minMinutes = minMinutes, floor = floorRate, rested = rested })
     local orderOpts = { hearth = hearth, crossings = crossings, speed = speed }
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts)
     local byStop = {}
     for _, s in ipairs(k) do byStop[s.id] = s end
-    local rate = Route.XpPerHour(st, { stops = byStop, at = at, hearth = hearth, crossings = crossById }, ctx, horizon)
+    local rate = Route.XpPerHour(st, { stops = byStop, at = at, hearth = hearth, crossings = crossById, rested = rested }, ctx, horizon)
     return k, b, i, st, rate
   end
   -- The last plan holds unless a fresh plan, chosen without it, is worth
@@ -6129,7 +6446,12 @@ function Route:NewPlan(built, yield, opts)
     professionSkipped = built.professionSkipped,
     chainLeftOut = #chainLeft > 0 and chainLeft or nil,
     workLeftOut = #workLeft > 0 and workLeft or nil,
-    horizon = horizon, speed = speed, riding = riding,
+    -- (horizon: the plan's length, set below; horizonMax: what it could
+    -- take at most; speed: the ground speed calibrated, speedRaw: the
+    -- character's; calib: the factors in use; floor: the bar's floor,
+    -- experience per minute; rested: the rested pool then.)
+    horizon = horizon, horizonMax = horizon, minMinutes = minMinutes, speed = speed, speedRaw = speedRaw, riding = riding,
+    calib = { work = calib.work, ground = calib.ground }, floor = round1(floorRate), rested = rested > 0 and rested or nil,
     xpReal = Route.XpStart(),
     -- The steering this plan was made with (the notes, the steer when known).
     notes = notes, steer = steer, zoneNames = notes and zoneNameList() or nil,
@@ -6139,10 +6461,32 @@ function Route:NewPlan(built, yield, opts)
   -- picked up): what the next plan calls "picked up by you".
   r.planLog = {}
   for id in pairs(built.logQuests or {}) do r.planLog[id] = true end
-  -- The plan's minutes and experience, by the time model, on its own steps.
-  local minutes, xp = Route.OrderMinutes(r.steps, r, ctx, r.horizon)
-  r.minutes, r.xp = floor(minutes + 0.5), floor(xp + 0.5)
+  -- The plan's minutes and experience, by the time model, on its own
+  -- steps; the kill experience apart (rested included). The plan's horizon
+  -- from here on is its length and AI_WORSE more, the most it could take
+  -- at most: the AI's order is measured within it (Route:OnResult, the
+  -- app), so an order of the same stops up to AI_WORSE slower still
+  -- finishes them all, as the rate check allows.
+  local minutes, xp, _, kills = Route.OrderMinutes(r.steps, r, ctx, horizon)
+  r.minutes, r.xp, r.killXp = floor(minutes + 0.5), floor(xp + 0.5), floor((kills or 0) + 0.5)
+  r.horizon = math.min(horizon, math.max(1, math.ceil(minutes * (1 + Route.AI_WORSE) - 1e-9)))
   r.xpPerHour = Route.XpPerHour(r.steps, r, ctx, r.horizon)
+  -- Shorter than minMinutes: nothing else passed the floor (Route.ShortText
+  -- says so, with what the level limit leaves out).
+  if minutes < minMinutes - 1e-9 and floorRate >= 1 then
+    local cap = num(self:Option("levelCap")) or 0
+    local hard, nextUp = excluded.hard or 0, 0
+    for _, rel in pairs(built.hardRel or {}) do if cap > 0 and rel == cap + 1 then nextUp = nextUp + 1 end end
+    r.short = { minutes = r.minutes, floor = floor(floorRate + 0.5), cap = cap, hard = hard, nextUp = nextUp }
+  end
+  -- The quests to pick up this plan weighed and left out: a look on the way
+  -- never adds them back (Route:AddLooked).
+  local notKept = {}
+  for _, s in ipairs(offered) do
+    if s.kind == "pickup" and not stops[s.id] and num(s.q) then notKept[#notKept + 1] = s.q end
+  end
+  table.sort(notKept)
+  r.notKept = #notKept > 0 and notKept or nil
   -- The chains it predicts (Route:Build): each follow-up with the hand-in that opens it.
   local keptQ = {}
   for _, s in pairs(stops) do keptQ[s.q] = true end
@@ -6223,8 +6567,9 @@ function Route:RefillUnderSteer(r)
     local done = 0
     for _, st in ipairs(r.steps) do if st.state then done = done + 1 end end
     if done ~= done0 then return end
+    -- (Both over the order in use's horizon: like with like.)
     local keptRate = Route.HorizonRate(r)
-    local freshRate = Route.HorizonRate(fresh)
+    local freshRate = Route.HorizonRate(fresh, num(r.horizon))
     local check = { fresh = freshRate, kept = keptRate, source = r.source,
       ms = floor((debugprofilestop and debugprofilestop() or GetTime() * 1000) - startedAt + 0.5) }
     if freshRate <= keptRate * (1 + Route.REFILL_MARGIN) then
@@ -6252,11 +6597,12 @@ function Route:RefillUnderSteer(r)
   return true
 end
 
--- A plan's experience per hour over its whole horizon: the experience of
--- the quests it finishes within the horizon over the horizon's hours (an
--- order that takes less time than the horizon counts the rest as nothing).
-function Route.HorizonRate(r)
-  local horizon = num(r.horizon) or Route.HORIZON_MINUTES
+-- A plan's experience per hour over its whole horizon (r.horizon, or the
+-- one given, to rate two plans over the same): the experience of the quests
+-- it finishes within the horizon over the horizon's hours (an order that
+-- takes less time than the horizon counts the rest as nothing).
+function Route.HorizonRate(r, horizon)
+  horizon = num(horizon) or num(r.horizon) or Route.PLAN_MAX_MINUTES
   local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
   local _, _, inside = Route.OrderMinutes(r.steps, r, ctx, horizon)
   return floor((inside or 0) / horizon * 60 + 0.5)
@@ -6657,17 +7003,19 @@ function Route:RouteReason(r, id, rel)
   -- A giver close by whose quest was not worth the time (Route.Select's close-by pass).
   local nl = lb.nearLeft and lb.nearLeft[id]
   if nl then
-    return string.format("giver %d yd %s, but its work isn't worth the time: %d xp/min against the plan's %d", num(nl.d) or 0,
+    return string.format("giver %d yd %s, but its work isn't worth the time: %d xp/min against the bar of %d (the plan's, or the floor)", num(nl.d) or 0,
       nl.fromYou and "away" or "from a stop of the plan", floor((num(nl.ratio) or 0) + 0.5), floor((num(nl.rate) or 0) + 0.5))
   end
   if s.predicted then return "follow-up: its opener's hand-in is not in the plan" end
   local d = measured(at, s)
+  local most = num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES
   if d and d <= Route.NEAR_PICKUP and s.kind == "pickup" then
     return string.format("giver %d yd away, but its work does not fit the plan (%d minutes, %d stops; %d close by at most)", floor(d + 0.5),
-      Route.HORIZON_MINUTES, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX)
+      most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX)
   end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
-  return string.format("not in the %d minutes: worth less per minute (or past %d stops)", Route.HORIZON_MINUTES, Route.MAX_STOPS)
+  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, the floor %s xp/min or half the plan's (or past %d stops)",
+    most, tostring(floor((num(r.floor) or 0) + 0.5)), Route.MAX_STOPS)
 end
 
 -- Why a quest QuestHelp:Nearby finds available near the character never
@@ -6730,15 +7078,16 @@ function Route:NearbyLeftOut(r, built, at)
   return out
 end
 
--- When the continent runs dry: the plan fills less than DRY_SHARE of the
--- horizon, and another continent has more quests the plan does not reach
--- than the plan has. stops: the plan's candidates (each quest counts once,
--- only when none of its stops is in the plan); without them, the outlook's
--- summary entry. { continent, quests, toHandIn } or nil.
+-- When the continent runs dry: the plan is shorter than its least
+-- (r.minMinutes: PLAN_MIN_MINUTES, the steer's play time when less), and
+-- another continent has more quests the plan does not reach than the plan
+-- has. stops: the plan's candidates (each quest counts once, only when none
+-- of its stops is in the plan); without them, the outlook's summary entry.
+-- { continent, quests, toHandIn } or nil.
 function Route.ContinentElsewhere(r, stops)
   local quests = {}
   for _, s in pairs(r.stops or {}) do quests[s.q] = true end
-  if (num(r.minutes) or 0) >= (num(r.horizon) or Route.HORIZON_MINUTES) * Route.DRY_SHARE then return nil end
+  if (num(r.minutes) or 0) >= (num(r.minMinutes) or Route.PLAN_MIN_MINUTES) then return nil end
   local nq = 0
   for _ in pairs(quests) do nq = nq + 1 end
   if type(stops) == "table" then
@@ -6764,6 +7113,23 @@ function Route.ContinentElsewhere(r, stops)
     end
   end
   return nil
+end
+
+-- A plan shorter than its least (r.short, Route:NewPlan): "Planned 30 min:
+-- nothing else within your level limit beats about 260 XP/min (killing mobs
+-- here). Your limit (+1) leaves out 28 quests; 9 of them are at +2.", or
+-- nil. texts: the language's (ns.L when not given).
+function Route.ShortText(r, texts)
+  local e = r and r.short
+  if type(e) ~= "table" then return nil end
+  texts = texts or L
+  local cap = num(e.cap) or 0
+  local rate = Route.Thousands(num(e.floor) or 0)
+  local text = string.format(cap > 0 and texts.ROUTE_SHORT or texts.ROUTE_SHORT_ANY, num(e.minutes) or 0, rate)
+  if cap > 0 and (num(e.hard) or 0) > 0 then
+    text = text .. " " .. string.format(texts.ROUTE_SHORT_CAP, cap, e.hard, num(e.nextUp) or 0, cap + 1)
+  end
+  return text
 end
 
 -- "Most of what you have left is in Eastern Kingdoms: 18 quests, 5 to hand in", or nil.
@@ -7061,7 +7427,8 @@ function Route:Payload(r)
     zoneOutlook = Route.OutlookForAI(r.outlook),
     groups = groupsForAI(r),
     mostWorkElsewhere = r.elsewhereContinent,
-    horizonMinutes = r.horizon or Route.HORIZON_MINUTES,
+    -- (The plan's length: the AI's order is measured within it.)
+    horizonMinutes = r.horizon or Route.PLAN_MAX_MINUTES,
     planMinutes = r.minutes, planXp = r.xp, planXpPerHour = r.xpPerHour,
     travel = { yardsPerSecond = r.speed or Route.RUN_YPS, riding = r.riding, flightYardsPerSecond = Route.FLIGHT_YPS,
       flightFixedMinutes = Route.FLIGHT_FIXED_MIN, roadFactor = Route.ROAD_FACTOR, flyMinYards = Route.FLY_MIN,
@@ -7268,7 +7635,7 @@ function Route:OnResult(res)
   -- horizon: AI_WORSE less experience per hour (here, or by the app's same
   -- check) and the route's own order stays, saying why.
   local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
-  local horizon = r.horizon or Route.HORIZON_MINUTES
+  local horizon = r.horizon or Route.PLAN_MAX_MINUTES
   local own = {}
   for _, id in ipairs(r.localOrder or {}) do
     if r.stops[id] then own[#own + 1] = { kind = r.stops[id].kind, stop = id } end
@@ -7471,6 +7838,15 @@ function Route:Check()
     end
   end
   if #doneNow > 0 then
+    -- Each quest step checked off is timed for the calibration (Route.TimeCheckOff).
+    local firstQuest = true
+    for _, st in ipairs(doneNow) do
+      if st.stop and QUEST_KINDS[st.kind] then
+        local okTime, err = pcall(Route.TimeCheckOff, r, st, firstQuest)
+        if not okTime then self.lastError = tostring(err):sub(1, 120) end
+        firstQuest = false
+      end
+    end
     -- (Quest progress: play time counts again from now.)
     self:MarkActive()
     -- A quest step done ahead of the current one (which is still to do): the
@@ -7774,14 +8150,19 @@ end
 --     MOVE_YARDS since the last look, MOVE_GAP seconds after it at least.
 -- Never in combat or in an instance. A quest new to the plan (in no state:
 -- one skipped or gone is never added again, nor one whose hint was
--- dismissed), not in the log, within the options and the level limit (not a
--- green quest the option leaves to the on-the-way rule: Route.GREEN_FLOORS,
--- nor one above the limit: a plan takes those on the way), whose giver is
--- within LOOK_YARDS (measured) of the character, joins the route with its
--- work (its objective and hand-in, or the hand-in that is all its work:
--- never only its pick-up), its pick-up marked added on the way, nearest
--- first, LOOK_MAX per look, with a line in the chat; the route is then
--- re-sorted around the character. One look at a time, LOOK_GAP seconds
+-- dismissed, nor one the plan weighed and left out: r.notKept), not in the
+-- log, within the options and the level limit (not a green quest the option
+-- leaves to the on-the-way rule: Route.GREEN_FLOORS, nor one above the
+-- limit: a plan takes those on the way), whose giver is within LOOK_YARDS
+-- (measured) of the character, joins the route with its work (its
+-- objective and hand-in, or the hand-in that is all its work: never only
+-- its pick-up) when it is worth the time by the plan's own bar
+-- (Route.PlanBar: its experience, the creatures it kills included, over
+-- its work and the minutes it adds where each of its stops costs least
+-- among the steps still to do) and its hand-in is in a zone the route
+-- still goes to (or the character's); its pick-up marked added on the way,
+-- nearest first, LOOK_MAX per look, with a line in the chat; the route is
+-- then re-sorted around the character. One look at a time, LOOK_GAP seconds
 -- apart at least; hand-ins in a row share one look. The AI is not asked.
 Route.LOOK_DELAY = 2
 Route.LOOK_GAP = 10
@@ -7941,6 +8322,16 @@ local function say(msg)
   if print then pcall(print, "|cff66ccffForever AI:|r " .. msg) end
 end
 
+-- The bar a quest joining a plan passes (as Route.Select's): the floor
+-- (r.floor) and FILL_SHARE of the plan's experience per minute; for a plan
+-- shorter than its least, FLOOR_RELAX of the floor.
+function Route.PlanBar(r)
+  local floorRate = num(r and r.floor) or 0
+  local m = num(r and r.minutes) or 0
+  if m < (num(r and r.minMinutes) or Route.PLAN_MIN_MINUTES) then return Route.FLOOR_RELAX * floorRate end
+  return math.max(floorRate, Route.FILL_SHARE * (num(r.xp) or 0) / math.max(m, 0.5))
+end
+
 -- Adds the quests a look found (see above), each with its work, nearest
 -- first; then re-sorts the route around the character ("looked").
 function Route:AddLooked(r, rows)
@@ -7951,11 +8342,14 @@ function Route:AddLooked(r, rows)
   local greenBelow = num(self:Option("greenBelow")) or 0
   local here = Route.Here()
   local log = Route.Log()
+  -- (Weighed by the plan and left out: never added back by a look.)
+  local notKept = {}
+  for _, q in ipairs(type(r.notKept) == "table" and r.notKept or {}) do if num(q) then notKept[q] = true end end
   local found = {}
   for _, row in ipairs(rows) do
     local id = num(row.id)
     if id and not (r.stops["p" .. id] or r.stops["o" .. id] or r.stops["t" .. id]) and not log[id] and not completed(id)
-      and not (r.hintDismissed and r.hintDismissed[id]) then
+      and not (r.hintDismissed and r.hintDismissed[id]) and not notKept[id] then
       local why = leftOutWhy(row.kind, row.grey, opts, row.level, level)
       -- (An elite, group or dungeon quest, a green one below the option's
       -- floor, one above the level limit: only a plan takes it, on the way.)
@@ -7996,6 +8390,34 @@ function Route:AddLooked(r, rows)
   local cont = here.cont or (here.map and continentOf(here.map))
   if cont then conts[cont] = true end
   local function onRoute(x) return not (cont and x.cont and not conts[x.cont]) end
+  -- The steps still to do (their stops in order, for the minutes a quest
+  -- adds) and the zones the route still goes to (and the character's).
+  local ahead, aheadZones = {}, {}
+  for _, st in ipairs(r.steps) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    if s then
+      if placed(s) then ahead[#ahead + 1] = s end
+      if s.zone then aheadZones[s.zone] = true end
+    end
+  end
+  if here.zone then aheadZones[here.zone] = true end
+  local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {})
+  local bar = Route.PlanBar(r)
+  local calibWork = type(r.calib) == "table" and num(r.calib.work) or nil
+  -- Its worth by the plan's bar: its experience (the creatures it kills
+  -- doubled as far as the rested pool goes) over the minutes it adds.
+  local function worth(list, need)
+    Route.SetMinutes(list, { [list[1].q] = need }, num(r.speedRaw) or num(r.speed), calibWork, level)
+    local xp, kill = 0, 0
+    for _, x in ipairs(list) do
+      if x.kind == "pickup" then xp = num(x.xp) or 0 end
+      if x.kind == "objective" then kill = kill + (num(x.killXp) or 0) end
+    end
+    local gain = xp + kill + math.min(kill, Route.Rested())
+    local _, added = insertUnit(ctx, ahead, { stops = list }, 1, #ahead + 1, here)
+    if not added then return nil end
+    return gain / math.max(added, 0.5), added
+  end
   local function workOf(s)
     local ok, raw = pcall(ns.QuestHelp.Needs, ns.QuestHelp, { s.q })
     local need = ok and type(raw) == "table" and Route.NeedOf(raw[s.q]) or nil
@@ -8015,14 +8437,27 @@ function Route:AddLooked(r, rows)
         local isWork = x.kind == "objective" or x.handInOnly
         if not onRoute(x) or (isWork and not (x.zone and zones[x.zone])) then return nil end
         if r.steer and Route.SteerWhy(r.steer, x, s.q) then return nil end
+        -- (Its hand-in where the route still goes.)
+        if x.kind == "turnin" and not (x.zone and aheadZones[x.zone]) then return nil, "hand-in in " .. tostring(x.zone or "?") end
       end
+    end
+    local ratio, added = worth(list, need)
+    if not ratio then return nil end
+    if ratio < bar - 1e-9 then
+      return nil, string.format("%d xp/min over %.1f min, bar %d", floor(ratio + 0.5), added, floor(bar + 0.5))
     end
     return list
   end
   local added = 0
   for _, e in ipairs(found) do
     if added >= self.LOOK_MAX then break end
-    local list = ns.QuestHelp and ns.QuestHelp.Needs and workOf(e.s)
+    local list, notWorth
+    if ns.QuestHelp and ns.QuestHelp.Needs then list, notWorth = workOf(e.s) end
+    -- (Not worth the time, or handed in off the route: named in the diagnostics.)
+    if notWorth and r.looks and #(r.looks.refused or {}) < self.LOOK_KEPT then
+      r.looks.refused = r.looks.refused or {}
+      r.looks.refused[#r.looks.refused + 1] = e.s.id .. " " .. tostring(e.s.title) .. ": " .. notWorth
+    end
     if list and n + #list <= self.MAX_STOPS then
       for _, x in ipairs(list) do
         r.stops[x.id] = x
@@ -9771,6 +10206,8 @@ end
 function Route:MarkActive()
   self.activeAt = GetTime()
   self.quietPlayed = 0
+  -- (Quest progress counts for the calibration's tighter count too: Route:TrackCalib.)
+  self.calibPoke = true
 end
 
 -- Every second (and with the experience): adds the seconds since the last
@@ -9782,18 +10219,21 @@ function Route:TrackActive(t)
   local before = self.activeAt
   local onTaxi = UnitOnTaxi and safe(UnitOnTaxi, "player") and true or false
   local here = Route.Here()
+  -- (What the calibration's tighter count takes as something done: moving, fighting, experience.)
+  local acted = false
   if placed(here) then
     local p = self.activePlace
     if not p or dist(p, here) > Route.IDLE_YARDS then
-      if p then self.activeAt = t end
+      if p then self.activeAt = t; acted = true end
       self.activePlace = here
     end
   end
   local fighting = UnitAffectingCombat and safe(UnitAffectingCombat, "player") and true or false
   local xp, _, level = xpNow()
-  if xp and num(self.activeXp) and (xp ~= self.activeXp or level ~= self.activeLevel) then self.activeAt = t end
+  if xp and num(self.activeXp) and (xp ~= self.activeXp or level ~= self.activeLevel) then self.activeAt = t; acted = true end
   self.activeXp, self.activeLevel = xp, level
   local afk = UnitIsAFK and safe(UnitIsAFK, "player") and true or false
+  self:TrackCalib(acted or fighting, afk, onTaxi, here)
   -- (Back from AFK: counts again from now.)
   if self.wasAfk and not afk then self.activeAt = t end
   self.wasAfk = afk
@@ -9821,6 +10261,119 @@ function Route:TrackActive(t)
     a.sec = (num(a.sec) or 0) + gap
     if not fresh then self.quietPlayed = (num(self.quietPlayed) or 0) + gap end
   end
+end
+
+-- The calibration's own play time ----------------------------------------------------------
+-- The owner (2026-12-15): "AFK timing should be tight, if we base anything
+-- off of real XP calibrations" (their datos: 1,372 min played against 780
+-- idle: often away between quests). The play time above lets two minutes
+-- of quiet count as play; the calibration (Route.TimeCheckOff) counts by a
+-- tighter rule of its own, per character (routeCalib.play = { sec: seconds
+-- counted, afk, long, loads: how many times the AFK flag, a quiet stretch
+-- over CALIB_LONG_QUIET and a loading screen were seen; at }), every second
+-- (Route:TrackActive):
+--   - quiet: no moving beyond IDLE_YARDS, no fight, no experience, no quest
+--     progress, no spell cast and no loot opened (UNIT_SPELLCAST_SUCCEEDED,
+--     LOOT_OPENED: Route:CalibPoke). A quiet stretch that reaches
+--     CALIB_IDLE_AFTER is left out whole, not only past it; a shorter one
+--     counts once something is done;
+--   - the game's AFK flag: idle at once;
+--   - a vendor, the auction house, the bank, the mailbox or a trainer open
+--     (Route:CalibWindow; one left behind CALIB_WINDOW_YARDS away is shut):
+--     not quest work, not counted.
+-- A sample that holds the AFK flag, a quiet stretch over CALIB_LONG_QUIET (a
+-- likely half-AFK) or a loading screen is dropped whole. The pace and the
+-- experience per hour shown keep the play time above.
+Route.CALIB_IDLE_AFTER = 45
+Route.CALIB_LONG_QUIET = 180
+Route.CALIB_WINDOW_YARDS = 30
+
+function Route.CalibPlay()
+  local store = Route.CalibStore(true)
+  if not store then return nil end
+  if type(store.play) ~= "table" then store.play = { sec = 0, afk = 0, long = 0, loads = 0 } end
+  return store.play
+end
+
+-- A spell cast, a loot window opened, quest progress: something done.
+function Route:CalibPoke() self.calibPoke = true end
+
+-- A vendor's, the auction house's, the bank's, the mailbox's or a trainer's
+-- window opened (open) or closed.
+function Route:CalibWindow(kind, open)
+  self.calibWindows = self.calibWindows or {}
+  self.calibWindows[kind] = open and (Route.Here() or {}) or nil
+  -- (Opening one is something done: the quiet before it counts when short.)
+  local c = Route.CalibPlay()
+  if c then self:CalibResolve(c) end
+end
+
+-- A loading screen (a taxi, a boat, the hearthstone, an instance).
+function Route:CalibLoad()
+  local c = Route.CalibPlay()
+  if c then c.loads = (num(c.loads) or 0) + 1 end
+end
+
+-- Something done now: the quiet stretch before it counts when it was
+-- shorter than CALIB_IDLE_AFTER, else it was idle (whole).
+function Route:CalibResolve(c)
+  local q = num(self.calibQuiet) or 0
+  if q > 0 and q < Route.CALIB_IDLE_AFTER then c.sec = (num(c.sec) or 0) + q end
+  self.calibQuiet, self.calibLongSeen = 0, nil
+end
+
+-- Is one of those windows open (and the character still by it)?
+function Route:CalibWindowOpen(here)
+  local open = false
+  for kind, at in pairs(self.calibWindows or {}) do
+    if placed(at) and placed(here) and (measured(at, here) or 0) > Route.CALIB_WINDOW_YARDS then
+      self.calibWindows[kind] = nil
+    else
+      open = true
+    end
+  end
+  return open
+end
+
+-- Every second: the seconds since the last count, counted or left out.
+function Route:TrackCalib(acted, afk, onTaxi, here)
+  local c = Route.CalibPlay()
+  if not c then return end
+  local wall = now()
+  local gap = wall - (num(c.at) or wall)
+  c.at = wall
+  if self.calibPoke then acted, self.calibPoke = true, nil end
+  -- (Logged out, or a reload: neither.)
+  if gap <= 0 or gap > Route.ACTIVE_GAP then self.calibQuiet, self.calibLongSeen = 0, nil return end
+  if afk then
+    if not self.calibAfk then c.afk = (num(c.afk) or 0) + 1 end
+    self.calibAfk = true
+    self.calibQuiet, self.calibLongSeen = 0, nil
+    return
+  end
+  self.calibAfk = nil
+  if self:CalibWindowOpen(here) then
+    self:CalibResolve(c)
+    return
+  end
+  if acted or onTaxi then
+    self:CalibResolve(c)
+    c.sec = (num(c.sec) or 0) + gap
+  else
+    self.calibQuiet = (num(self.calibQuiet) or 0) + gap
+    if self.calibQuiet > Route.CALIB_LONG_QUIET and not self.calibLongSeen then
+      c.long = (num(c.long) or 0) + 1
+      self.calibLongSeen = true
+    end
+  end
+end
+
+-- The counts now, the check-off being something done: { sec, afk, long, loads }.
+function Route:CalibNow()
+  local c = Route.CalibPlay()
+  if not c then return nil end
+  self:CalibResolve(c)
+  return { sec = num(c.sec) or 0, afk = num(c.afk) or 0, long = num(c.long) or 0, loads = num(c.loads) or 0 }
 end
 
 -- The experience really gained since the plan was made (r.xpReal, kept
@@ -9994,6 +10547,174 @@ function Route.Pace(r)
     floor(model + 0.5), model > 0 and real / model or 0, skipped), lines
 end
 
+-- Calibration from real play -------------------------------------------------------------
+-- The time model's numbers are first guesses (KILL_MIN, the speeds,
+-- ROAD_FACTOR...): the pace showed work taking 1.8 times the model and the
+-- ground often less. So each quest step checked off is timed against the
+-- check-off before it (the character's, whatever the plan: routeCalib.last)
+-- as the pace does (the time played between the two, idle left out) and
+-- against the model's minutes for the way there and the work, as first
+-- guessed (nothing calibrated in them: r.speedRaw, s.wf), kept per character
+-- (routeCalib = { work = { { r, m } }, ground = { { r, m } } }, the last
+-- CALIB_KEPT of each):
+--   work: an objective (the way to it and its work), the model
+--     CALIB_MODEL_MIN minutes at least;
+--   ground: a pick-up or hand-in reached on foot or mounted, a way of
+--     CALIB_LEG_MIN minutes at least (a giver next to the last one says
+--     nothing of the speed).
+-- Not timed: a way flown (or one the model would fly), across the sea or by
+-- the hearthstone (flights are learned on their own: Route.LearnFlight), a
+-- gap over PACE_GAP_MIN, a step with no place. With CALIB_MIN samples or
+-- more, the median of real over model is a factor, within CALIB_FACTOR_MIN
+-- and CALIB_FACTOR_MAX: the work factor multiplies an objective's work
+-- (Route.WorkMinutes), the ground factor the ground's minutes (the plan's
+-- ground speed is divided by it: Route:NewPlan). /ia datos shows both.
+Route.CALIB_KEPT = 30
+Route.CALIB_MIN = 5
+Route.CALIB_FACTOR_MIN = 0.6
+Route.CALIB_FACTOR_MAX = 3
+Route.CALIB_LEG_MIN = 1
+Route.CALIB_MODEL_MIN = 1
+
+function Route.CalibStore(create)
+  local data = charData()
+  if type(data) ~= "table" then return nil end
+  if type(data.routeCalib) ~= "table" then
+    if not create then return nil end
+    data.routeCalib = {}
+  end
+  return data.routeCalib
+end
+
+-- The factors in use: { work, ground (1 until learned), nWork, nGround (the
+-- samples kept), workMedian, groundMedian (unclamped, nil until learned) }.
+function Route.Calibration()
+  local store = Route.CalibStore(false)
+  local out = { work = 1, ground = 1, nWork = 0, nGround = 0 }
+  for _, kind in ipairs({ "work", "ground" }) do
+    local ratios = {}
+    for _, e in ipairs(store and type(store[kind]) == "table" and store[kind] or {}) do
+      if type(e) == "table" and num(e.r) and num(e.m) and e.m > 0 then ratios[#ratios + 1] = e.r / e.m end
+    end
+    local n = #ratios
+    out[kind == "work" and "nWork" or "nGround"] = n
+    if n >= Route.CALIB_MIN then
+      local med = medianOf(ratios)
+      out[kind .. "Median"] = med
+      out[kind] = math.max(Route.CALIB_FACTOR_MIN, math.min(Route.CALIB_FACTOR_MAX, med))
+    end
+  end
+  return out
+end
+
+-- Keeps one sample (kind "work" or "ground": real and model minutes).
+function Route.NoteCalibration(kind, real, model)
+  if (kind ~= "work" and kind ~= "ground") or not (num(real) and num(model)) or model <= 0 or real < 0 then return end
+  local store = Route.CalibStore(true)
+  if not store then return end
+  store[kind] = type(store[kind]) == "table" and store[kind] or {}
+  local list = store[kind]
+  list[#list + 1] = { r = round1(real), m = round1(model) }
+  while #list > Route.CALIB_KEPT do table.remove(list, 1) end
+end
+
+-- A quest step just checked off (st, of plan r): timed against the last
+-- check-off (see above) by the calibration's own play time (Route:CalibNow:
+-- quiet stretches of CALIB_IDLE_AFTER, the AFK flag and vendors left out),
+-- then the last check-off from here on. `first`: the first quest step of
+-- this check (more checked off in the same second are not timed: nothing
+-- was played between them). A sample is dropped whole, and counted by why
+-- (routeCalib.dropped = { work = { [why] = n }, ground = ... }), when it
+-- holds the AFK flag ("afk"), a quiet stretch over CALIB_LONG_QUIET ("long
+-- quiet"), a loading screen ("loading screen"), a flight, a crossing or the
+-- hearthstone ("flight or crossing"), a gap over PACE_GAP_MIN ("gap"), or
+-- when its real minutes are under CALIB_OUT_LOW or over CALIB_OUT_HIGH times
+-- the model's ("outlier").
+Route.CALIB_OUT_LOW = 0.2
+Route.CALIB_OUT_HIGH = 5
+function Route.CalibDrop(store, kind, why)
+  store.dropped = type(store.dropped) == "table" and store.dropped or {}
+  store.dropped[kind] = type(store.dropped[kind]) == "table" and store.dropped[kind] or {}
+  store.dropped[kind][why] = (num(store.dropped[kind][why]) or 0) + 1
+end
+function Route.TimeCheckOff(r, st, first)
+  local store = Route.CalibStore(true)
+  local s = store and st and st.stop and r.stops and r.stops[st.stop]
+  if not s then return end
+  local last = type(store.last) == "table" and store.last or nil
+  local at, act, idle = num(st.doneAt) or now(), num(st.doneAct), num(st.doneIdle)
+  local counts = Route:CalibNow()
+  local here = placeOnly(s)
+  here.at, here.act, here.idle, here.calib = at, act, idle, counts
+  store.last = here
+  if not (first and last and placed(last) and placed(s) and num(last.at) and at > last.at) then return end
+  -- What it would be a sample of: an objective's work, or the ground to a
+  -- pick-up or hand-in (one next to the last check-off says nothing).
+  local ctx = Route.TimeContext(r.flights, num(r.speedRaw) or num(r.speed), nil, r.crossings or {})
+  local kind, model
+  local far = dist(last, s) >= FAR
+  local leg = far and 0 or legMinutes(ctx, last, s)
+  if s.kind == "objective" then
+    local work = stopMinutes(s) / (num(s.wf) or 1)
+    if leg + work >= Route.CALIB_MODEL_MIN then kind, model = "work", leg + work end
+  elseif (s.kind == "pickup" or s.kind == "turnin") and (far or leg >= Route.CALIB_LEG_MIN) then
+    kind, model = "ground", leg + stopMinutes(s)
+  end
+  if not kind then return end
+  -- (A flight, a crossing or the hearthstone between them: not ground or work.)
+  local moved = far or flownBetween(last.at, at) or Route.FlightOption(last, s, ctx.flights, ctx) ~= nil
+  for _, o in ipairs(r.steps or {}) do
+    if (o.kind == "fly" or o.kind == "cross" or o.kind == "hearth") and o.state == "done" and num(o.doneAt) and o.doneAt > last.at and o.doneAt <= at then
+      moved = true
+    end
+  end
+  if moved then Route.CalibDrop(store, kind, "flight or crossing") return end
+  if not (act and num(last.act) and act >= last.act) then return end
+  local idleSec = math.max(0, (idle or 0) - (num(last.idle) or 0))
+  if (at - last.at) - (act - last.act) - idleSec > Route.PACE_GAP_MIN * 60 then Route.CalibDrop(store, kind, "gap") return end
+  local before = type(last.calib) == "table" and last.calib or nil
+  if not (counts and before and num(before.sec)) then return end
+  if counts.afk > (num(before.afk) or 0) then Route.CalibDrop(store, kind, "afk") return end
+  if counts.long > (num(before.long) or 0) then Route.CalibDrop(store, kind, "long quiet") return end
+  if counts.loads > (num(before.loads) or 0) then Route.CalibDrop(store, kind, "loading screen") return end
+  local real = math.max(0, counts.sec - before.sec) / 60
+  if real < Route.CALIB_OUT_LOW * model or real > Route.CALIB_OUT_HIGH * model then Route.CalibDrop(store, kind, "outlier") return end
+  Route.NoteCalibration(kind, real, model)
+end
+
+-- "work 1.42 (12 samples kept; 3 dropped: 2 afk, 1 outlier), ground 0.71
+-- (8 samples kept)", "work 1.00 (3 samples kept, 5 needed), ground 1.00
+-- (none kept)" for /ia datos; a median outside the bounds is named.
+function Route.CalibrationText(c)
+  c = c or Route.Calibration()
+  local store = Route.CalibStore(false)
+  local dropped = store and type(store.dropped) == "table" and store.dropped or {}
+  local function part(kind, n, med)
+    local f = c[kind]
+    local text = string.format("%s %.2f (%s", kind, f, n == 0 and "none kept" or string.format("%d sample%s kept", n, n == 1 and "" or "s"))
+    if n > 0 and n < Route.CALIB_MIN then text = text .. string.format(", %d needed", Route.CALIB_MIN) end
+    if med and abs(med - f) > 1e-9 then text = text .. string.format(", median %.2f bounded", med) end
+    local whys, total = {}, 0
+    for why, k in pairs(type(dropped[kind]) == "table" and dropped[kind] or {}) do
+      if num(k) and k > 0 then whys[#whys + 1] = { why = why, n = k }; total = total + k end
+    end
+    if total > 0 then
+      table.sort(whys, function(a, b) if a.n ~= b.n then return a.n > b.n end return a.why < b.why end)
+      local parts = {}
+      for _, e in ipairs(whys) do parts[#parts + 1] = string.format("%d %s", e.n, e.why) end
+      text = text .. string.format("; %d dropped: %s", total, table.concat(parts, ", "))
+    end
+    return text .. ")"
+  end
+  local play = store and type(store.play) == "table" and store.play or nil
+  local text = part("work", c.nWork, c.workMedian) .. ", " .. part("ground", c.nGround, c.groundMedian)
+  if play then
+    text = text .. string.format("; its play time %d min (quiet over %d s, AFK and vendors left out)", floor((num(play.sec) or 0) / 60 + 0.5),
+      Route.CALIB_IDLE_AFTER)
+  end
+  return text
+end
+
 -- The next NEXT_STEPS steps still to do, one line each, for /ia datos:
 -- which stop pulls the route where. "5 objective 3821 Dreadmaul Rock,
 -- Badlands, block 1, on the way (above)", "6 fly 74 > 21", "7 travel Badlands".
@@ -10057,6 +10778,8 @@ function Route:Diagnostics()
   -- the quest levels the game showed (QuestHelp.NoteLevel).
   d.questXp = Route.QuestXpText()
   d.questLevels = string.format("%d from the game (account)", ns.QuestHelp and ns.QuestHelp.LevelsKnown and ns.QuestHelp.LevelsKnown() or 0)
+  -- The time model's factors learned from real play (Route.Calibration), with or without a plan.
+  d.calibration = Route.CalibrationText()
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)
@@ -10074,8 +10797,12 @@ function Route:Diagnostics()
   local played, idle = Route.PlayCounts()
   if played then d.playTime = string.format("%d min played, %d min idle%s", floor(played / 60 + 0.5), floor(idle / 60 + 0.5),
     self.idleNow and ", idle now" or "") end
-  -- The pace of the steps checked off against the model.
+  -- The pace of the steps checked off against the model, and what real play
+  -- taught the model (Route.Calibration): the factors now, and those this plan used.
   d.pace, d.paceSteps = Route.Pace(r)
+  if type(r.calib) == "table" then
+    d.calibrationInPlan = string.format("work %.2f, ground %.2f", num(r.calib.work) or 1, num(r.calib.ground) or 1)
+  end
   if #d.paceSteps == 0 then d.paceSteps = nil end
   local byKind, unplaced = {}, {}
   for _, s in pairs(r.stops) do
@@ -10151,19 +10878,28 @@ function Route:Diagnostics()
   for _, st in ipairs(r.steps) do
     local s = st.stop and r.stops[st.stop]
     if s and #first < 6 then
-      first[#first + 1] = string.format("%s %s xp/min (%s xp%s, %+d levels, %s min work)", s.id, s.value and string.format("%.1f", s.value) or "-",
-        tostring(s.xp or "?"), s.xpEst and " est." or "", s.rel or 0, num(s.minutes) and string.format("%.1f", s.minutes) or "?")
+      -- (An objective's kill experience apart from the quest's reward.)
+      first[#first + 1] = string.format("%s %s xp/min (%s xp%s%s, %+d levels, %s min work)", s.id, s.value and string.format("%.1f", s.value) or "-",
+        tostring(s.xp or "?"), s.xpEst and " est." or "", num(s.killXp) and string.format(", kills %d xp", s.killXp) or "", s.rel or 0,
+        num(s.minutes) and string.format("%.1f", s.minutes) or "?")
     end
   end
   d.plan.worth = first
-  -- The two hours: what the plan adds up to by the time model, how much of
-  -- the horizon it fills, the pool it was chosen from, the chains it
-  -- predicts, and what changed since the last plan.
+  -- The plan's length: what it adds up to by the time model (the quest
+  -- rewards and the kills apart), its least and most, the pool it was chosen
+  -- from, the chains it predicts, and what changed since the last plan.
   if num(r.minutes) then
     d.minutes = r.minutes
     d.xpPerHour = r.xpPerHour
-    d.horizonUsed = string.format("%d of %d min, %s xp, speed %s yd/s (riding %s)", r.minutes, r.horizon or Route.HORIZON_MINUTES,
-      tostring(r.xp or 0), tostring(r.speed or "?"), tostring(r.riding or 0))
+    local kills = num(r.killXp) or 0
+    d.horizonUsed = string.format("%d min (%d to %d), %s xp (quests %s, kills %s%s), speed %s yd/s (riding %s%s)", r.minutes,
+      num(r.minMinutes) or Route.PLAN_MIN_MINUTES, num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES,
+      tostring(r.xp or 0), tostring((num(r.xp) or 0) - kills), tostring(kills), num(r.rested) and string.format(", rested pool %d", r.rested) or "",
+      tostring(round1(num(r.speed)) or "?"), tostring(r.riding or 0), num(r.speedRaw) and num(r.speed) and abs(r.speedRaw - r.speed) > 1e-6
+        and string.format(", %s yd/s before the ground factor", tostring(round1(r.speedRaw))) or "")
+    -- The floor the plan's choices passed, and why it is short when it is.
+    if num(r.floor) then d.floor = string.format("%s xp/min (killing creatures where you stand)", tostring(floor(r.floor + 0.5))) end
+    if type(r.short) == "table" then d.short = Route.ShortText(r, ns.Locales and ns.Locales.en or L) end
   end
   if r.frames then d.planFrames = r.frames end
   if num(r.planSeconds) then d.planSeconds = r.planSeconds end
@@ -10268,6 +11004,7 @@ function Route:Diagnostics()
     for _, k in ipairs({ "turnin", "zone", "moved" }) do if r.looks[k] then by[#by + 1] = k .. " " .. r.looks[k] end end
     d.looks = string.format("%d looks%s, added %s", r.looks.n or 0, #by > 0 and (" (" .. table.concat(by, ", ") .. ")") or "",
       #r.looks.added > 0 and table.concat(r.looks.added, ", ") or "none")
+    if type(r.looks.refused) == "table" and #r.looks.refused > 0 then d.looksRefused = table.concat(r.looks.refused, "; ") end
   end
   d.nearbyLeftOut = r.nearbyLeftOut
   if r.elsewhereContinent then
@@ -10382,14 +11119,25 @@ end
 
 -- Events ----------------------------------------------------------------------------------
 
+-- The windows that are not quest work (Route:CalibWindow): { kind, open }.
+Route.CALIB_WINDOWS = { MERCHANT_SHOW = { "merchant", true }, MERCHANT_CLOSED = { "merchant", false },
+  AUCTION_HOUSE_SHOW = { "auction", true }, AUCTION_HOUSE_CLOSED = { "auction", false }, BANKFRAME_OPENED = { "bank", true },
+  BANKFRAME_CLOSED = { "bank", false }, MAIL_SHOW = { "mail", true }, MAIL_CLOSED = { "mail", false },
+  TRAINER_SHOW = { "trainer", true }, TRAINER_CLOSED = { "trainer", false } }
 local events = CreateFrame and CreateFrame("Frame")
 if events then
   for _, e in ipairs({ "PLAYER_LOGIN", "QUEST_ACCEPTED", "QUEST_TURNED_IN", "QUEST_REMOVED", "QUEST_LOG_UPDATE",
                        "PLAYER_LEVEL_UP", "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED_INDOORS",
                        "HEARTHSTONE_BOUND", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "USER_WAYPOINT_UPDATED",
                        "PLAYER_XP_UPDATE", "LOADING_SCREEN_ENABLED", "PLAYER_ENTERING_WORLD", "QUEST_WATCH_UPDATE",
-                       "UNIT_QUEST_LOG_CHANGED" }) do
+                       "UNIT_QUEST_LOG_CHANGED", "LOOT_OPENED",
+                       "MERCHANT_SHOW", "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BANKFRAME_OPENED",
+                       "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "TRAINER_SHOW", "TRAINER_CLOSED" }) do
     pcall(events.RegisterEvent, events, e)
+  end
+  -- (The player's own spells only, where the client can say so: every unit's otherwise.)
+  if not (type(events.RegisterUnitEvent) == "function" and pcall(events.RegisterUnitEvent, events, "UNIT_SPELLCAST_SUCCEEDED", "player")) then
+    pcall(events.RegisterEvent, events, "UNIT_SPELLCAST_SUCCEEDED")
   end
   local elapsed = 0
   events:SetScript("OnEvent", function(_, event, arg1, arg2)
@@ -10445,6 +11193,14 @@ if events then
       elseif event == "LOADING_SCREEN_ENABLED" or event == "PLAYER_ENTERING_WORLD" then
         -- (Across a loading screen the position jumps: no crossing seen.)
         Route:GroundReset()
+        -- (A loading screen: no calibration sample across it; the windows it closed.)
+        if event == "LOADING_SCREEN_ENABLED" then Route:CalibLoad() else Route.calibWindows = nil end
+      elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "LOOT_OPENED" then
+        -- (Something done, for the calibration's tighter count.)
+        if event == "LOOT_OPENED" or arg1 == "player" then Route:CalibPoke() end
+      elseif Route.CALIB_WINDOWS[event] then
+        -- A vendor, the auction house, the bank, the mailbox or a trainer: not quest work.
+        Route:CalibWindow(Route.CALIB_WINDOWS[event][1], Route.CALIB_WINDOWS[event][2])
       else
         -- (Control back: a flight may have landed, timed for the diagnostics.)
         if event == "PLAYER_CONTROL_GAINED" then Route:TaxiLanded() end

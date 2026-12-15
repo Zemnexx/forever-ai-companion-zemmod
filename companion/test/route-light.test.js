@@ -90,7 +90,7 @@ const KNOWN = `
 // Route.ZONE_CHANGE_MIN and before the plan stayed in its zone among close
 // choices: it is now a third hub for two quests and stays on the horizon, and
 // Oasis, in Tanaris, comes in instead.
-test('the owner\'s case: a full two-hour plan with Cuergo\'s Gold, the Tanaris pick-ups and Thunder Bluff, crossing flights', () => {
+test('the owner\'s case: a plan of about two hours with Cuergo\'s Gold, the Tanaris pick-ups and Thunder Bluff, crossing flights', () => {
   const out = json(KNOWN + `
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
@@ -103,11 +103,11 @@ test('the owner\'s case: a full two-hour plan with Cuergo\'s Gold, the Tanaris p
   }
   assert.ok(out.steps >= 10, String(out.steps));
   assert.ok(out.flights >= 2, 'the plan crosses flights to more than one hub');
-  // Full: most of the two hours, not past them.
-  assert.ok(out.minutes >= 100 && out.minutes <= 120.5, String(out.minutes));
+  // Long: more than 100 minutes of what passes the bar, within the plan's most (PLAN_MAX_MINUTES).
+  assert.ok(out.minutes >= 100 && out.minutes <= 180.5, String(out.minutes));
   assert.ok(out.xp > 30000, String(out.xp));
   assert.ok(out.frames > 0 && out.frames < 100, String(out.frames));
-  assert.match(out.used, /^\d+ of 120 min, \d+ xp/);
+  assert.match(out.used, /^\d+ min \(45 to 180\), \d+ xp \(quests \d+, kills \d+\)/);
   // Deadmire counts where its giver stands: Thunder Bluff has 3 quests in the plan; Dustwallow Marsh has none.
   assert.ok(out.outlook.some((l) => /^\d\. Thunder Bluff 45-50, 3 quests, .*higher, in route, \d+ xp\/h$/.test(l)), out.outlook.join('\n'));
   assert.ok(!out.outlook.some((l) => /Dustwallow/.test(l)), out.outlook.join('\n'));

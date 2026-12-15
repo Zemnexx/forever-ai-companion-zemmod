@@ -174,7 +174,8 @@ test('chains: a follow-up whose work has no place is not picked up (listed among
   assert.deepEqual(out.trace, [false, false, false]);
   assert.ok(out.left.includes('705 No Trace (48) after 700: no place for its work'), JSON.stringify(out.left));
   assert.deepEqual(out.word, [true, false, 'Runner'], 'predicted, with its hand-in as its work');
-  assert.match(out.kinds, /^turnin:t700,pickup:p706,.*turnin:t706/);
+  // (Picked up at the same giver right after the hand-in, Gettin' Buzzed or it first.)
+  assert.match(out.kinds, /^turnin:t700,(pickup:p701,)?pickup:p706,.*turnin:t706/);
 });
 
 test('chains: confirmed by the game after the hand-in, or dropped with a note (and what it opens with it), in both languages', () => {
@@ -319,7 +320,7 @@ const HUBS = `
   for i = 1, 6 do OFFER(1100 + i, "Gadgetzan Job " .. i, 1446, 48 + i, 32, 30) end
 `;
 
-test('the horizon: two poor quests near lose to six good ones a flight away; two hours hold both hubs; MAX_STOPS holds', () => {
+test('the horizon: two poor quests near lose to six good ones a flight away; a full plan holds the hub and leaves the poor ones; MAX_STOPS holds', () => {
   const run = (setup) => json(FLIGHTS + GREEN7 + setup + `
     local r = PLAN(true)
     local fly = false
@@ -332,7 +333,7 @@ test('the horizon: two poor quests near lose to six good ones a flight away; two
   // 50 minutes: room for one of the two; the hub a flight away is worth more.
   // (It was 45 before a flight was priced along a bent path and a zone change
   // cost Route.ZONE_CHANGE_MIN: the hub now takes about 48 minutes.)
-  const short = run('ns.Route.HORIZON_MINUTES = 50');
+  const short = run('ns.Route.PLAN_MAX_MINUTES = 50');
   // (In the order of the minutes from where the flight lands at Gadgetzan
   // (50, 30): Job 2 at (50, 32) first. By the straight line from Ashenvale,
   // Job 1 was first.)
@@ -340,16 +341,17 @@ test('the horizon: two poor quests near lose to six good ones a flight away; two
   assert.equal(short.fly, true);
   assert.ok(short.minutes <= 50.5, String(short.minutes));
   assert.match(short.outlook.find((l) => /Ashenvale/.test(l)), /^-\. Ashenvale .*here, \d+ xp\/h$/);
-  // Two hours: both, the second hub across a flight, within the horizon. The
-  // whole hub and at least one of the poor quests: once the plan is past
-  // Route.DRY_SHARE, the fill takes only what is worth Route.FILL_SHARE of its
-  // rate, and with the longer flight the second poor quest can fall short of it.
+  // As long as the plan may take (PLAN_MAX_MINUTES): the whole hub, and not
+  // the poor quests: past PLAN_MIN_MINUTES the fill takes only what is worth
+  // Route.FILL_SHARE of its rate, and theirs (green, in far corners, their
+  // creatures worth little) is far under it. (When plans filled two hours,
+  // at least one of them came in.)
   const full = run('');
   for (const id of [1101, 1102, 1103, 1104, 1105, 1106]) assert.ok(full.q.includes(id), `${id} in ${full.q.join()}`);
-  assert.ok(full.q.includes(1001) || full.q.includes(1002), full.q.join());
+  assert.ok(!full.q.includes(1001) && !full.q.includes(1002), full.q.join());
   assert.equal(full.fly, true);
-  assert.ok(full.minutes <= 120, String(full.minutes));
-  assert.match(full.used, /^\d+ of 120 min, \d+ xp, speed 7 yd\/s \(riding 0\)$/);
+  assert.ok(full.minutes <= 180, String(full.minutes));
+  assert.match(full.used, /^\d+ min \(45 to 180\), \d+ xp \(quests \d+, kills \d+\), speed 7\.0 yd\/s \(riding 0\)$/);
   assert.ok(full.perHour > 0);
   // A cap of 10 stops holds, whatever the horizon has room for.
   const capped = run('ns.Route.MAX_STOPS = 10');
@@ -380,6 +382,8 @@ test('value: a quest in the log and the same quest to pick up differ only by the
 
 test('the AI\'s order in the game: AI_WORSE less experience per hour and the route\'s own stays, saying so; a fair one is used', () => {
   const run = (locale) => json(FLIGHTS + GREEN7 + `
+    -- (The poor two in the plan too, no FILL_SHARE bar: the AI's order goes back and forth to them.)
+    ns.Route.FILL_SHARE = 0
     local r = PLAN(true)
     local before = KINDS(r)
     r.ai = { state = "asking", id = "ai1" }

@@ -164,7 +164,7 @@ test('the prompt states the rules, in the player\'s language', () => {
     /Before leaving a town or camp/,
     /prefer a flight between two known flight points/,
     /Never use it just to go back and hand quests in/,
-    /Plan about two hours of play/,
+    /Plan about "planMinutes" minutes of play \("horizonMinutes" at most\)/,
     /more than 20% less experience per hour within "horizonMinutes" than "localOrder" is not used/,
     /a "predicted" pick-up comes right after the turn-in in its "opensAfter"/,
     /Only one JSON object/,
@@ -250,7 +250,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.deepEqual(plan.localOrder[3], { kind: 'fly', from: 1, to: 2 });
   assert.equal(plan.level, 25);
   assert.equal(plan.at.zone, 'Ashenvale');
-  assert.equal(plan.horizonMinutes, 120);
+  // The plan's length and AI_WORSE (20%) more: what the AI's order is measured within.
+  assert.ok(Math.abs(plan.horizonMinutes - plan.planMinutes * 1.2) <= 1.2, `${plan.horizonMinutes} ${plan.planMinutes}`);
   assert.equal(plan.maxSteps, 60);
   assert.equal(plan.textSteps, 25);
   assert.equal(plan.travel.yardsPerSecond, 7);
@@ -434,9 +435,11 @@ test('a cut-off answer is recognized, asked once more for a shorter route, and l
   assert.match(unusedLine({ text: 'a\nb' }, 1), /ends with: a b$/);
 });
 
-test('the prompt asks for two hours, at most 60 steps, "why" and "how" for the first 25, and a "how" that invents nothing', () => {
+test('the prompt asks for the plan\'s length, at most 60 steps, "why" and "how" for the first 25, and a "how" that invents nothing', () => {
   const en = buildRouteSystem('en');
-  assert.match(en, /Plan about two hours of play \("horizonMinutes"\), at most 60 steps/);
+  assert.match(en, /Plan about "planMinutes" minutes of play \("horizonMinutes" at most\), at most 60 steps/);
+  assert.match(en, /The stops are already limited to the plan's length \(about "planMinutes" minutes of play\)/);
+  assert.doesNotMatch(en, /two hours/);
   assert.match(en, /Give "why" and "how" only for the first 25 steps/);
   assert.doesNotMatch(en, /one hour|an hour of play/);
   assert.match(en, /"why": 10 words at most/);

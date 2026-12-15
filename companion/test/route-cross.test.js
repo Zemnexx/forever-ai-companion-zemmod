@@ -446,8 +446,11 @@ test('the whole plan is weighed: a fresh plan far better than the kept one repla
 });
 
 test('the whole plan is weighed: a fresh plan about 10% better does not replace the last plan', () => {
-  // Less across the sea: the fresh plan crosses for about 12% more per hour.
-  const out = json(`for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.37); XP[8200 + i] = math.floor(XP[8200 + i] * 0.37) end` + LAST_PLAN + `
+  // Less across the sea: the fresh plan crosses for about 19% more per hour.
+  // (Plans of 80 minutes at most: the last plan's 53 leave no room for the
+  // crossing, so the plan that keeps them stays as it was.)
+  const out = json(`ns.Route.PLAN_MAX_MINUTES = 80
+    for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.5); XP[8200 + i] = math.floor(XP[8200 + i] * 0.5) end` + LAST_PLAN + `
     local a = { first = KINDS(old), oldRate = old.xpPerHour }
     local r = PLAN(true)
     a.rates, a.rate, a.cross, a.kinds = RATES, r.xpPerHour, COUNT(r, "cross"), KINDS(r)
@@ -487,9 +490,16 @@ test('an idle replan, five times over, gives the same steps and rate, with nothi
 
 // (The two swap tests below need the last plan full to the minute, as it was
 // made before a change of zone cost anything: ZONE_CHANGE_MIN is 0 there.
-// With it, the plan has room left and the fill takes either quest without a swap.)
+// With it, the plan has room left and the fill takes either quest without a
+// swap. And as plans were before the plan's length became a range: two
+// hours at most, PLAN_MAX_MINUTES 120, and the thin pool taken to the end
+// of them, FILL_SHARE 0; with today's bar the plan ends at about 51
+// minutes, with room for anything.)
+const FULL = `ns.Route.FILL_SHARE = 0
+  ns.Route.PLAN_MAX_MINUTES = 120
+`;
 test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2 for Errand 2, at the same spot', () => {
-  const out = json(`ns.Route.CROSSINGS = {}
+  const out = json(FULL + `ns.Route.CROSSINGS = {}
     ns.Route.ZONE_CHANGE_MIN = 0
     local old = PLAN(true)
     local swaps = {}
@@ -512,7 +522,7 @@ test('the swap loop goes past a candidate that cannot make room for the next one
   // Stranglethorn is the best new work, but no quest of the last plan is
   // weak enough to make its 37 minutes of room; a quest by Camp Mojache,
   // worth less, can.
-  const out = json('ns.Route.ZONE_CHANGE_MIN = 0\n' + LAST_PLAN + `
+  const out = json(FULL + 'ns.Route.ZONE_CHANGE_MIN = 0\n' + LAST_PLAN + `
     ns.Route.PLAN_MARGIN = 100
     for i = 1, 4 do XP[8100 + i] = XP[8100 + i] * 3; XP[8200 + i] = XP[8200 + i] * 3 end
     ADD_QUEST(8300, "Mojache Task", 1444, 0.5, 0.46, false, 47); XP[8300] = 2500
@@ -593,7 +603,7 @@ test('the fill: a far hand-in worth a small share of the plan\'s rate is not tak
   assert.match(es.changed, /Far Report \(rinde muy poco para el camino\)/);
 });
 
-test('the fill: a thin plan (under DRY_SHARE of the horizon) still takes whatever fits', () => {
+test('the fill: a plan under its least (PLAN_MIN_MINUTES) takes what passes the relaxed bar, FLOOR_RELAX of the floor (none here)', () => {
   const out = json(`
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ far = r.stops.t8400 ~= nil, minutes = r.minutes })`, {}, LOW(2));

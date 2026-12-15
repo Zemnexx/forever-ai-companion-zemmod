@@ -159,7 +159,7 @@ test('no quest waits: with Desolace close by, the not-started +2 quest here is i
   assert.doesNotMatch(out.left, /wait/);
 });
 
-test('a complete quest handed in close to a stop kept is always in the route, in that stop\'s block; farther, it is not', () => {
+test('a complete quest handed in close to a stop kept is in the route when it gives experience and its minutes pass the bar; a repeat worth nothing, or one worth too little, is not', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1446, 20, 20)
@@ -169,34 +169,32 @@ test('a complete quest handed in close to a stop kept is always in the route, in
       for k, v in pairs(extra or {}) do p[k] = v end
       return p
     end
-    -- A pick-up in Feralas (chosen, block 2); two complete quests handed in in Desolace (not chosen,
-    -- moved here next to Feralas), 1,000 yd and 1,697 yd from it; one in Thousand Needles 1,697 yd
+    -- A pick-up in Feralas worth the trip; complete quests handed in in Desolace (not chosen,
+    -- moved here next to Feralas): t2, 1,000 yd from it and worth 1,000; t5, beside t2, worth 5;
+    -- t6, beside t2, a repeat worth nothing; t4, 1,697 yd from it; t3 in Thousand Needles, 1,697 yd
     -- from the character.
     MAPS[1443].ox, MAPS[1443].oy = -7000, 15000
     local stops = {
-      s("p1", "pickup", 1444, 10, 10),
+      s("p1", "pickup", 1444, 10, 10, { xp = 10000 }),
       s("t2", "turnin", 1443, 50, 55, { complete = true }),
       s("t3", "turnin", 1441, 90, 90, { complete = true }),
       s("t4", "turnin", 1443, 65, 65, { complete = true }),
+      s("t5", "turnin", 1443, 50.5, 55, { complete = true, xp = 5 }),
+      s("t6", "turnin", 1443, 51, 55, { complete = true, xp = 0 }),
     }
     local outlook = {
       { name = "Tanaris", here = true, chosen = true, order = 1, mid = 45 },
       { name = "Feralas", chosen = true, order = 2, mid = 45, travel = 2000 },
     }
-    -- A horizon that fits the pick-up alone: the hand-in comes in by the rule, not for its worth.
-    local ctx = ns.Route.TimeContext({})
-    stops[1].xp = 100000
-    local horizon = ns.Route.LegMinutes(ctx, here, stops[1]) + ns.Route.PICKUP_MIN + ns.Route.GUESS_MIN + 1
-    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45, horizon = horizon })
+    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45, horizon = 120, minMinutes = 0, floor = 20 })
     local got = {}
     for _, k in ipairs(kept) do got[k.id] = k.block end
     RESULT = ns.Json.Encode({ got = got, d2 = math.floor(ns.Route.Distance(stops[1], stops[2])), d4 = math.floor(ns.Route.Distance(stops[1], stops[4])),
       d3 = math.floor(ns.Route.Distance(here, stops[3])) })`);
   assert.ok(out.d2 <= 1500 && out.d4 > 1500 && out.d3 > 1500, JSON.stringify(out));
-  // (t3 lies on the way to Feralas, so the plan may take it for its worth; the rule does not.)
   assert.ok(out.got.p1 && out.got.t2, JSON.stringify(out.got));
-  assert.equal(out.got.t4, undefined, '1,697 yd from the pick-up: not by the rule');
-  assert.equal(out.got.t2, out.got.p1, 'in the pick-up\'s block');
+  assert.equal(out.got.t5, undefined, 'worth 5 for its minutes: under the bar');
+  assert.equal(out.got.t6, undefined, 'worth nothing: never by the rule');
 });
 
 test('a quest in the log in a zone the route goes to is not held back as "far and worth little" by quest givers side by side', () => {

@@ -97,6 +97,8 @@ function RouteUI:ViewData()
   left[#left + 1] = Route.ChangedText(r)
   left[#left + 1] = Route.RefilledText(r)
   left[#left + 1] = Route.ChainDroppedText(r)
+  -- A plan shorter than its least: why (Route.ShortText).
+  left[#left + 1] = Route.ShortText(r)
   left[#left + 1] = Route.ContinentElsewhereText(r)
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route:ProfessionLeftText(r)

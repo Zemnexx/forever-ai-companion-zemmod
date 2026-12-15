@@ -2748,6 +2748,8 @@ end
 --   item "name", "npcDrops" and "objectDrops" (lists of ids): the creatures
 --     and objects an item comes from (QuestieDB's item entity, LibQuestieDB.Item
 --     or ItemDB; without it an item has no source and no place).
+--   npc "minLevel" and "maxLevel": the level of the creatures a target
+--     comes from (the route's kill experience).
 --   npc and object "name" and "spawns" = { [areaId] = { { x, y }, ... } } on
 --     the zone map (0-100), as questGiver reads them; negative points (an
 --     instance) are skipped. The quest's own zone (zoneOrSort) is read
@@ -2845,15 +2847,30 @@ local function addSource(t, spawns, step, home, rare)
   return addSpawns(t.clusters, spawns, step, home)
 end
 
+-- A creature's level in QuestieDB (the middle of its minLevel and maxLevel),
+-- or nil. The level of the first creature a target comes from that has one
+-- is the target's (t.level: the route's kill experience).
+local function npcLevel(db, npc)
+  local lo, hi = num(get(db.npc, npc, "minLevel")), num(get(db.npc, npc, "maxLevel"))
+  lo, hi = lo and lo > 0 and lo or nil, hi and hi > 0 and hi or nil
+  if lo and hi then return (lo + hi) / 2 end
+  return lo or hi
+end
+local function levelFrom(t, db, npc)
+  if not t.level then t.level = npcLevel(db, npc) end
+end
+
 -- One target: { key = "n123" / "o45" / "i678" / "e12" (a place to explore)
 -- / "x12:1" (a spot to use something at), name, kind = "kill" / "use" /
 -- "collect" / "explore", via = { keys of the creatures or objects it comes
 -- from }, viaNames, clusters, cut (its sources or spawn points were cut:
 -- NEED_SOURCES, NEED_POINTS), sources, rareSources, noSource (an item with
--- no source in the world) }. home: the quest's own zone, read first.
+-- no source in the world), level (the creatures': npcLevel) }. home: the
+-- quest's own zone, read first.
 local function creatureTarget(db, id, step, home)
   local t = { key = "n" .. id, name = nameOf(db.npc, id), kind = "kill", clusters = {} }
   if addSource(t, get(db.npc, id, "spawns"), step, home, rareRank(rankOf(db, id))) then t.cut = true end
+  levelFrom(t, db, id)
   return t
 end
 
@@ -2894,6 +2911,7 @@ local function itemTarget(db, id, step, home)
     local n = nameOf(s[1], s[3])
     if n then t.viaNames[#t.viaNames + 1] = n end
     if addSource(t, get(s[1], s[3], "spawns"), step, home, s[2] == "n" and rareRank(rankOf(db, s[3]))) then t.cut = true end
+    if s[2] == "n" then levelFrom(t, db, s[3]) end
   end
   -- An item QuestieDB knows with no source in the world: no creature or
   -- object drops it, no item holds it, no vendor sells it (Morrowgrain grows
@@ -2917,6 +2935,7 @@ local function creditTarget(db, entry, step, home)
     if i > QuestHelp.NEED_SOURCES then t.cut = true break end
     if s[3] ~= base then t.via[#t.via + 1] = "n" .. s[3] end
     if addSource(t, get(db.npc, s[3], "spawns"), step, home, rareRank(rankOf(db, s[3]))) then t.cut = true end
+    levelFrom(t, db, s[3])
   end
   return t
 end
@@ -3033,7 +3052,7 @@ local function keysOf(by)
 end
 
 -- What one quest needs: { targets = { { key, name, kind, via, viaNames, at
--- = { zone, x, y }, count, spawns, rare, noSource, cut, spot } }, areas = {
+-- = { zone, x, y }, count, spawns, rare, noSource, cut, spot, level } }, areas = {
 -- { zone, x, y, n } } (largest first), zone, next = the next quest of its
 -- chain and nextName, pre = its prerequisites, finisher = { name, at },
 -- enders = the keys of who takes it back ({ ["n123"] = true }), endsAtGiver

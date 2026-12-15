@@ -19,7 +19,7 @@ import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
-// Level 30 at (50, 50) in Ashenvale, two camps of four quests at level 32
+// Level 30 at (50, 50) in Ashenvale, two camps of four quests at level 32, one by the character, one 2,260 yd away
 // (as route-green.test.js). REP: the character's reputation values the game
 // gives (Timbermaw Hold 576 not among them: never met; its base, -3500,
 // from the game's tables). Furze (49001) and Ender (49002): Timbermaw Hold
@@ -36,7 +36,7 @@ const WORLD = `
     QUESTS[id].requiredLevel = level - 3
   end
   for i = 1, 4 do QUEST(3000 + i, "Camp " .. i, 32, 52, 50, 55, 50) end
-  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 32, 20, 20, 23, 20) end
+  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 32, 10, 10, 13, 10) end
   function IN_PLAN(r, q) return (r.stops["p" .. q] or r.stops["o" .. q] or r.stops["t" .. q]) ~= nil end
   REP = {}
   C_Reputation = {
@@ -48,6 +48,8 @@ const WORLD = `
   QUEST(4101, "Encroaching Corruption", 30, 51, 51, 53, 51, 414)
   QUEST(4102, "Deadwood Later", 33, 51, 49, 53, 49, 414)
   QUEST(4103, "Deadwood Green", 25, 52.5, 51, 55, 51, 414)
+  -- (Its creatures of the character's level, as QuestieDB gives them: their kills worth the plan's rate on the way.)
+  NPCS[50000 + 4103].minLevel, NPCS[50000 + 4103].maxLevel = 30, 30
   for _, id in ipairs({ 4101, 4102, 4103 }) do NPCS[40000 + id].name = "Furze" end
   -- 4104: two givers, Furze and a plain one; 4105: a giver of template 35 (a faction with no reputation).
   QUEST(4104, "Two Givers", 30, 51, 52, 53, 52)

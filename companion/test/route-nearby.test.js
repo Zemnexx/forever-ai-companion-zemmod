@@ -297,8 +297,8 @@ test('a quest giver right by the character: its quest goes in with its work when
   // Room for its pick-up but not its work: never only picked up.
   const full = run(2);
   assert.deepEqual(full.stops, [false, false, false]);
-  assert.equal(full.why, 'giver 80 yd away, but its work does not fit the plan (120 minutes, 2 stops; 8 close by at most)');
-  assert.deepEqual(full.nearby, ['p900 Next Door: giver 80 yd away, but its work does not fit the plan (120 minutes, 2 stops; 8 close by at most)']);
+  assert.equal(full.why, 'giver 80 yd away, but its work does not fit the plan (180 minutes, 2 stops; 8 close by at most)');
+  assert.deepEqual(full.nearby, ['p900 Next Door: giver 80 yd away, but its work does not fit the plan (180 minutes, 2 stops; 8 close by at most)']);
 });
 
 test('the planner: a quest giver close by brings its quest in whole when its work is worth the time; one whose work is across the zone does not', () => {
@@ -322,12 +322,11 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
       }
     end
     local function ids(kept) local out = {} for _, k in ipairs(kept) do out[#out + 1] = k.id end table.sort(out) return out end
-    -- (The fill's bar from the first quest on: a plan this short counts as thin, which takes whatever fits.)
-    ns.Route.DRY_SHARE = 0
+    -- (The fill's bar from the first quest on, minMinutes 0: under the plan's least, PLAN_MIN_MINUTES,
+    -- the bar is only FLOOR_RELAX of the floor, none here.)
     local list = stops()
-    local kept, _, info = ns.Route.Select(list, here, { level = 47 })
+    local kept, _, info = ns.Route.Select(list, here, { level = 47, minMinutes = 0 })
     local a = { kept = ids(kept), nearPick = list[3].nearPick or false, left = info.nearLeft[3] or false, left1 = info.nearLeft[1] or false }
-    ns.Route.DRY_SHARE = 0.5
     a.thin = ids(ns.Route.Select(stops(), here, { level = 47 }))
     RESULT = ns.Json.Encode(a)`);
   assert.deepEqual(out.kept, ['o1', 'o2', 'p1', 't1', 't2'], 'its work by its giver: in, whole');
@@ -337,14 +336,14 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
   assert.equal(out.left.fromYou, true);
   assert.equal(out.left.d, 40);
   assert.ok(out.left.ratio < 0.5 * out.left.rate, JSON.stringify(out.left));
-  // A thin plan takes whatever fits, as the fill does.
+  // A plan under its least with no floor takes whatever fits, as the fill does.
   assert.deepEqual(out.thin, ['o1', 'o2', 'o3', 'p1', 'p3', 't1', 't2', 't3']);
 });
 
 test('a quest giver right by the character whose work is across the zone is not worth the detour: left out, with why; with its work by the giver, it is in', () => {
   const run = (far) => json(`
     -- (The fill's bar from the first quest on: see above.)
-    ns.Route.DRY_SHARE = 0
+    ns.Route.PLAN_MIN_MINUTES = 0
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ stops = { r.stops.p900 ~= nil, r.stops.o900 ~= nil, r.stops.t900 ~= nil }, why = ns.Route:RouteReason(r, 900, 0) or false,
@@ -361,8 +360,9 @@ test('a quest giver right by the character whose work is across the zone is not 
   assert.deepEqual(near.nearby, []);
   const far = run(true);
   assert.deepEqual(far.stops, [false, false, false]);
-  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 234 xp/min against the plan\'s 889');
-  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 234 xp/min against the plan\'s 889']);
+  // (Kill experience counted on both sides; the bar: half the plan's 1,386 xp/min, FILL_SHARE.)
+  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 693 (the plan\'s, or the floor)');
+  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 693 (the plan\'s, or the floor)']);
 });
 
 test('on the way: a plan made in another zone gets the giver the character arrives at, once, in both languages', () => {

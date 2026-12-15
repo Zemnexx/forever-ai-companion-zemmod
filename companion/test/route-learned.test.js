@@ -88,14 +88,14 @@ test('a fresh plan between 10% and 25% better replaces the order under a new ste
     a.replaced, a.check, a.far = cur ~= r, cur.refillCheck or r.refillCheck, cur.stops.o3001 ~= nil
     a.margins = { ns.Route.REFILL_MARGIN, ns.Route.PLAN_MARGIN }
     RESULT = ns.Json.Encode(a)`, {}, WORLD(12, ashen, true));
-  // Three quests by the character: the far errand adds about 16%.
-  const between = run(3);
+  // Two quests by the character (their kills counted too): the far errand adds about 13%.
+  const between = run(2);
   assert.deepEqual(between.margins, [0.1, 0.25]);
   const gain = between.check.fresh / between.check.kept;
   assert.ok(gain > 1.10 && gain <= 1.25, String(gain));
   assert.equal(between.replaced, true);
   assert.equal(between.far, true, 'the time freed goes to the far errand');
-  // Six: the same errand adds about 8%.
+  // Six: the same errand adds about 4%.
   const under = run(6);
   const small = under.check.fresh / under.check.kept;
   assert.ok(small > 1 && small <= 1.10, String(small));

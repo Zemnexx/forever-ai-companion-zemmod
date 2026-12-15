@@ -487,6 +487,7 @@ test('diagnostics: /ia datos and /ia status say what the route is doing', () => 
 
 test('QuestieDB still building its index right after login: the route says so instead of "without QuestieDB"', () => {
   const out = JSON.parse(runLua(`
+    FLOOR_OFF()
     START()
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ questie = r.questie, text = ns.Route:SourceText(r), order = KINDS(r) })`, {}, ROUTE_FILES, ROUTE_PRELUDE));
@@ -509,7 +510,7 @@ const TWO_CONTINENTS = `
   for i = 1, 3 do ADD_QUEST(2500 + i, "Badlands Task " .. i, 1418, 0.5, 0.5) end
 `;
 
-test('two hours: this continent only, the plan within the horizon, MAX_STOPS and MAX_STEPS hold; the rest named in one line', () => {
+test('the plan: this continent only, within PLAN_MAX_MINUTES, MAX_STOPS and MAX_STEPS hold; the rest named in one line', () => {
   const out = json(TWO_CONTINENTS + `
     local r = PLAN(true)
     local zones, n = {}, 0
@@ -520,7 +521,7 @@ test('two hours: this continent only, the plan within the horizon, MAX_STOPS and
     local v = ns.RouteUI:ViewData()
     local a = { steps = #r.steps, stops = n, zones = list, minutes = r.minutes, t2301 = r.stops.t2301 ~= nil, t2101 = r.stops.t2101 ~= nil,
       beyond = ns.Route.BeyondText(r.beyond), leftOut = v.leftOut, notInRoute = ns.Route:Payload(r).notInRoute,
-      first = KINDS(r):match("^[^,]+,[^,]+,[^,]+,[^,]+"), max = { ns.Route.MAX_STOPS, ns.Route.MAX_STEPS, ns.Route.HORIZON_MINUTES } }
+      first = KINDS(r):match("^[^,]+,[^,]+,[^,]+,[^,]+"), max = { ns.Route.MAX_STOPS, ns.Route.MAX_STEPS, ns.Route.PLAN_MAX_MINUTES } }
     -- Tighter caps hold too.
     ns.Route.MAX_STOPS, ns.Route.MAX_STEPS = 20, 15
     local r2 = PLAN(true)
@@ -528,10 +529,10 @@ test('two hours: this continent only, the plan within the horizon, MAX_STOPS and
     for _ in pairs(r2.stops) do n2 = n2 + 1 end
     a.capped = { steps = #r2.steps, stops = n2 }
     RESULT = ns.Json.Encode(a)`);
-  assert.deepEqual(out.max, [55, 60, 120]);
+  assert.deepEqual(out.max, [55, 60, 180]);
   assert.ok(out.steps <= 60, String(out.steps));
   assert.ok(out.stops <= 55, String(out.stops));
-  assert.ok(out.minutes <= 121, String(out.minutes));
+  assert.ok(out.minutes <= 181, String(out.minutes));
   // Only Kalimdor: Thousand Needles (here) and Tanaris first.
   assert.ok(out.zones.includes('Tanaris') && out.zones.includes('Thousand Needles'), out.zones.join());
   assert.ok(!out.zones.some((z) => /Arathi|Badlands/.test(z)), out.zones.join());
@@ -539,7 +540,9 @@ test('two hours: this continent only, the plan within the horizon, MAX_STOPS and
   assert.equal(out.t2301, false);
   assert.equal(out.t2101, true);
   // With a zone change's cost and flights priced along bent paths, a quest close by can be left for the next route.
-  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, \d+ farther away in Feralas, Desolace(, \d+ nearby for the next route)?\.$/);
+  // (Past PLAN_MIN_MINUTES a choice is worth half the plan's rate or stays out, no thin-plan exemption:
+  // the Barrens and Ashenvale, worth far less after Tanaris, wait too.)
+  assert.match(out.beyond, /^Not in this route: 7 quests in Eastern Kingdoms, \d+ farther away in Feralas, (Ashenvale, )?Desolace( and \d+ more)?(, \d+ nearby for the next route)?\.$/);
   assert.match(out.leftOut, /Not in this route: 7 quests in Eastern Kingdoms/);
   assert.equal(out.notInRoute, out.beyond, 'the AI gets the same line');
   assert.equal(out.first, 'turnin:t2001,objective:o2002,turnin:t2002,travel:Tanaris');
@@ -1281,7 +1284,7 @@ test('the level limit\'s button cycles +1, +2, +3, any; the diagnostics show the
   assert.equal(out.cap, 2);
   assert.equal(out.hard, 2, 'the level 48 quest taken on the way (400 yd from an objective of the plan)');
   assert.ok(out.worth.length >= 3);
-  assert.match(out.worth[0], /^[opt]\d+ [\d.]+ xp\/min \(\d+ xp( est\.)?, [+-]\d+ levels, [\d.]+ min work\)$/);
+  assert.match(out.worth[0], /^[opt]\d+ [\d.]+ xp\/min \(\d+ xp( est\.)?(, kills \d+ xp)?, [+-]\d+ levels, [\d.]+ min work\)$/);
 });
 
 // Flights across zones: the owner's case. At Gadgetzan; the stop in Dustwallow Marsh; Camp
@@ -1366,7 +1369,7 @@ test('zones: lower-level content first (the owner\'s example), each zone finishe
 
 test('zones: a near rich zone comes before a far thin low-level one, which only fills what the horizon leaves', () => {
   const run = (minutes) => json(`
-    ${minutes ? `ns.Route.HORIZON_MINUTES = ${minutes}` : ''}
+    ${minutes ? `ns.Route.PLAN_MAX_MINUTES = ${minutes}` : ''}
     LEVEL = 45
     LOG = {}
     GO(1441, 0.9, 0.9, "Thousand Needles")

@@ -132,10 +132,11 @@ test('the request carries the notes (and the zones the steer may name), then the
 
 test('the steer is checked: a zone or quest not in the request is dropped and counted, the minutes bounded; the app checks it the same way', () => {
   const out = json(FLIGHTS + `
-    ns.Route:SetNotes("Avoid the Barrens and Atlantis, skip quest 2201, I have nine hours")
+    ns.Route:SetNotes("Avoid the Barrens and Atlantis, skip quest 2002, I have nine hours")
     local r = PLAN(true)
     local a = { payload = ns.Route:Payload(r) }
-    ANSWER(r, "ai1", { avoidZones = { "THE BARRENS", "Atlantis" }, onlyZones = { 42 }, avoidQuests = { 2201, "2202", 999 },
+    -- (The Needles' two, worth far less than half the plan's rate, are not in this plan: quests of the request are Ashenvale's and the Barrens'.)
+    ANSWER(r, "ai1", { avoidZones = { "THE BARRENS", "Atlantis" }, onlyZones = { 42 }, avoidQuests = { 2002, "2003", 999 },
       horizonMinutes = 540, applied = "Avoiding The Barrens, skipping one quest." }, "^%a21")
     a.steer = r.steer
     a.diag = ns.Route:Diagnostics().steer
@@ -143,23 +144,25 @@ test('the steer is checked: a zone or quest not in the request is dropped and co
     RESULT = ns.Json.Encode(a)`, {}, WORLD);
   assert.deepEqual(out.steer.avoidZones, ['The Barrens'], 'the request\'s spelling');
   assert.equal(out.steer.onlyZones, undefined);
-  assert.deepEqual(out.steer.avoidQuests, [2201, 2202]);
+  assert.deepEqual(out.steer.avoidQuests, [2002, 2003]);
   assert.equal(out.steer.horizonMinutes, 240);
   assert.equal(out.horizon, 240);
   assert.deepEqual(out.steer.dropped, ['avoidZones: Atlantis', 'onlyZones: 42', 'avoidQuests: 999', 'horizonMinutes: 540, bounded to 240']);
-  assert.match(out.diag, /^avoid zones: The Barrens; avoid quests: 2201, 2202; 240 min; applied: Avoiding The Barrens, skipping one quest\.; dropped: /);
+  assert.match(out.diag, /^avoid zones: The Barrens; avoid quests: 2002, 2003; 240 min; applied: Avoiding The Barrens, skipping one quest\.; dropped: /);
   // The app.
   const plan = out.payload;
   const stops = new Map(plan.stops.map((s) => [s.id, s]));
   const zones = new Map(plan.stops.map((s) => [s.zone.toLowerCase(), s.zone]));
-  const v = validateSteer({ steer: { avoidZones: ['THE BARRENS', 'Atlantis'], avoidQuests: [2201, 999], horizonMinutes: 5 } }, plan, stops, zones);
-  assert.deepEqual(v.steer, { avoidZones: ['The Barrens'], avoidQuests: [2201], horizonMinutes: 15 });
+  const v = validateSteer({ steer: { avoidZones: ['THE BARRENS', 'Atlantis'], avoidQuests: [2002, 999], horizonMinutes: 5 } }, plan, stops, zones);
+  assert.deepEqual(v.steer, { avoidZones: ['The Barrens'], avoidQuests: [2002], horizonMinutes: 15 });
   assert.deepEqual(v.dropped, ['avoidZones: Atlantis', 'avoidQuests: 999', 'horizonMinutes: 5, bounded to 15']);
   assert.equal(validateSteer({ steer: { avoidZones: ['The Barrens'] } }, { ...plan, playerNotes: undefined }, stops, zones), null, 'no notes, no steer');
 });
 
 test('the owner\'s case, "avoid Blasted Lands": the AI\'s order without that zone is compared with the route\'s own without it, not with the better unfiltered one', () => {
   const out = json(FLIGHTS + `
+    -- (All three zones in the plan, the Needles' poor two too, as the owner's plan had them: no FILL_SHARE bar.)
+    ns.Route.FILL_SHARE = 0
     ns.Route:SetNotes("Avoid the Barrens, it is contested")
     local r = PLAN(true)
     local a = { payload = ns.Route:Payload(r), rateBefore = r.xpPerHour }
@@ -211,6 +214,8 @@ test('the owner\'s case, "avoid Blasted Lands": the AI\'s order without that zon
 
 test('an AI order that is refused falls back to the route\'s own order without what the steer leaves out (the addon and the app)', () => {
   const out = json(FLIGHTS + `
+    -- (The Needles' two in the plan too: no FILL_SHARE bar.)
+    ns.Route.FILL_SHARE = 0
     ns.Route:SetNotes("Avoid the Barrens")
     local r = PLAN(true)
     local a = { payload = ns.Route:Payload(r) }

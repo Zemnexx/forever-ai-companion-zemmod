@@ -19,8 +19,10 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 // QUEST: a quest to pick up at (x, y), its creatures at (bx, by) and one
 // east (3 east of the giver by default), handed in at (ex, ey) (the giver
 // by default). Two camps of four quests at level 32: one by the character
-// (52, 50), one 1,800 yd away (20, 20), so the plan's experience per minute
-// pays for a walk and a green quest with no walk of its own can match it.
+// (52, 50), one 2,260 yd away (10, 10), so the plan's experience per minute
+// pays for a walk and a green quest with no walk of its own can match it
+// (its creatures, 5 below, give about half the kill experience of the
+// camps' 2 above).
 const WORLD = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
@@ -40,7 +42,7 @@ const WORLD = `
     QUESTS[id].requiredLevel = level - 3
   end
   for i = 1, 4 do QUEST(3000 + i, "Camp " .. i, 1440, 32, 52, 50) end
-  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 1440, 32, 20, 20) end
+  for i = 1, 4 do QUEST(3010 + i, "West Camp " .. i, 1440, 32, 10, 10) end
   function STEP_OF(r, id) for k, st in ipairs(r.steps) do if st.stop == id then return k end end end
   function IN_PLAN(r, q) return (r.stops["p" .. q] or r.stops["o" .. q] or r.stops["t" .. q]) ~= nil end
   function WAIT(seconds) RUN_FRAMES(math.floor(seconds / 0.016) + 1) end
@@ -158,6 +160,10 @@ test('option 6: a green 6 below is planned anywhere, one 7 below only on the way
 
 test('grey is unaffected: left out with "Grey quests" off and never counted green; with it on, planned like any other quest', () => {
   const run = (on) => json(`
+    -- (No worth bar, FILL_SHARE 0: a grey quest gives no kill experience and
+    -- little for itself; what is checked is that the option makes it a quest
+    -- like any other, not one only on the way.)
+    ns.Route.FILL_SHARE = 0
     ns.Route:SetOption("grey", ${on})
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ grey = IN_PLAN(r, 3201), greyOut = r.excluded.grey or 0, green = r.excluded.green or 0,

@@ -474,7 +474,7 @@ test('the tracker reads a pass as one piece of work, and the view has the hints 
 test('diagnostics: the groups, the pick-ups that came in through one, and what was left out of a group', () => {
   const out = json(`
     -- (An hour: no time for Feralas on its own worth.)
-    ns.Route.HORIZON_MINUTES = 60
+    ns.Route.PLAN_MAX_MINUTES = 60
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, FIREMANE + `
     -- Needs the same scouts, but its giver is in Feralas, far out of the way: only the group would
