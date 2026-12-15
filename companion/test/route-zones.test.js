@@ -25,11 +25,15 @@ const json = (script, globals, before) => JSON.parse(lua(script, globals, before
 // stand-in's maps, as the game's own path is close to straight: without it the
 // flight is priced as the straight line x Route.FLIGHT_BEND, Feralas comes
 // within Route.LEVEL_PREFER of Desolace, and Desolace, lower, is taken first.
+// Mounted, as the owner was (riding 75, 11 yd/s): on foot (the stand-in's 7
+// yd/s) a flight to Feralas and back first is the quicker order by half a
+// zone change's minutes.
 const OWNER = `
   FLIGHT_DATA = { build = "test", nodes = { [5] = { c = 1, f = 1 }, [9] = { c = 1, f = 1 } }, paths = { { 5, 9, 9635, 0 }, { 9, 5, 9635, 0 } } }
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
   LEVEL = 47
+  ns.Route.Speed = function() return 11, 75 end
   MAP, POS, ZONE, SUBZONE = 1446, { 0.2, 0.2 }, "Tanaris", ""
   -- What the quests in the log give at level 47 (the stand-in's own answer is 900 for every quest).
   GetQuestLogRewardXP = function(id) return ({ [10] = 5000, [5863] = 5500, [2605] = 5500, [7003] = 5000 })[id] or 900 end

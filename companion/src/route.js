@@ -43,6 +43,7 @@ export const STEER_LIST_MAX = 20;      // zones, quests, givers or titles in one
 export const STEER_NAME_MIN = 4;       // characters of a giver's name or a title in the steer at least (as Route.STEER_NAME_MIN)...
 export const STEER_NAME_MAX = 40;      // ...and at most: a longer one is cut, what is left still matches as a part (as Route.STEER_NAME_MAX)
 export const ELITE_EASY_BELOW = 4;     // an elite or group quest this many levels below the character is easy (as Route.ELITE_EASY_BELOW)
+export const FLIGHTS_SHOWN = 30;       // known flight points the AI is shown, the nearest the character, when the addon sends no "maxFlights" (as Route.MAX_FLIGHTS)
 
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
@@ -687,6 +688,17 @@ export function groundYards(a, b, tr) {
   return d * tr.noLinkFactor;
 }
 
+// Minutes on the ground for `onGround` yards along the ground's way whose
+// straight line is `straight` yards: at "yardsPerSecond" (the measured speed
+// over the ground factor the addon learned), never fewer than the straight
+// line takes at "straightYardsPerSecond" (the measured speed itself: a ride
+// can't beat the straight line), as Route.GroundMinutes.
+export function groundMinutes(onGround, straight, tr) {
+  const m = onGround / tr.yardsPerSecond;
+  const least = (Number.isFinite(straight) ? straight : 0) / tr.straightYardsPerSecond;
+  return Math.max(m, least) / 60;
+}
+
 // The addon's choice for a leg between two places on one continent
 // (Route.FlightOption): { fly: { fa, fb, minutes } when a flight is taken,
 // ground: the ground's minutes }. Every pair of known flight points fa
@@ -700,16 +712,18 @@ export function groundYards(a, b, tr) {
 // flyMinYards and the walks cutting it by flyCut (into another zone) or
 // flyCutSameZone (within one). Of the pairs taken, the quickest (the first
 // found of equal ones, in the addon's order). Zone changes are not part of it.
+// Every walk on the ground, and the ground itself, never quicker than its
+// straight line at the measured speed (groundMinutes).
 function flightChoice(a, b, flights, tr) {
   const d = yards(a, b);
   const g = tr.ground;
   let ground;
   if (g) {
     const gy = groundYards(a, b, tr);
-    ground = gy / tr.yardsPerSecond / 60;
+    ground = groundMinutes(gy, d, tr);
     if (gy < tr.flyMinYards) return { ground };
   } else {
-    ground = d * tr.roadFactor / tr.yardsPerSecond / 60;
+    ground = groundMinutes(d * tr.roadFactor, d, tr);
     if (!(d >= tr.flyMinYards)) return { ground };
   }
   const cut = a.zone && b.zone && a.zone !== b.zone ? tr.flyCut : tr.flyCutSameZone;
@@ -721,7 +735,8 @@ function flightChoice(a, b, flights, tr) {
   for (const fa of from) {
     for (const fb of to) {
       if (fa.f.id === fb.f.id) continue;
-      const walk = (g ? groundYards(a, fa.f, tr) + groundYards(fb.f, b, tr) : (fa.d + fb.d) * tr.roadFactor) / tr.yardsPerSecond / 60;
+      const walk = g ? groundMinutes(groundYards(a, fa.f, tr), fa.d, tr) + groundMinutes(groundYards(fb.f, b, tr), fb.d, tr)
+        : groundMinutes(fa.d * tr.roadFactor, fa.d, tr) + groundMinutes(fb.d * tr.roadFactor, fb.d, tr);
       const can = g ? walk + fixed < ground : fa.d + fb.d <= d * (1 - cut);
       // (The walks and the fixed cost alone no fewer than the best so far: not quicker.)
       if (!can || (best && walk + fixed >= best.minutes)) continue;
@@ -745,7 +760,8 @@ export function legMinutes(a, b, flights, tr, cross) {
 // a flight by the straight line and a change of zone at nothing; one that
 // does not send "ground" priced the ground at roadFactor everywhere; one
 // that does not send flightCandidates weighed only the known flight point
-// nearest each end.)
+// nearest each end; one that does not send straightYardsPerSecond priced the
+// ground at yardsPerSecond alone, the same speed for the straight line.)
 const TRAVEL_DEFAULTS = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: FLY_MIN,
   flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, crossWaitMinutes: 5, crossRideMinutes: 2,
@@ -760,6 +776,7 @@ export function travelModel(plan) {
   for (const [k, v] of Object.entries(plan?.travel || {})) {
     if (k !== 'flightTimes' && k !== 'ground' && Number.isFinite(Number(v)) && Number(v) > 0) tr[k] = Number(v);
   }
+  if (!(tr.straightYardsPerSecond > 0)) tr.straightYardsPerSecond = tr.yardsPerSecond;
   tr.ground = groundGraph(plan?.travel?.ground);
   tr.flightTimes = new Map();
   for (const e of list(plan?.travel?.flightTimes)) {
@@ -1221,6 +1238,20 @@ Steps, in order:
 // the check (checkPlan), which reads them from the plan itself.
 export const FLIGHT_TIMES_SHOWN = 110;
 
+// The `n` flight points of `flights` nearest the character (`at`; those on
+// another continent or with no place last, then by id), in their own order.
+export function nearestShown(flights, at, n) {
+  const all = list(flights);
+  if (all.length <= n) return all;
+  const ranked = all.map((f, i) => {
+    const d = f && at ? yards(at, f) : null;
+    return { i, id: Number(f?.id) || 0, d: d != null && Number.isFinite(d) ? d : Infinity };
+  });
+  ranked.sort((x, y) => (x.d !== y.d ? x.d - y.d : x.id - y.id));
+  const keep = new Set(ranked.slice(0, n).map((e) => e.i));
+  return all.filter((_, i) => keep.has(i));
+}
+
 export function buildRouteMessage(plan, character = {}) {
   const who = {
     name: character.name, level: character.level ?? plan.level, class: character.class, race: character.race, faction: character.faction,
@@ -1230,11 +1261,19 @@ export function buildRouteMessage(plan, character = {}) {
   // "flyCutSameZone", the rule without it, would only mislead.)
   let shown = plan;
   const tv = plan?.travel;
-  if (tv && typeof tv === 'object' && (tv.ground !== undefined || list(tv.flightTimes).length > FLIGHT_TIMES_SHOWN)) {
-    const { flightTimes, ground, ...travel } = tv;
+  if (tv && typeof tv === 'object' && (tv.ground !== undefined || tv.straightYardsPerSecond !== undefined
+    || list(tv.flightTimes).length > FLIGHT_TIMES_SHOWN)) {
+    const { flightTimes, ground, straightYardsPerSecond, ...travel } = tv;
     if (flightTimes !== undefined && list(flightTimes).length <= FLIGHT_TIMES_SHOWN) travel.flightTimes = flightTimes;
     if (groundGraph(ground)) { delete travel.flyCut; delete travel.flyCutSameZone; }
     shown = { ...plan, travel };
+  }
+  // (Every known flight point comes, for the check; the AI is shown the
+  // "maxFlights" nearest the character, in the order sent.)
+  if (plan?.maxFlights !== undefined || list(plan?.flights).length > FLIGHTS_SHOWN) {
+    const { maxFlights, ...rest } = shown;
+    shown = Array.isArray(plan?.flights)
+      ? { ...rest, flights: nearestShown(plan.flights, plan.at, Number(maxFlights) > 0 ? Number(maxFlights) : FLIGHTS_SHOWN) } : rest;
   }
   // (The player's own words: plain text, as long as the addon lets them be.)
   if (typeof plan?.playerNotes === 'string') shown = { ...shown, playerNotes: plainText(plan.playerNotes, 300) || undefined };

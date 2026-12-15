@@ -48,9 +48,9 @@ const HUBS = WORLD30 + `
   for i = 1, 6 do OFFER(1100 + i, "Gadgetzan Job " .. i, 1446, 48 + i, 32, 30) end
 `;
 // Splintertree Post to Gadgetzan by the game's paths: by way of the Crossroads
-// and Camp Taurajo, with 20 seconds of delay on the way, each leg after the
-// first FLIGHT_CHAIN_SAVING less (266.7 + 198 + 270 s: 734.7 s, 12.2 min; the
-// other way 12.3 min; where the straight line x FLIGHT_BEND would be 14.4 min).
+// and Camp Taurajo, with 20 seconds of delay on the way (266.7 + 220 + 300 s:
+// 786.7 s, 13.1 min, either way; where the straight line x FLIGHT_BEND would
+// be 14.4 min).
 const HUB_NETWORK = `
   FLIGHT_DATA = { build = "test", nodes = { [1] = { c = 1, f = 1 }, [2] = { c = 1, f = 1 }, [5] = { c = 1, f = 1 }, [6] = { c = 1, f = 1 } },
     paths = { { 1, 2, 8000, 0 }, { 2, 1, 8000, 0 }, { 2, 6, 6000, 20 }, { 6, 2, 6000, 20 }, { 6, 5, 9000, 0 }, { 5, 6, 9000, 0 } } }
@@ -210,11 +210,11 @@ test('flights by the game\'s paths: the quickest way through known flight points
   assert.equal(horde.bend, 1.36);
   // 6,000 yd at 30 yd/s: 200 s (in hundredths).
   assert.deepEqual(horde.known, [20000, 'path']);
-  // Through the Crossroads (known), 200 s, then 300 + 30 s of delay flown on (FLIGHT_CHAIN_SAVING: 90%, 297 s), not the
+  // Through the Crossroads (known), 200 s, then 300 + 30 s of delay flown on (FLIGHT_CHAIN_SAVING 0: 330 s), not the
   // shorter way through Sun Rock Retreat (not known).
-  assert.deepEqual(horde.twoHops, [49700, 'path']);
-  // Only through Sun Rock Retreat: the faction's flight point, assumed (100 s, then 200 s flown on: 180 s).
-  assert.deepEqual(horde.assumed, [28000, 'assumed']);
+  assert.deepEqual(horde.twoHops, [53000, 'path']);
+  // Only through Sun Rock Retreat: the faction's flight point, assumed (100 s, then 200 s flown on).
+  assert.deepEqual(horde.assumed, [30000, 'assumed']);
   // Through an Alliance flight point: not for the Horde. Not in the data, or no path that way: the straight line x FLIGHT_BEND.
   assert.deepEqual(horde.alliance, [horde.straight[0], 'straight']);
   assert.deepEqual(horde.notInData, [horde.straight[1], 'straight']);
@@ -223,13 +223,13 @@ test('flights by the game\'s paths: the quickest way through known flight points
   assert.equal(horde.nothing, 0);
   assert.equal(horde.cached, true);
   const alliance = run('Alliance');
-  // 50 s, then 50 s flown on (45 s).
-  assert.deepEqual(alliance.alliance, [9500, 'assumed']);
+  // 50 s, then 50 s flown on.
+  assert.deepEqual(alliance.alliance, [10000, 'assumed']);
   assert.deepEqual(alliance.assumed, [alliance.straight[3], 'straight']);
   // The faction unknown: any faction's flight points.
   const unknown = run('');
-  assert.deepEqual(unknown.assumed, [28000, 'assumed']);
-  assert.deepEqual(unknown.alliance, [9500, 'assumed']);
+  assert.deepEqual(unknown.assumed, [30000, 'assumed']);
+  assert.deepEqual(unknown.alliance, [10000, 'assumed']);
 });
 
 test('the time model: a leg into another zone costs ZONE_CHANGE_MIN, within one zone nothing; a flight leg is priced by its path', () => {
@@ -249,13 +249,13 @@ test('the time model: a leg into another zone costs ZONE_CHANGE_MIN, within one 
     local fly = math.floor(ns.Route.LegMinutes(fctx, from, to) * 1000 + 0.5)
     RESULT = ns.Json.Encode({ other = other, same = same, noZone = noZone, fly = fly, zoneMin = ns.Route.ZONE_CHANGE_MIN, prefer = ns.Route.ZONE_PREFER,
       fixed = ns.Route.FLIGHT_FIXED_MIN, yps = ns.Route.FLIGHT_YPS })`, {}, NETWORK);
-  assert.deepEqual([out.zoneMin, out.prefer, out.fixed, out.yps], [2, 0.25, 1, 30]);
-  // 700 yd x 1.2 at 7 yd/s: 2 min, and 2 more into another zone.
+  assert.deepEqual([out.zoneMin, out.prefer, out.fixed, out.yps], [0.5, 0.25, 0.3, 30]);
+  // 700 yd x 1.2 at 7 yd/s: 2 min, and half a minute more into another zone.
   assert.equal(out.same, 2000);
   assert.equal(out.noZone, 2000);
-  assert.equal(out.other, 4000);
-  // 200 yd x 1.2 on foot (0.571 min), 200 s along the path, the fixed minute, the zone change.
-  assert.equal(out.fly, Math.round((200 * 1.2 / 7 / 60 + 200 / 60 + 1 + 2) * 1000));
+  assert.equal(out.other, 2500);
+  // 200 yd x 1.2 on foot (0.571 min), 200 s along the path, the flight's fixed 0.3 min, the zone change.
+  assert.equal(out.fly, Math.round((200 * 1.2 / 7 / 60 + 200 / 60 + 0.3 + 0.5) * 1000));
 });
 
 // Route.ZONE_PREFER ---------------------------------------------------------------------
@@ -426,11 +426,11 @@ test('the app\'s time model agrees with the addon\'s, leg by leg: the flight by 
   const plan = out.payload;
   // The flights between the flight points the route weighs (the FLIGHT_CANDIDATES known ones nearest the character
   // and each stop: Splintertree Post, the Crossroads, Camp Taurajo, Gadgetzan), each way.
-  // (Each leg after the first FLIGHT_CHAIN_SAVING less: 12.2 min, and 12.3 the other way, whose last leg is the longer one.)
+  // (Each leg flown on in full, FLIGHT_CHAIN_SAVING 0: 13.1 min either way.)
   assert.equal(plan.travel.flightCandidates, 3);
-  assert.deepEqual(plan.travel.flightTimes, [[1, 2, 4.4], [1, 5, 12.2], [1, 6, 7.7], [2, 1, 4.4], [2, 5, 8.2], [2, 6, 3.7],
-    [5, 1, 12.3], [5, 2, 8.3], [5, 6, 5], [6, 1, 7.7], [6, 2, 3.7], [6, 5, 5]]);
-  assert.equal(plan.travel.zoneChangeMinutes, 2);
+  assert.deepEqual(plan.travel.flightTimes, [[1, 2, 4.4], [1, 5, 13.1], [1, 6, 8.1], [2, 1, 4.4], [2, 5, 8.7], [2, 6, 3.7],
+    [5, 1, 13.1], [5, 2, 8.7], [5, 6, 5], [6, 1, 8.1], [6, 2, 3.7], [6, 5, 5]]);
+  assert.equal(plan.travel.zoneChangeMinutes, 0.5);
   assert.equal(plan.travel.flightBend, 1.36);
   const tr = travelModel(plan);
   const stops = new Map(plan.stops.map((s) => [s.id, s]));

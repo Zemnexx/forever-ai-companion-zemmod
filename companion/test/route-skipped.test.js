@@ -86,8 +86,11 @@ test('un-skipping the step, or picking the quest up after all, ends the record; 
     -- Picked up after all: its record goes.
     ACCEPT(3002, "Camp 2", 32)
     a.accepted = RECORD(3002)
-    -- An objective skipped by hand: nothing recorded.
+    -- An objective skipped by hand: nothing recorded. (Worth more per
+    -- minute than the camps, so the plan takes it by its worth: the bar,
+    -- FILL_SHARE of the plan's, is not what this is about.)
     ADD_QUEST(3820, "Camp Duty", 1440, 0.51, 0.53, false, 30)
+    GetQuestLogRewardXP = function(id) return id == 3820 and 1800 or 900 end
     r = PLAN(true)
     ns.Route:Skip(STEP_OF(r, "o3820"))
     a.objective = RECORD(3820)

@@ -134,6 +134,10 @@ const FLOORS = `
 
 test('option 6: a green 6 below is planned anywhere, one 7 below only on the way; the zones ahead and "not in this route" follow the option', () => {
   const run = (below) => json(`
+    -- (The worth bar of the plans this was written for, FILL_SHARE 0.5: Six
+    -- Below, 600 yd off the camp at about 270 xp/min, passes half the plan's
+    -- 510 and not 0.75 of it. What is checked is the option, not the bar.)
+    ns.Route.FILL_SHARE = 0.5
     ns.Route:SetOption("greenBelow", ${below})
     local r = PLAN(true)
     local a = { six = IN_PLAN(r, 3106), seven = IN_PLAN(r, 3107), barrens = IN_PLAN(r, 3108), greens = r.greens, line = ns.Route:Diagnostics().onWay,

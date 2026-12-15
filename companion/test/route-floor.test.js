@@ -148,7 +148,7 @@ test('a plan\'s value counts the kills (rested: doubled as far as the pool goes)
   assert.ok(rested.value > plain.value);
 });
 
-test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the floor and half the plan\'s rate; nothing passes, the plan ends; PLAN_MAX_MINUTES holds', () => {
+test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the floor and FILL_SHARE (0.75) of the plan\'s rate; nothing passes, the plan ends; PLAN_MAX_MINUTES holds', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
@@ -168,7 +168,7 @@ test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the fl
     end
     local function ids(kept) local s = {} for _, k in ipairs(kept) do s[#s + 1] = k.id end table.sort(s) return table.concat(s, " ") end
     -- Quest 1: 2,000 in 10.5 minutes here (190 xp/min); quest 2: 400 for 800 yd and 5.5 minutes (about 60 xp/min).
-    local a = {}
+    local a = { share = ns.Route.FILL_SHARE }
     local _, _, i = ns.Route.Select(stops(), here, { level = 53, floor = 75 })
     a.relaxed = ids(ns.Route.Select(stops(), here, { level = 53, floor = 75 }))
     a.minutes = i.minutes
@@ -181,6 +181,7 @@ test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the fl
     local _, _, m = ns.Route.Select(many, here, { level = 53, floor = 75 })
     a.max = m.minutes
     RESULT = ns.Json.Encode(a)`);
+  assert.equal(out.share, 0.75);
   assert.equal(out.relaxed, 'o1 o2 t1 t2', 'under 45 minutes: 60 xp/min passes 0.6 of the floor of 75');
   assert.ok(out.minutes < 45, String(out.minutes));
   assert.equal(out.full, 'o1 t1', 'with the floor in full (minMinutes 0): out');
@@ -219,17 +220,21 @@ test('a plan shorter than 45 minutes says why, in the view and /ia datos, in bot
 });
 
 // The owner's measured pace: the work takes 1.8 x the model's minutes
-// (Route.Calibration, from five check-offs).
+// (Route.Calibration, from CALIB_MIN check-offs).
 const PACE = `
-  for i = 1, 5 do ns.Route.NoteCalibration("work", 18, 10) end
+  for i = 1, ns.Route.CALIB_MIN do ns.Route.NoteCalibration("work", 18, 10) end
 `;
 
-test('Review A\'s thin pool: with the pace learned, the floor ends the tour, and the plan is shorter, in fewer zones, worth more per hour; before, it is not cut short', () => {
-  const run = (floor, pace = PACE) => json(FLIGHTS + pace + `
+test('Review A\'s thin pool: with the pace learned, the floor ends the tour, and the plan is shorter, in fewer zones, worth more per hour; before, it is not cut short; past 45 minutes the bar ends it sooner still', () => {
+  // (The floor alone first: no share of the plan's experience per minute in
+  // the bar, FILL_SHARE 0; share null leaves the bar as it is.)
+  const run = (floor, pace = PACE, share = 0) => json(FLIGHTS + pace + `
     ${floor ? '' : 'FLOOR_OFF()'}
+    ${share === null ? '' : `ns.Route.FILL_SHARE = ${share}`}
     local r = PLAN(true)
     local path, changes = ns.Route.ZonePath(r)
-    RESULT = ns.Json.Encode({ minutes = r.minutes, changes = changes, path = path, q = QIDS(r), rate = r.xpPerHour, short = r.short and true or false })`,
+    RESULT = ns.Json.Encode({ minutes = r.minutes, changes = changes, path = path, q = QIDS(r), rate = r.xpPerHour, short = r.short and true or false,
+      why = ns.Route:RouteReason(r, 304, -1) or false })`,
   {}, WORLD + THIN);
   const off = run(false);
   const on = run(true);
@@ -244,6 +249,18 @@ test('Review A\'s thin pool: with the pace learned, the floor ends the tour, and
   const first = run(true, '');
   assert.equal(first.short, false);
   assert.ok(first.minutes >= on.minutes, `${first.minutes} against ${on.minutes}`);
+  // The bar as it is: past PLAN_MIN_MINUTES a choice worth 0.75 of the
+  // plan's experience per minute (FILL_SHARE), so the plan ends where only
+  // clearly poorer trips are left: no one-off a zone farther, the hub kept,
+  // and still 45 minutes.
+  const bar = run(true, PACE, null);
+  assert.ok(bar.changes < on.changes, `${bar.path} against ${on.path}`);
+  assert.ok(bar.rate > on.rate, `${bar.rate} against ${on.rate}`);
+  assert.ok(bar.minutes >= 45, String(bar.minutes));
+  assert.ok(bar.q.includes(102) && bar.q.includes(103), 'the hub by the character');
+  assert.equal(bar.short, false);
+  assert.equal(bar.q.includes(304), false);
+  assert.equal(bar.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, the floor 431 xp/min or 75% of the plan\'s (or past 55 stops)');
 });
 
 // Level 48 in the Barrens, 570 yd from the Ratchet dock (as route-cross.test.js).
@@ -299,10 +316,12 @@ const SOUTH = `
   OFFER(513, "Low C", 1445, 30, 40, 50); OFFER(514, "Low D", 1441, 40, 20, 49)
 `;
 
-test('the order after the fill: each area moved whole to where it saves the most minutes, so the plan does not come back to a zone it left', () => {
-  // (Everything that fits taken, no floor and no FILL_SHARE: the fill as it was.)
-  const run = (rounds) => json(FLIGHTS + `
+test('the order after the fill: each area moved whole to where it saves the most minutes, so the plan does not come back to a zone it left for nothing', () => {
+  // (Everything that fits taken, no floor and no FILL_SHARE: the fill as it was. A zone change priced at
+  // 2 minutes, as it was: the fill's order comes back to the Barrens; see below for half a minute.)
+  const run = (rounds, zoneMin = 2) => json(FLIGHTS + `
     FLOOR_OFF()
+    ns.Route.ZONE_CHANGE_MIN = ${zoneMin}
     ns.Route.FILL_SHARE = 0
     ns.Route.OR_OPT_ROUNDS = ${rounds}
     local moves = 0
@@ -324,6 +343,11 @@ test('the order after the fill: each area moved whole to where it saves the most
   assert.equal(revisits(on.path), false, on.path);
   assert.ok(on.minutes < off.minutes, `${on.minutes} against ${off.minutes}`);
   assert.ok(on.moves >= 1);
+  // At half a minute (Route.ZONE_CHANGE_MIN): back through the Barrens to the flight point, by Low A's
+  // quest, is the quicker way; the reorder never makes the plan longer.
+  const half = run(20, 0.5);
+  const fill = run(0, 0.5);
+  assert.ok(half.minutes <= fill.minutes, `${half.minutes} against ${fill.minutes}`);
 });
 
 test('a kept order is reordered the same way: a block that sits between two that belong together moves after them', () => {
@@ -346,6 +370,9 @@ test('a kept order is reordered the same way: a block that sits between two that
 
 test('the last plan\'s quests: one that no longer passes the floor is dropped (said so), and they are kept up to the plan\'s length, not a quarter past it', () => {
   const out = json(FLIGHTS + PACE + `
+    -- (The floor alone: no share of the plan's experience per minute in
+    -- the bar, FILL_SHARE 0, which would end the tour by itself.)
+    ns.Route.FILL_SHARE = 0
     -- First without the floor: the plan tours the thin pool.
     FLOOR_OFF()
     local r = PLAN(true)
@@ -369,6 +396,34 @@ test('the last plan\'s quests: one that no longer passes the floor is dropped (s
   assert.ok(out.capped <= 60.5, String(out.capped));
 });
 
+// Review A's four hubs: by the character, at the Crossroads, in Thousand
+// Needles and at Gadgetzan; the character's hub has a quest handed in at
+// Gadgetzan (Ashen to Gadgetzan), in the same group as the hub's three.
+const HUBS = `
+  for i = 1, 3 do OFFER(110 + i, "Ashen " .. i, 1440, 50 + i * 0.5, 50, 53) end
+  OFFER(120, "Ashen to Gadgetzan", 1440, 50.2, 50.4, 53, { finishedBy = { { 45120 } } })
+  NPCS[45120] = { name = "Gadgetzan ender", friendlyToFaction = "H", spawns = { [440] = { { 50, 30 } } } }
+  for i = 1, 4 do OFFER(130 + i, "Crossroads " .. i, 1413, 51 + i * 0.4, 31, 53) end
+  for i = 1, 4 do OFFER(150 + i, "Needles " .. i, 1441, 50 + i * 0.4, 50, 53) end
+  for i = 1, 4 do OFFER(160 + i, "Gadgetzan " .. i, 1446, 52 + i * 0.4, 32, 53) end
+`;
+
+test('the bar from plan to plan: the four hubs planned; the far hand-in it leaves out of a group stays out of the next plan, which keeps the group\'s other quests', () => {
+  const out = json(FLIGHTS + `
+    local r = PLAN(true)
+    local a = { first = QIDS(r), groups = {} }
+    for _, s in ipairs(ns.Route.lastBuild.stops) do if s.id == "p111" or s.id == "p120" then a.groups[s.id] = s.group or false end end
+    r = PLAN(true)
+    a.second, a.changed = QIDS(r), ns.Route.ChangedText(r) or false
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + HUBS);
+  for (const q of [111, 112, 113, 131, 132, 133, 134, 151, 152, 153, 154, 161, 162, 163, 164]) assert.ok(out.first.includes(q), `${q} in ${out.first.join()}`);
+  assert.equal(out.first.includes(120), false, 'its hand-in at Gadgetzan: worth less than the bar');
+  assert.ok(out.groups.p120 && out.groups.p120 === out.groups.p111, JSON.stringify(out.groups));
+  // (Kept whole, the group would bring it back: "added Ashen to Gadgetzan (room in the horizon)".)
+  assert.deepEqual(out.second, out.first);
+  assert.equal(out.changed, false);
+});
+
 // At the Crossroads: three quests of a camp in the log, by the character.
 // Around them, the quests a look could find (the pool left empty, POOL_MAX
 // 0, and the zone's quests not read for the plan, ROUTE_HERE 0, so the plan
@@ -388,7 +443,7 @@ test('looks on the way: a quest the plan left out is never added back; a new one
   const out = json(FLIGHTS + PACE + `
     ns.Route.POOL_MAX = 0
     ns.QuestHelp.ROUTE_HERE = 0
-    -- (The bar in full from the first quest on: the floor and half the plan's rate.)
+    -- (The bar in full from the first quest on: the floor and FILL_SHARE of the plan's rate.)
     ns.Route.PLAN_MIN_MINUTES = 0
     local r = PLAN(true)
     local a = { first = QIDS(r) }

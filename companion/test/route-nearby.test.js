@@ -332,7 +332,7 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
   assert.deepEqual(out.kept, ['o1', 'o2', 'p1', 't1', 't2'], 'its work by its giver: in, whole');
   assert.equal(out.nearPick, true);
   assert.equal(out.left1, false);
-  // Its work across the zone: far less experience per minute than half the plan's (FILL_SHARE).
+  // Its work across the zone: far less experience per minute than the bar (FILL_SHARE of the plan's).
   assert.equal(out.left.fromYou, true);
   assert.equal(out.left.d, 40);
   assert.ok(out.left.ratio < 0.5 * out.left.rate, JSON.stringify(out.left));
@@ -360,9 +360,9 @@ test('a quest giver right by the character whose work is across the zone is not 
   assert.deepEqual(near.nearby, []);
   const far = run(true);
   assert.deepEqual(far.stops, [false, false, false]);
-  // (Kill experience counted on both sides; the bar: half the plan's 1,386 xp/min, FILL_SHARE.)
-  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 693 (the plan\'s, or the floor)');
-  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 693 (the plan\'s, or the floor)']);
+  // (Kill experience counted on both sides; the bar: 0.75 of the plan's 1,386 xp/min, FILL_SHARE.)
+  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (the plan\'s, or the floor)');
+  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (the plan\'s, or the floor)']);
 });
 
 test('on the way: a plan made in another zone gets the giver the character arrives at, once, in both languages', () => {

@@ -479,15 +479,20 @@ end
 -- At a flight master: which flight points of this continent the player can fly
 -- to and which they haven't discovered, replacing what was seen here before
 -- (Collect.FlightMapStatus). The older list of names (data.flightPaths) is
--- only read now, for continents not seen again yet.
+-- only read now, for continents not seen again yet. The quest route is told
+-- (Route:FlightsChanged, with the ids known before): a flight point learned
+-- joins the plan's.
 function Core:RememberFlightPaths()
   local status = ns.Collect.FlightMapStatus()
   if not status then return end
   local data = self:CharData()
+  local Route = ns.Route
+  local before = Route and Route.KnownFlightIds and Route.KnownFlightIds() or nil
   data.flights = data.flights or {}
   data.flights[status.continent] = {
     name = status.name, seenAt = date("%Y-%m-%d %H:%M"), known = status.known, notKnown = status.notKnown,
   }
+  if Route and Route.FlightsChanged then pcall(Route.FlightsChanged, Route, before) end
 end
 
 -- The open profession window's recipes, remembered per character and

@@ -351,7 +351,7 @@ test('the horizon: two poor quests near lose to six good ones a flight away; a f
   assert.ok(!full.q.includes(1001) && !full.q.includes(1002), full.q.join());
   assert.equal(full.fly, true);
   assert.ok(full.minutes <= 180, String(full.minutes));
-  assert.match(full.used, /^\d+ min \(45 to 180\), \d+ xp \(quests \d+, kills \d+\), speed 7\.0 yd\/s \(riding 0\)$/);
+  assert.match(full.used, /^\d+ min \(45 to 180\), \d+ xp \(quests \d+, kills \d+\), speed 7\.0 yd\/s \(riding 0, not measured: by the riding rank\)$/);
   assert.ok(full.perHour > 0);
   // A cap of 10 stops holds, whatever the horizon has room for.
   const capped = run('ns.Route.MAX_STOPS = 10');

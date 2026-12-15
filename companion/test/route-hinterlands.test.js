@@ -152,7 +152,8 @@ test('a crossing seen between zones the data does not join joins the graph only 
   assert.equal(out.once[0], 0, 'seen once: not in the graph');
   assert.deepEqual(out.once[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added once seen twice (maps 3003 > 3007, 20 yd apart, seen 1)']);
   assert.equal(out.twice[0], 1);
-  assert.deepEqual(out.twice[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added, one way (maps 3003 > 3007, 20 yd apart, seen 2)']);
+  // (Walked, not fallen: both ways.)
+  assert.deepEqual(out.twice[1], ['Gamma Wastes -> Epsilon Fen: not in the data, added, both ways (maps 3003 > 3007, 20 yd apart, seen 2)']);
   assert.equal(out.dropped, 1);
   assert.equal(out.left, 1);
   assert.equal(out.lines[1], 'Gamma Wastes -> Epsilon Fen: a place outside its zone\'s map, dropped');
@@ -202,11 +203,11 @@ test('flights: Undercity to Thorium Point has no direct path in the tables (Hord
   `);
   assert.deepEqual(out.nodes, [2, 1], '74 Alliance, 75 Horde');
   assert.equal(out.direct, false, 'no direct path between them in the tables');
-  // Known Kargath: 545 s by it (16,519 yd). Only the two ends known: 530 s,
-  // "assumed" through Kargath (the game can't fly through a point the
-  // character doesn't know). The Alliance node: no Horde path at all, the
-  // straight line x FLIGHT_BEND, 373 s.
-  assert.deepEqual(out.m, [[545, 'path'], [530, 'assumed'], [373, 'straight']]);
+  // Known Kargath: 551 s by it (16,519 yd, each leg in full). Only the two
+  // ends known: the same 551 s, "assumed" through Kargath (the game can't fly
+  // through a point the character doesn't know). The Alliance node: no Horde
+  // path at all, the straight line x FLIGHT_BEND, 373 s.
+  assert.deepEqual(out.m, [[551, 'path'], [551, 'assumed'], [373, 'straight']]);
   assert.equal(out.flight, 'South Gate, Ashenvale', 'the one by the zone\'s quests, not the last one listed');
   assert.equal(out.borderZone, 'The Barrens');
 });

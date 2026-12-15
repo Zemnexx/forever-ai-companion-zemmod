@@ -355,6 +355,9 @@ const BOTH = `
 
 test('the request with both continents stays small; the answer\'s room, the timeouts and an old saved limit', () => {
   const out = json(`
+    -- (The request at its largest: no share of the plan's experience per
+    -- minute in the bar, FILL_SHARE 0, so the plan fills its 55 stops.)
+    ns.Route.FILL_SHARE = 0
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ payload = ns.Route:Payload(r), frames = r.frames, planSeconds = d.planSeconds, pool = d.pool, poolOther = d.poolOther,

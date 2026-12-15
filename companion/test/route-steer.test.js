@@ -135,7 +135,7 @@ test('the steer is checked: a zone or quest not in the request is dropped and co
     ns.Route:SetNotes("Avoid the Barrens and Atlantis, skip quest 2002, I have nine hours")
     local r = PLAN(true)
     local a = { payload = ns.Route:Payload(r) }
-    -- (The Needles' two, worth far less than half the plan's rate, are not in this plan: quests of the request are Ashenvale's and the Barrens'.)
+    -- (The Needles' two, worth far less than the bar, FILL_SHARE of the plan's rate, are not in this plan: quests of the request are Ashenvale's and the Barrens'.)
     ANSWER(r, "ai1", { avoidZones = { "THE BARRENS", "Atlantis" }, onlyZones = { 42 }, avoidQuests = { 2002, "2003", 999 },
       horizonMinutes = 540, applied = "Avoiding The Barrens, skipping one quest." }, "^%a21")
     a.steer = r.steer

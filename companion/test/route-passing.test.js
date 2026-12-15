@@ -143,12 +143,12 @@ test('a crossing seen is kept only when believable: a place on a map of another 
     NOW = NOW + 1; GO(3002, 0.5, 0.8)
     NOW = NOW + 3; ns.Route:WatchGround()
     a.jump = #(ns.Core:CharData().crossingsSeen or {})
-    -- The same without the jump: kept after SEEN_HOLD.
+    -- The same without the jump: kept after SEEN_HOLD seconds of readings.
     ns.Route:GroundReset()
     NOW = NOW + 1; GO(3001, 0.99, 0.3)
     NOW = NOW + 1; GO(3002, 0.01, 0.3)
     a.waiting = #(ns.Core:CharData().crossingsSeen or {})
-    NOW = NOW + ns.Route.SEEN_HOLD; ns.Route:WatchGround()
+    for _ = 1, ns.Route.SEEN_HOLD do NOW = NOW + 1; ns.Route:WatchGround() end
     a.kept = #(ns.Core:CharData().crossingsSeen or {})
     -- Saved before this: Alpha -> Gamma with both places in Alpha (zones that do not touch:
     -- the owner's Searing Gorge -> Stranglethorn Vale), one 2,000 yd apart, and a good one.
@@ -170,7 +170,7 @@ test('a crossing seen is kept only when believable: a place on a map of another 
   assert.equal(out.stale, 0);
   assert.ok(out.refused >= 1);
   assert.equal(out.jump, 0);
-  assert.equal(out.waiting, 0, 'waits for a reading SEEN_HOLD seconds later');
+  assert.equal(out.waiting, 0, 'waits for SEEN_HOLD seconds of readings');
   assert.equal(out.kept, 1);
   assert.equal(out.after, 1);
   assert.deepEqual(out.lines.slice(1), [

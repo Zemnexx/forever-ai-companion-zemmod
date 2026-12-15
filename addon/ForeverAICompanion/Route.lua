@@ -53,7 +53,7 @@ ns.Route = Route
 Route.MAX_STOPS = 55        -- stops in one plan at most: room left in MAX_STEPS for travel and flights
 Route.MAX_STEPS = 60        -- steps in one plan, the local order's and the AI's: the stops and the travel between them
 Route.TEXT_STEPS = 25       -- steps the AI writes a reason and directions for (the order alone beyond)
-Route.MAX_FLIGHTS = 30      -- known flight points sent to the AI (nearest first)
+Route.MAX_FLIGHTS = 30      -- known flight points the AI is shown, the nearest the character (the plan keeps them all)
 Route.FLY_MIN = 1500        -- yards: a shorter leg is walked
 Route.FLY_CUT = 1 / 3       -- a leg into another zone flies when that cuts the ground distance by a third or more
 Route.FLY_CUT_SAME_ZONE = 0.5 -- ...within one zone, by half (a straight line there is close to the real way)
@@ -2048,17 +2048,33 @@ end
 Route.PLAN_MIN_MINUTES = 45   -- the plan's length at least, when the quests are there (calibrated minutes)
 Route.PLAN_MAX_MINUTES = 180  -- ...and at most
 Route.FLOOR_RELAX = 0.6       -- under PLAN_MIN_MINUTES a choice needs only this share of the floor
-Route.RUN_YPS = 7             -- yards per second on foot (a first guess: the game's run speed)
-Route.MOUNT_YPS = 11          -- ...on a mount with riding 75 (60% faster)
-Route.EPIC_YPS = 14           -- ...with riding 150 (100% faster)
+Route.RUN_YPS = 7             -- yards per second on foot (the game's run speed), until measured (Route.Speed)
+Route.MOUNT_YPS = 11          -- ...on a mount with riding 75 (60% faster), until measured
+Route.EPIC_YPS = 14           -- ...with riding 150 (100% faster), until measured
 Route.FLIGHT_YPS = 30         -- a flight's speed along its path (taxis fly at 430-433% of the 7 yd/s run speed)
-Route.FLIGHT_FIXED_MIN = 1    -- minutes per flight for the flight master, taking off and landing
+-- Minutes per flight for the flight master's window and getting back on
+-- the way (about 15 s): the taxi's path already holds taking off and
+-- landing (four single-hop flights matched the path model within 1%:
+-- Valormok to Orgrimmar 121 s against 121, Revantusk to Tarren Mill 160
+-- against 159). It was 1, which counted them twice.
+Route.FLIGHT_FIXED_MIN = 0.3
 Route.FLIGHT_BEND = 1.36      -- a flight with no path in the game's data: this many times the straight line (the data's median)
-Route.ZONE_CHANGE_MIN = 2     -- minutes added to a leg into another zone (a first guess: /ia datos, pace)
+-- Minutes added to a leg into another zone. Inside a continent there is no
+-- loading screen and the ground graph prices the way to the crossing
+-- already; a city's map is a zone of its own, so a hand-in round trip in a
+-- city crossed its gate twice. Half a minute (it was 2) for getting one's
+-- bearings; the preference against zone hopping is Route.Select's
+-- (ZONE_PREFER).
+Route.ZONE_CHANGE_MIN = 0.5
 Route.ZONE_PREFER = 0.25      -- among choices this close in experience per minute, those changing zones no more often first
 Route.ROAD_FACTOR = 1.2       -- ground distances are straight lines: the way is about this much longer (a zone the ground data has no factor for)
 Route.NO_LINK_FACTOR = 2      -- between zones the ground data does not join: this many times the straight line (a flight wins when there is one)
-Route.FLIGHT_CHAIN_SAVING = 0.10 -- a flight flown on from a flight point without landing: each leg after the first takes this share less (Mapzeroth's figure)
+-- A flight flown on from a flight point without landing: each leg after the
+-- first takes this share less. 0: Forever's flights through several flight
+-- points matched the tables to the second without it (Gadgetzan to Valormok
+-- 448 s against 449, Tarren Mill to Thorium Point 432 against 432); with
+-- Mapzeroth's 10% they read 8-9% short.
+Route.FLIGHT_CHAIN_SAVING = 0
 Route.HEARTH_CAST_MIN = 10    -- minutes the hearthstone costs: its cast and the loading screen (about 1), and its hour of cooldown, when it can't take the player anywhere else (about 9: a first guess)
 Route.KILL_MIN = 0.4          -- minutes per creature to kill (a first guess)
 Route.COLLECT_MIN = 0.7       -- ...per item to collect: more than a kill (not every kill drops it)
@@ -2079,7 +2095,16 @@ Route.SWAP_TRIES = 15         -- new candidates weighed at most for those swaps
 Route.PLAN_MARGIN = 0.25      -- a plan chosen afresh replaces the last plan's when this much better per hour
 Route.REFILL_MARGIN = 0.10    -- the same under a new steer (Route:RefillUnderSteer): lower, as it runs once per steering (no flip-flop) to fill the time the steer freed
 Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at most this many minutes farther
-Route.FILL_SHARE = 0.5        -- the fill takes a choice worth at least this share of the plan's experience per minute (and the floor)
+-- Past PLAN_MIN_MINUTES the fill takes a choice worth at least this share
+-- of the plan's experience per minute so far (and the floor): a plan ends
+-- when only clearly poorer trips are left. It was 0.5: once the ground was
+-- priced honestly (a measured speed, a ground factor bounded to 0.8) a hub's
+-- rate fell and half of it let a tour of one-offs in four zones follow the
+-- hub (Review A's stand-in cases: 104 minutes at 43,500 XP/hour where the
+-- hub and the next zone's two quests made 60 at 53,400). Also the bar of the
+-- close-by pass, the hand-ins close to a stop and the looks on the way
+-- (Route.PlanBar).
+Route.FILL_SHARE = 0.75
 Route.CHAIN_DEPTH = 2         -- follow-ups predicted: those a hand-in opens, and theirs
 Route.CHAIN_LEFT_KEPT = 10    -- follow-ups the plan leaves out, kept for the diagnostics at most
 -- The AI's order (Route:OnResult, and the app's same check): used only when
@@ -2150,11 +2175,15 @@ function Route.Crossings(faction)
   return out
 end
 
--- How fast the character gets around the ground: riding 150 or 75 (the
--- skill lines read for the professions, Collect.SkillRanks), else on foot.
--- Returns yards per second and the riding rank.
+-- How fast the character gets around the ground: measured in the game
+-- (Route:TrackSpeed), mounted with riding 75 or 150 (the skill lines read
+-- for the professions, Collect.SkillRanks), else on foot; MOUNT_YPS,
+-- EPIC_YPS and RUN_YPS only until measured. Mounted readings with no riding
+-- rank read (a skill line by another name) count as riding. Returns yards
+-- per second, the riding rank, and where the speed came from ("measured
+-- mounted", "measured on foot" or "riding <rank>").
 local RIDING = { riding = true, ["equitación"] = true, equitacion = true }
-function Route.Speed()
+function Route.RidingRank()
   local ok, ranks = pcall(function() return ns.Collect and ns.Collect.SkillRanks and ns.Collect.SkillRanks() end)
   local best = 0
   if ok and type(ranks) == "table" then
@@ -2162,9 +2191,115 @@ function Route.Speed()
       if RIDING[name] and num(rank) and rank > best then best = rank end
     end
   end
-  if best >= 150 then return Route.EPIC_YPS, best end
-  if best >= 75 then return Route.MOUNT_YPS, best end
-  return Route.RUN_YPS, best
+  return best
+end
+function Route.Speed()
+  local best = Route.RidingRank()
+  local mount, foot = Route.MeasuredSpeed("mount"), Route.MeasuredSpeed("foot")
+  if mount and (best >= 75 or best == 0) then return mount, best, "measured mounted" end
+  if best >= 150 then return Route.EPIC_YPS, best, "riding " .. best end
+  if best >= 75 then return Route.MOUNT_YPS, best, "riding " .. best end
+  if foot then return foot, best, "measured on foot" end
+  return Route.RUN_YPS, best, "riding " .. best
+end
+
+-- The speed measured in the game -----------------------------------------------------------
+-- GetUnitSpeed("player") gives the speed now and the run speed (yards per
+-- second: 7 on foot, 11.2 on a 60% mount, more with Pursuit of Justice, an
+-- aspect or a travel form), both 0 on a transport, whose motion is not the
+-- character's. Read while moving, at most once in SPEED_EVERY seconds: the
+-- run speed (the speed now when the client has no second value), kept
+-- mounted (IsMounted) or on foot, never swimming, falling, in combat (a daze
+-- or a slow), dead, a ghost or on a taxi. The last SPEED_KEPT of each per
+-- character (routeSpeed = { mount, foot, riding: the rank the mounted ones
+-- were read with, a new rank starts them afresh }); the median of
+-- SPEED_MIN_READINGS or more is the speed (Route.Speed). A reading outside
+-- SPEED_LOW and SPEED_HIGH is not one.
+Route.SPEED_EVERY = 10
+Route.SPEED_KEPT = 15
+Route.SPEED_MIN_READINGS = 3
+Route.SPEED_LOW = 2
+Route.SPEED_HIGH = 40
+
+function Route.SpeedStore(create)
+  local data = charData()
+  if type(data) ~= "table" then return nil end
+  if type(data.routeSpeed) ~= "table" then
+    if not create then return nil end
+    data.routeSpeed = {}
+  end
+  return data.routeSpeed
+end
+
+-- The median of the readings kept (kind "mount" or "foot"), or nil, and how many.
+function Route.MeasuredSpeed(kind)
+  local store = Route.SpeedStore(false)
+  local list = store and type(store[kind]) == "table" and store[kind] or {}
+  local vals = {}
+  for _, v in ipairs(list) do if num(v) and v > 0 then vals[#vals + 1] = v end end
+  if #vals < Route.SPEED_MIN_READINGS then return nil, #vals end
+  return Route.Median(vals), #vals
+end
+
+-- A value read from the game when it can be used (not a secret value).
+function Route.Plain(v)
+  if issecretvalue then
+    local ok, secret = pcall(issecretvalue, v)
+    if not ok or secret then return nil end
+  end
+  return num(v)
+end
+
+-- The character's speed now and run speed (GetUnitSpeed, guarded), or nil.
+function Route.UnitSpeed()
+  if type(GetUnitSpeed) ~= "function" then return nil end
+  local ok, cur, run = pcall(GetUnitSpeed, "player")
+  if not ok then return nil end
+  return Route.Plain(cur), Route.Plain(run)
+end
+
+-- Every second (Route:Tick): one reading at most every SPEED_EVERY seconds.
+function Route:TrackSpeed(t)
+  t = t or GetTime()
+  if self.speedAt and t - self.speedAt < Route.SPEED_EVERY then return end
+  local function flag(fn, ...) return type(fn) == "function" and safe(fn, ...) and true or false end
+  if flag(UnitOnTaxi, "player") or flag(IsSwimming) or flag(IsFalling) or flag(UnitIsDeadOrGhost, "player")
+    or flag(UnitAffectingCombat, "player") then return end
+  local cur, run = Route.UnitSpeed()
+  if not (cur and cur > 0) then return end
+  local v = (run and run > 0) and run or cur
+  if v < Route.SPEED_LOW or v > Route.SPEED_HIGH then return end
+  local store = Route.SpeedStore(true)
+  if not store then return end
+  local kind = flag(IsMounted) and "mount" or "foot"
+  if kind == "mount" then
+    -- (A new riding rank: a new mount, read afresh. A rank not read, 0, changes nothing.)
+    local rank = Route.RidingRank()
+    if rank > 0 then
+      if num(store.riding) and store.riding > 0 and store.riding ~= rank then store.mount = nil end
+      store.riding = rank
+    end
+  end
+  store[kind] = type(store[kind]) == "table" and store[kind] or {}
+  local list = store[kind]
+  list[#list + 1] = floor(v * 100 + 0.5) / 100
+  while #list > Route.SPEED_KEPT do table.remove(list, 1) end
+  self.speedAt = t
+end
+
+-- "mounted 12.9 yd/s (15 readings), on foot 8.0 yd/s (4 readings); in use:
+-- 12.9 yd/s (measured mounted, riding 75)", "...; in use: 11.0 yd/s (not
+-- measured, riding 75)" for /ia datos.
+function Route.SpeedText()
+  local function part(kind, label)
+    local v, n = Route.MeasuredSpeed(kind)
+    if v then return string.format("%s %.1f yd/s (%d readings)", label, v, n) end
+    if (n or 0) > 0 then return string.format("%s %d reading%s, %d needed", label, n, n == 1 and "" or "s", Route.SPEED_MIN_READINGS) end
+    return label .. " not measured"
+  end
+  local v, riding, how = Route.Speed()
+  local from = type(how) == "string" and how:match("^measured") and how or "not measured"
+  return string.format("%s, %s; in use: %.1f yd/s (%s, riding %s)", part("mount", "mounted"), part("foot", "on foot"), v, from, tostring(riding or 0))
 end
 
 -- Flights by the game's paths ------------------------------------------------------------
@@ -2220,8 +2355,13 @@ local FACTION_BIT = { Horde = 1, Alliance = 2 }
 -- flight points, in that direction, is that leg's time (one flight is
 -- enough: taxi times are exact; one the game routed through more points
 -- counts like any other). Per character (flightsLearned), LEARN_PAIRS pairs
--- at most, the least recently flown dropped. Route.FlightMinutes uses it for
--- the pair, and as one leg of a longer way (quickest).
+-- at most, the least recently flown dropped. Route.FlightMinutes takes it
+-- for the pair in place of the tables' time (slower or quicker: Orgrimmar
+-- to Gadgetzan flies 417 s where the tables say 360), and in a longer way
+-- (quickest): from its first flight point it replaces the tables' way to
+-- its second, and from any other it replaces the tables' path between the
+-- two. The known flight points changing on a continent drops its pairs
+-- (Route:FlightsChanged): the server may route them through a new one.
 Route.LEARN_SHARE = 0.15
 Route.LEARN_SECONDS = 30
 Route.LEARN_KEPT = 3
@@ -2236,6 +2376,7 @@ local function medianOf(list)
   if n % 2 == 1 then return t[(n + 1) / 2] end
   return (t[n / 2] + t[n / 2 + 1]) / 2
 end
+Route.Median = medianOf
 
 -- The learned flights: { [from id] = { [to id] = seconds } }.
 function Route.LearnedFlights()
@@ -2311,10 +2452,17 @@ end
 -- itself need not be one). A leg flown on from a flight point that isn't the
 -- start takes FLIGHT_CHAIN_SAVING less (the flight doesn't land there).
 -- learned: { [from] = { [to] = seconds } }, legs of their own (Route.LearnedFlights),
--- chained like the others. Returns the seconds and { [id] = true } for
--- those whose quickest way takes a learned leg.
+-- chained like the others, each in place of the tables' path between its
+-- two flight points: from `from`, its time is the one to its second flight
+-- point (no way through the tables counts there); from any other, the
+-- tables' direct path between the two is not taken. Returns the seconds
+-- and { [id] = true } for those whose quickest way takes a learned leg.
 local function quickest(net, from, ok, learned)
-  local sec, done, via = { [from] = 0 }, {}, {}
+  local sec, done, via, pinned = { [from] = 0 }, {}, {}, {}
+  local own = learned and learned[from]
+  for to, s in pairs(own or {}) do
+    if to ~= from then sec[to], via[to], pinned[to] = s, true, true end
+  end
   while true do
     local cur, best
     for id, s in pairs(sec) do
@@ -2324,12 +2472,15 @@ local function quickest(net, from, ok, learned)
     done[cur] = true
     if cur == from or ok(cur) then
       local share = cur == from and 1 or (1 - Route.FLIGHT_CHAIN_SAVING)
+      local legs = learned and learned[cur]
       local function reach(to, s, isLearned)
+        if pinned[to] then return end
         if not sec[to] or s < sec[to] - 1e-9 then sec[to] = s; via[to] = isLearned or via[cur] or nil end
       end
-      for _, e in ipairs(net.adj[cur] or {}) do reach(e[1], best + (e[2] / Route.FLIGHT_YPS + e[3]) * share, false) end
-      local legs = learned and learned[cur]
-      if legs then
+      for _, e in ipairs(net.adj[cur] or {}) do
+        if not (legs and legs[e[1]]) then reach(e[1], best + (e[2] / Route.FLIGHT_YPS + e[3]) * share, false) end
+      end
+      if legs and cur ~= from then
         local ids = {}
         for to in pairs(legs) do ids[#ids + 1] = to end
         table.sort(ids)
@@ -2342,8 +2493,9 @@ end
 
 -- Minutes of the flight from flight point a to flight point b (places with
 -- the game's id), without FLIGHT_FIXED_MIN, and how they were found:
--- "path" (through known flight points), "assumed" (through the faction's)
--- or "straight" (the straight line x FLIGHT_BEND). nil when a and b can't be
+-- "learned" (the pair's time learned, or a way through one), "path"
+-- (through known flight points), "assumed" (through the faction's) or
+-- "straight" (the straight line x FLIGHT_BEND). nil when a and b can't be
 -- measured. fctx: Route.FlightContext (one is made when not given).
 function Route.FlightMinutes(a, b, fctx)
   if type(a) ~= "table" or type(b) ~= "table" then return nil end
@@ -2351,6 +2503,9 @@ function Route.FlightMinutes(a, b, fctx)
   local net = flightNetwork()
   local ia, ib = num(a.id), num(b.id)
   local learned = fctx.learned or {}
+  -- (The pair learned: its own time, slower or quicker than the tables'.)
+  local pair = ia and ib and ia ~= ib and learned[ia] and learned[ia][ib]
+  if pair then return pair / 60, "learned" end
   if net and ia and ib and net.nodes[ia] and net.nodes[ib] then
     if ia == ib then return 0, "path" end
     local c = fctx.from[ia]
@@ -2362,9 +2517,6 @@ function Route.FlightMinutes(a, b, fctx)
     end
     if c.assumed[ib] then return c.assumed[ib] / 60, c.assumedVia[ib] and "learned" or "assumed" end
   end
-  -- (Not in the tables: a learned time all the same.)
-  local l = ia and ib and learned[ia] and learned[ia][ib]
-  if l then return l / 60, "learned" end
   if not (placed(a) and placed(b)) then return nil end
   local d = dist(a, b)
   if d >= FAR then return nil end
@@ -2404,18 +2556,22 @@ Route.ZoneChanges = zoneChanges
 -- (from one crossing point of a zone to another: the straight line x its
 -- factor), on to b. Zones the data does not join, or a place whose zone is
 -- not in it: the straight line x NO_LINK_FACTOR. Zones by uiMapID
--- (zoneIdOf). A crossing seen in the game far from the data's joins
--- (Route:RecordCrossing), one way, as it was walked (a jump down a cliff
--- can't be climbed back up), until it is seen the other way within
--- SEEN_SAME yards; the data's crossings go both ways. No ground data
--- loaded: ROAD_FACTOR everywhere.
+-- (zoneIdOf). A crossing seen in the game far from the data's joins once
+-- seen SEEN_TWICE (Route:RecordCrossing, Route.SeenJoins), both ways unless
+-- every sighting of it was a fall (a jump down a cliff can't be climbed back
+-- up: one way until it is seen the other way within SEEN_SAME yards); the
+-- data's crossings go both ways. One kept before SEEN_RULES stays as it
+-- was: joined at its first sighting, one way until walked back. No ground
+-- data loaded: ROAD_FACTOR everywhere.
 Route.SEEN_KEPT = 50          -- crossings seen in the game kept in the character's saved data
 Route.SEEN_SAME = 100         -- yards: a crossing seen this close to one kept between the same two zones is that one
 Route.SEEN_NEW = 150          -- yards: farther than this from every crossing of the data between them, it joins the ground graph
 Route.SEEN_JUMP = 300         -- yards moved since the last reading: a hearthstone, boat, portal or death, not a crossing
 Route.SEEN_GAP = 5            -- seconds since the last reading: longer, not a crossing (a loading screen not seen)
-Route.SEEN_HOLD = 2           -- seconds a crossing seen waits for a reading with no jump before it is kept (a teleport's place and zone may change a moment apart)
-Route.SEEN_TWICE = 2          -- a crossing between zones the data does not join at all joins the graph once seen this often at one place (a real way is walked again; a glitch does not repeat there)
+Route.SEEN_HOLD = 10          -- seconds a crossing seen waits, read every second, before it is kept: no jump (a teleport's place and zone may change a moment apart), no death (a fatal fall is seen a moment after the zone line), no swim, no transport
+Route.SEEN_TWICE = 2          -- a crossing away from the data's joins the graph once seen this often at one place (a real way is walked again; a glitch, a ghost's run or a zeppelin's track along a border does not count)
+Route.SEEN_RULES = 2          -- the rules a crossing seen is kept under (e.v): 2, seen twice and both ways unless a fall; one kept before (no v) stays as it was
+Route.SEEN_STILL = 5          -- yards moved from one reading to the next while the speed reads 0 at both: carried by a transport
 Route.seenVersion = 0         -- raised when a crossing seen joins: the ground graph is built again
 
 -- Yards between two world positions (as the app's mirror works them out).
@@ -2573,17 +2729,17 @@ function Route.Ground()
   end
   g.dataLinks = #g.links
   -- Crossings seen in the game, far from every one of the data between the
-  -- same two zones: a real way the data lacks, the way it was walked (from
-  -- za to zb) until it is seen the other way too (back).
+  -- same two zones: a real way the data lacks (Route.SeenJoins), both ways,
+  -- or the way it was walked (from za to zb) until it is seen the other way
+  -- too (back).
   for _, e in ipairs(seenList()) do
     if type(e) == "table" and num(e.za) and num(e.zb) and num(e.c) and type(e.a) == "table" and type(e.b) == "table"
       and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) then
-      local d = Route.SeenDistance(g, e)
-      -- (Between zones the data does not join at all: only once seen twice at the same place.)
-      if (d and d > Route.SEEN_NEW) or (not d and (num(e.n) or 1) >= Route.SEEN_TWICE) then
+      local joins, oneWay = Route.SeenJoins(e, Route.SeenDistance(g, e))
+      if joins then
         local pa = { c = e.c, wx = e.a.wx, wy = e.a.wy, z = e.za }
         local pb = { c = e.c, wx = e.b.wx, wy = e.b.wy, z = e.zb }
-        link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2, not ((num(e.back) or 0) > 0))
+        link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2, oneWay)
         g.seenAdded = g.seenAdded + 1
       end
     end
@@ -2597,6 +2753,23 @@ function Route.Ground()
   end
   groundCache = g
   return g
+end
+
+-- Does a crossing seen (e) join the ground graph, d yards from the data's
+-- between the same two zones (Route.SeenDistance: nil when the data has
+-- none between them), and one way only? Kept under SEEN_RULES (e.v): when
+-- farther than SEEN_NEW (or the data has none) and seen SEEN_TWICE; one
+-- way when every sighting was a fall (e.fall), until seen the other way
+-- (e.back). Kept before (no e.v), as it was: farther than SEEN_NEW at its
+-- first sighting, or seen twice where the data has none; one way until
+-- seen the other way.
+function Route.SeenJoins(e, d)
+  local n = num(e.n) or 1
+  local guarded = (num(e.v) or 1) >= Route.SEEN_RULES
+  local away = not d or d > Route.SEEN_NEW
+  local joins = away and (n >= Route.SEEN_TWICE or (not guarded and d ~= nil))
+  local back = (num(e.back) or 0) > 0
+  return joins, not back and (not guarded or e.fall == true)
 end
 
 -- Yards from a crossing seen (Route:RecordCrossing: its two points' middle)
@@ -2739,14 +2912,18 @@ function Route.GroundForApp(r, g)
   return { z = names, f = f, x = x }
 end
 
--- What the time model needs while planning: { flights (a list), speed,
--- cache, crossings (a list, Route.Crossings unless given: a list or by id),
--- hearth (only when ready and its place known: it may make a crossing),
--- flight (Route.FlightContext, made when first needed), ground (Route.Ground),
--- near (the known flight points nearest each place, Route.FlightOption) }.
--- Every leg is priced and every flight chosen through one of these, so the
--- plan, a re-sort, the AI's order and the step's details decide alike.
-function Route.TimeContext(flights, speed, hearth, crossings)
+-- What the time model needs while planning: { flights (a list), speed (the
+-- ground speed: the measured speed over the ground factor, Route:NewPlan),
+-- raw (the measured speed itself, `raw`: no leg on the ground is priced
+-- faster than its straight line at it, Route.GroundMinutes; the speed when
+-- not given), cache, crossings (a list, Route.Crossings unless given: a
+-- list or by id), hearth (only when ready and its place known: it may make
+-- a crossing), flight (Route.FlightContext, made when first needed), ground
+-- (Route.Ground), near (the known flight points nearest each place,
+-- Route.FlightOption) }. Every leg is priced and every flight chosen
+-- through one of these, so the plan, a re-sort, the AI's order and the
+-- step's details decide alike.
+function Route.TimeContext(flights, speed, hearth, crossings, raw)
   local list = {}
   for _, f in pairs(flights or {}) do list[#list + 1] = f end
   table.sort(list, function(a, b) return (a.id or 0) < (b.id or 0) end)
@@ -2760,7 +2937,20 @@ function Route.TimeContext(flights, speed, hearth, crossings)
   local h = nil
   if type(hearth) == "table" and not hearth.missing and num(hearth.cooldownMin) and hearth.cooldownMin <= Route.HEARTH_READY_MIN
     and placed(hearth) then h = hearth end
-  return { flights = list, speed = speed or (Route.Speed()), cache = {}, crossings = cross, hearth = h, ground = Route.Ground() }
+  local sp = num(speed) or (Route.Speed())
+  return { flights = list, speed = sp, raw = num(raw) or sp, cache = {}, crossings = cross, hearth = h, ground = Route.Ground() }
+end
+
+-- Minutes on the ground for `yards` along the ground's way (Route.GroundYards,
+-- or the straight line x a factor) whose straight line is `straight` yards:
+-- at the context's speed (the measured speed over the ground factor), never
+-- fewer than the straight line takes at the measured speed itself (ctx.raw):
+-- a ride can't beat the straight line, whatever the ground factor learned.
+-- The app's check does the same (route.js groundMinutes).
+function Route.GroundMinutes(ctx, yards, straight)
+  local m = (num(yards) or 0) / math.max(num(ctx.speed) or Route.RUN_YPS, 0.01)
+  local least = (num(straight) or 0) / math.max(num(ctx.raw) or num(ctx.speed) or Route.RUN_YPS, 0.01)
+  return math.max(m, least) / 60
 end
 
 -- The ground graph a time context prices legs by: its own, else
@@ -2810,7 +3000,8 @@ end
 -- when it is quicker: the walks to and from the flight points, the flight by
 -- its path, Route.FlightMinutes, its fixed cost), else the ground (Route.GroundYards: within a zone its factor x
 -- the straight line, between zones through the crossings; ROAD_FACTOR x the
--- straight line without ground data); plus ZONE_CHANGE_MIN when the two are
+-- straight line without ground data; never quicker than the straight line at
+-- the measured speed, Route.GroundMinutes); plus ZONE_CHANGE_MIN when the two are
 -- in different zones. To another continent,
 -- the cheapest crossing (Route.CrossMinutes: its own legs count their zone
 -- changes), FAR_MIN when none reaches it. UNPLACED_MIN when either has no place.
@@ -2850,9 +3041,9 @@ function Route.LegMinutes(ctx, a, b)
     local fo, gy = Route.FlightOption(a, b, ctx.flights, ctx)
     if fo then
       -- (The flight's own minutes as worked out, not the one decimal the choice is made by.)
-      m = fo.walk / ctx.speed / 60 + fo.fly + Route.FLIGHT_FIXED_MIN
+      m = fo.walkMin + fo.fly + Route.FLIGHT_FIXED_MIN
     else
-      m = (gy or (g and Route.GroundYards(g, a, b)) or d * Route.ROAD_FACTOR) / ctx.speed / 60
+      m = Route.GroundMinutes(ctx, gy or (g and Route.GroundYards(g, a, b)) or d * Route.ROAD_FACTOR, d)
     end
     m = m + zoneChange(a, b)
   end
@@ -3187,17 +3378,18 @@ Route.ZONE_OUTLOOK = 8
 -- stops: the plan's candidates; here: where the character stands; flights:
 -- the known flight points (list or by id); level; hearth; speed: the
 -- ground speed the plan is worked out at (Route.Speed when not given);
--- rested: the rested pool (none when not given). Returns the zones, the
+-- rested: the rested pool (none when not given); speedRaw: the measured
+-- speed (Route.TimeContext's raw). Returns the zones, the
 -- current one first, the others by experience per hour: { name, quests, log,
 -- pickups, min, max, mid, xp, travel, minutes (travel and work), perHour,
 -- flight (a known flight point is in it or serves it), here, why, other
 -- (another continent) }. (`raw`, QuestieDB's zones, is no longer counted:
 -- the pool's quests are stops.)
-function Route.Outlook(stops, here, flights, raw, level, hearth, speed, rested)
+function Route.Outlook(stops, here, flights, raw, level, hearth, speed, rested, speedRaw)
   level = level or num(safe(UnitLevel, "player")) or 1
   local cont = here and (here.cont or (here.map and continentOf(here.map)))
   local zones, list, other = {}, {}, nil
-  local ctx = Route.TimeContext(flights, num(speed), hearth)
+  local ctx = Route.TimeContext(flights, num(speed), hearth, nil, num(speedRaw))
   local function zone(name)
     local z = zones[name]
     if not z then
@@ -3776,7 +3968,10 @@ end
 --   - The last plan (opts.prev): its quests still to do go in first, in its
 --     order of areas (those in the character's zone first only when the
 --     character left the plan's way: opts.prev.onWay), up to the horizon,
---     one no longer worth the floor where it lands dropped; then a new
+--     one no longer worth the floor where it lands dropped (a group it
+--     took only some quests of is not kept whole; a group split after the
+--     fill: its quests of the last plan by the bar those keep their place
+--     by, FILL_SHARE less KEEP_MARGIN of the plan's); then a new
 --     quest replaces the one of them worth the
 --     least per minute only when it is worth KEEP_MARGIN more and the plan's
 --     experience per minute within the horizon rises (SWAP_MAX at most);
@@ -4344,9 +4539,9 @@ function Route.Select(stops, here, opts)
   local horizon = opts.horizon or Route.PLAN_MAX_MINUTES
   local minMinutes = math.min(num(opts.minMinutes) or Route.PLAN_MIN_MINUTES, horizon)
   local floorRate = num(opts.floor) or 0
-  local ctx = Route.TimeContext(opts.flights, opts.speed, opts.hearth)
+  local ctx = Route.TimeContext(opts.flights, opts.speed, opts.hearth, nil, opts.speedRaw)
   for _, s in ipairs(stops) do if not num(s.minutes) then s.minutes = Route.WorkMinutes(s, nil) end end
-  local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level, opts.hearth, opts.speed, opts.rested)
+  local outlook = opts.outlook or Route.Outlook(stops, here, opts.flights, nil, level, opts.hearth, opts.speed, opts.rested, opts.speedRaw)
   local units, areas, otherQ, ways, nearOnly = makeUnits(stops, cont, level, function(s) return Route.Reaches(ctx, here, s) end)
   for _, a in ipairs(areas) do a.n = 0 end
   local route = { seq = {}, areas = {}, here = here, minutes = 0, extra = 0, xp = 0, reward = 0, kill = 0, crossings = 0,
@@ -4380,7 +4575,17 @@ function Route.Select(stops, here, opts)
     if route.minutes < minMinutes - 1e-9 then return Route.FLOOR_RELAX * floorRate end
     return math.max(floorRate, Route.FILL_SHARE * route.xp / math.max(route.minutes, 0.5))
   end
-  local function fillWorth(c) return (c.ratio or 0) >= barNow() - 1e-9 end
+  -- (A choice made only of the last plan's quests, one by one from a group
+  -- that no longer fits whole (u.lastPlan, the split below): the bar those
+  -- keep their place by, FILL_SHARE less KEEP_MARGIN of the plan's, so a
+  -- quest the last plan took is not dropped for a few yards' change.)
+  local function barFor(c)
+    local last = route.minutes >= minMinutes - 1e-9 and #(c.units or {}) > 0
+    for _, u in ipairs(c.units or {}) do if not u.lastPlan then last = false end end
+    if not last then return barNow() end
+    return math.max(floorRate, Route.FILL_SHARE * (1 - Route.KEEP_MARGIN) * route.xp / math.max(route.minutes, 0.5))
+  end
+  local function fillWorth(c) return (c.ratio or 0) >= barFor(c) - 1e-9 end
   local function within(limit)
     return function(c) return stopsFit(c) and route.minutes + c.added <= limit + 1e-9 and crossPays(c) and fillWorth(c) end
   end
@@ -4430,8 +4635,16 @@ function Route.Select(stops, here, opts)
   local rank = opts.prev and opts.prev.rank or nil
   if rank then
     for _, u in ipairs(units) do
-      local r0
-      for q in pairs(u.qs) do if rank[q] and (not r0 or rank[q] < r0) then r0 = rank[q] end end
+      local r0, part
+      for q in pairs(u.qs) do
+        if not rank[q] then part = true
+        elseif not r0 or rank[q] < r0 then r0 = rank[q] end
+      end
+      -- (A group the last plan took only some quests of, one by one: not
+      -- kept whole, which would bring back the others its bar left out. The
+      -- fill weighs it, and the split below keeps those quests by the bar
+      -- the last plan's keep their place by, u.lastPlan.)
+      if part and u.group and (u.nq or 0) > 1 then r0 = nil end
       if r0 and not u.chosen and not u.noValue then
         u.prev = true
         -- (The character's zone first only when they left the last plan's way.)
@@ -4612,6 +4825,7 @@ function Route.Select(stops, here, opts)
         local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
           levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0 }
         v.level = v.levels[1]
+        v.lastPlan = rank and rank[q] and true or nil
         for _, s in ipairs(v.stops) do
           if s.kind == "objective" then
             v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
@@ -4796,7 +5010,7 @@ function Route.Select(stops, here, opts)
           else
             local fromYou = e.here ~= nil and e.here <= Route.NEAR_PICKUP
             for q in pairs(e.u.qs) do
-              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(barNow()), d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
+              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(barFor(c)), d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
             end
           end
         end
@@ -5090,7 +5304,13 @@ end
 
 -- The flight points the character knows (Core:RememberFlightPaths, per
 -- continent) with where they are (C_TaxiMap.GetTaxiNodesForMap), nearest to
--- `from` first, MAX_FLIGHTS at most.
+-- `from` first: every one (the plan keeps them all; the AI is shown the
+-- MAX_FLIGHTS nearest the character: the app cuts its copy). Each one's
+-- zone: the city its name starts with when its place is on that city's map
+-- ("Orgrimmar, Durotar" is in Orgrimmar: the walk from it to a hand-in in
+-- the city is not round by the gate), else what the continent map's lookup
+-- says there (p.lookup keeps it, for /ia datos: flightZones), else the zone
+-- its name ends with.
 function Route.KnownFlights(from)
   local data = charData()
   local out = {}
@@ -5110,12 +5330,16 @@ function Route.KnownFlights(from)
             local info = safe(C_Map.GetMapInfoAtPosition, continent, x, y)
             zone = type(info) == "table" and info.name or nil
           end
+          local lookup = zone
           -- (At a border the map's lookup can name the zone next door: the
           -- flight point's own name says its zone, "Kargath, Badlands".)
           local named = n.name:match(",%s*([^,]+)$")
           if zone and named and not n.name:find(zone, 1, true) and mapByName(named) then zone = named end
           zone = zone or named
+          local city = Route.FlightCity(n.name, continent, x, y)
+          if city then zone = city end
           local p = makePlace(continent, x * 100, y * 100, zone)
+          p.lookup = lookup
           -- On its zone's map rather than the continent's: for the waypoint and the place shown.
           local zoneMap = mapByName(zone)
           if zoneMap and p.c and C_Map.GetMapPosFromWorldPos then
@@ -5134,7 +5358,40 @@ function Route.KnownFlights(from)
     if da ~= db then return da < db end
     return a.id < b.id
   end)
-  while #out > Route.MAX_FLIGHTS do table.remove(out) end
+  return out
+end
+
+-- The city a flight point's name starts with ("Orgrimmar" of "Orgrimmar,
+-- Durotar"), by its map's name, when the flight point (x, y on the
+-- continent's map) lies on that city's map; else nil. A town's name
+-- ("Splintertree Post") is no map's.
+function Route.FlightCity(name, continent, x, y)
+  local first = type(name) == "string" and name:match("^%s*([^,]-)%s*,")
+  local m = first and first ~= "" and mapByName(first)
+  if not (m and C_Map and C_Map.GetWorldPosFromMapPos and C_Map.GetMapPosFromWorldPos) then return nil end
+  local c, wx, wy = worldOf(continent, x * 100, y * 100)
+  local v = c and vector(wx, wy)
+  if not v then return nil end
+  local _, pos = safe(C_Map.GetMapPosFromWorldPos, c, v, m)
+  local mx, my = xy(pos)
+  if not (mx and my and mx >= 0 and mx <= 1 and my >= 0 and my <= 1) then return nil end
+  local info = mapInfo(m)
+  return info and info.name or first
+end
+
+-- "Orgrimmar, Durotar: Orgrimmar (the game's map lookup: Durotar)": a line
+-- for each known flight point whose zone differs from what the continent
+-- map's lookup says there, and for each one in a city (Route.KnownFlights).
+function Route.FlightZoneLines()
+  local out = {}
+  local ok, list = pcall(Route.KnownFlights, Route.Here())
+  for _, f in ipairs(ok and type(list) == "table" and list or {}) do
+    local city = type(f.name) == "string" and f.zone and f.name:match("^%s*([^,]-)%s*,") == f.zone
+    if f.zone ~= f.lookup or city then
+      out[#out + 1] = string.format("%s: %s (the game's map lookup: %s)", tostring(f.name), tostring(f.zone or "?"), tostring(f.lookup or "none"))
+    end
+  end
+  table.sort(out)
   return out
 end
 
@@ -5268,22 +5525,23 @@ end
 -- when worked out), the ground's minutes; with `all`, also the quickest pair
 -- whether taken or not. A pair: { a, b, ground (the leg's straight yards),
 -- walkA, walkB (straight), walk (the walks' yards: ground, or straight x
--- ROAD_FACTOR), fly (the flight's minutes), minutes (as compared) }.
+-- ROAD_FACTOR), walkMin (their minutes, each walk never quicker than its
+-- straight line at the measured speed: Route.GroundMinutes), fly (the
+-- flight's minutes), minutes (as compared) }.
 local function weighFlights(from, to, flights, ctx, all)
   if not (placed(from) and placed(to)) then return nil end
   local d, approx = dist(from, to)
   if approx == "rough" or d >= FAR then return nil end
   ctx = ctx or Route.TimeContext(flights, nil, nil, {})
   local g = Route.GroundOf(ctx)
-  local speed = ctx.speed or Route.Speed()
   local gy, groundMin
   if g then
     gy = Route.GroundYards(g, from, to)
     if gy < Route.FLY_MIN then return nil, gy end
-    groundMin = gy / speed / 60
+    groundMin = Route.GroundMinutes(ctx, gy, d)
   else
     if d < Route.FLY_MIN then return nil end
-    groundMin = d * Route.ROAD_FACTOR / speed / 60
+    groundMin = Route.GroundMinutes(ctx, d * Route.ROAD_FACTOR, d)
   end
   local cut = (from.zone and to.zone and from.zone ~= to.zone) and Route.FLY_CUT or Route.FLY_CUT_SAME_ZONE
   local fixed = Route.FLIGHT_FIXED_MIN
@@ -5293,7 +5551,8 @@ local function weighFlights(from, to, flights, ctx, all)
     for _, eb in ipairs(B) do
       if ea.f.id ~= eb.f.id then
         local walk = g and (ea.into + eb.out) or (ea.d + eb.d) * Route.ROAD_FACTOR
-        local walkMin = walk / speed / 60
+        local walkMin = g and (Route.GroundMinutes(ctx, ea.into, ea.d) + Route.GroundMinutes(ctx, eb.out, eb.d))
+          or (Route.GroundMinutes(ctx, ea.d * Route.ROAD_FACTOR, ea.d) + Route.GroundMinutes(ctx, eb.d * Route.ROAD_FACTOR, eb.d))
         -- (The walks and the fixed cost alone, the least the pair can take:
         -- no fewer minutes than the ground's or the best so far, no flight to work out.)
         local can = (g and walkMin + fixed < groundMin) or (not g and ea.d + eb.d <= d * (1 - cut))
@@ -5302,7 +5561,7 @@ local function weighFlights(from, to, flights, ctx, all)
           ctx.flight = ctx.flight or Route.FlightContext(ctx.flights)
           local fly = Route.FlightMinutes(ea.f, eb.f, ctx.flight) or dist(ea.f, eb.f) * Route.FLIGHT_BEND / Route.FLIGHT_YPS / 60
           local m = walkMin + round1(fly) + fixed
-          local e = { a = ea.f, b = eb.f, ground = d, walkA = ea.d, walkB = eb.d, walk = walk, fly = fly, minutes = m }
+          local e = { a = ea.f, b = eb.f, ground = d, walkA = ea.d, walkB = eb.d, walk = walk, walkMin = walkMin, fly = fly, minutes = m }
           if can and (not g or m < groundMin) and (not taken or m < taken.minutes - 1e-9) then taken = e end
           if all and (not quick or m < quick.minutes - 1e-9) then quick = e end
         end
@@ -5339,6 +5598,8 @@ end
 -- then the way on from where it arrives.
 -- (tctx: the time context the flights are decided by, as LegMinutes does,
 -- when ctx is left out after a hearthstone or crossing.)
+-- A fly or travel step keeps where its walk-or-fly choice was made from
+-- (at: the place only), so its details weigh the flights from there too.
 local function movement(steps, from, to, flights, ctx, state, tctx)
   tctx = ctx or tctx
   if ctx and placed(from) and placed(to) and dist(from, to) >= FAR then
@@ -5349,7 +5610,7 @@ local function movement(steps, from, to, flights, ctx, state, tctx)
       return movement(steps, ctx.hearth, to, flights, nil, nil, ctx)
     elseif how then
       local f = Route.FlightOption(from, how.from, flights, ctx)
-      if f then steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id } end
+      if f then steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id, at = placeOnly(from) } end
       steps[#steps + 1] = { kind = "cross", crossing = how.id }
       return movement(steps, how.to, to, flights, nil, nil, ctx)
     end
@@ -5359,7 +5620,7 @@ local function movement(steps, from, to, flights, ctx, state, tctx)
     local _, x = Route.CrossToSide(ctx, from, to.cont)
     if x then
       local f = Route.FlightOption(from, x.from, flights, ctx)
-      if f then steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id } end
+      if f then steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id, at = placeOnly(from) } end
       steps[#steps + 1] = { kind = "cross", crossing = x.id }
       return movement(steps, x.to, to, flights, nil, nil, ctx)
     end
@@ -5372,13 +5633,15 @@ local function movement(steps, from, to, flights, ctx, state, tctx)
   end
   local f = Route.FlightOption(from, to, flights, tctx)
   if f then
-    steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id }
+    steps[#steps + 1] = { kind = "fly", from = f.a.id, to = f.b.id, at = placeOnly(from) }
     return
   end
   if to.zone and from.zone and to.zone ~= from.zone then
-    steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y, c = to.c, wx = to.wx, wy = to.wy }
+    steps[#steps + 1] = { kind = "travel", zone = to.zone, map = to.map, x = to.x, y = to.y, c = to.c, wx = to.wx, wy = to.wy,
+      at = placeOnly(from) }
   end
 end
+Route.Movement = movement
 
 -- Where a way that crossed the sea lands (its last crossing's arrival), or
 -- nil: the place to go on from after a stop with no place across the sea.
@@ -5497,7 +5760,7 @@ end
 local ORDER_FAR, ORDER_UNPLACED = 1e5, 1e6 -- minutes, for the order only: across the sea, no place
 function Route.LocalOrder(stops, start, flights, opts)
   opts = opts or {}
-  local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings)
+  local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings, opts.speedRaw)
   local state = { hearthUsed = opts.hearthUsed or false }
   local prereq = prerequisites(stops, true)
   local left, done, steps, seq = {}, {}, {}, {}
@@ -5616,7 +5879,7 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
     if KIND_RANK[a.kind] ~= KIND_RANK[b.kind] then return (KIND_RANK[a.kind] or 9) < (KIND_RANK[b.kind] or 9) end
     return a.id < b.id
   end)
-  local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings)
+  local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings, opts.speedRaw)
   for _, s in ipairs(new) do
     local need = {}
     for _, id in ipairs(prereq(s)) do need[id] = true end
@@ -5857,7 +6120,7 @@ end
 -- as added; a crossing that leaves from the other side is dropped. Returns
 -- the steps, how many were added and how many dropped.
 function Route.AddMissingCrossings(steps, r)
-  local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {})
+  local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {}, r.speedRaw)
   local out, added, wrong = {}, 0, 0
   local at = r.at
   for _, st in ipairs(steps) do
@@ -6568,9 +6831,11 @@ function Route:NewPlan(built, yield, opts)
   local needs = built.needs or {}
   -- What real play taught (Route.Calibration): the work factor goes into
   -- every objective's minutes (Route.SetMinutes), the ground factor into
-  -- the ground speed the plan is worked out at (and the app is sent).
+  -- the ground speed the plan is worked out at (and the app is sent), over
+  -- the speed measured in the game (Route.Speed: speedRaw, the floor of
+  -- every leg on the ground, Route.GroundMinutes).
   local calib = Route.Calibration()
-  local speedRaw, riding = Route.Speed()
+  local speedRaw, riding, speedHow = Route.Speed()
   local speed = speedRaw / calib.ground
   -- The floor every choice passes (Route.Floor), with the rested pool.
   local rested = Route.Rested()
@@ -6582,7 +6847,7 @@ function Route:NewPlan(built, yield, opts)
   -- The crossings this character can take, by id (the steps name them).
   local crossById
   for _, x in ipairs(crossings) do crossById = crossById or {}; crossById[x.id] = x end
-  local ctx = Route.TimeContext(byId, speed, hearth, crossById or {})
+  local ctx = Route.TimeContext(byId, speed, hearth, crossById or {}, speedRaw)
   local data0 = charData()
   local old = data0 and data0.route
   local prev = not opts.fresh and Route.PrevOf(old, at) or nil
@@ -6609,7 +6874,7 @@ function Route:NewPlan(built, yield, opts)
   if next(needs) then
     local work = Route.WithWork(Route.PlanWork(plain, needs), at, ctx)
     Route.SetMinutes(work, needs, speedRaw, calib.work, built.level)
-    local first = Route.Select(work, at, { flights = flights, level = built.level, yield = yield, speed = speed, prev = prev, hearth = hearth,
+    local first = Route.Select(work, at, { flights = flights, level = built.level, yield = yield, speed = speed, speedRaw = speedRaw, prev = prev, hearth = hearth,
       needs = needs, horizon = horizon, minMinutes = minMinutes, floor = floorRate, rested = rested })
     for _, s in ipairs(first) do
       if s.kind == "pickup" then anyway[s.q] = true end
@@ -6628,7 +6893,7 @@ function Route:NewPlan(built, yield, opts)
   offered, noWork = Route.WithWork(offered, at, ctx)
   Route.SetMinutes(offered, needs, speedRaw, calib.work, built.level)
   yield()
-  local outlook = Route.Outlook(offered, at, flights, nil, built.level, hearth, speed, rested)
+  local outlook = Route.Outlook(offered, at, flights, nil, built.level, hearth, speed, rested, speedRaw)
   -- Still on the last plan's way: the next stop is no more than
   -- KEEP_ORDER_MIN farther (by the time model) than from where the way to it
   -- started. Then the last plan's order is kept (Route.KeptOrder).
@@ -6642,9 +6907,9 @@ function Route:NewPlan(built, yield, opts)
   -- Select marks the stops it keeps, so the plan used is the one chosen last.
   local function choose(withPrev)
     local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level,
-      prev = withPrev and prev or nil, yield = yield, speed = speed, hearth = hearth, needs = needs, horizon = horizon,
+      prev = withPrev and prev or nil, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
       minMinutes = minMinutes, floor = floorRate, rested = rested })
-    local orderOpts = { hearth = hearth, crossings = crossings, speed = speed }
+    local orderOpts = { hearth = hearth, crossings = crossings, speed = speed, speedRaw = speedRaw }
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts)
     local byStop = {}
@@ -6759,9 +7024,10 @@ function Route:NewPlan(built, yield, opts)
     workLeftOut = #workLeft > 0 and workLeft or nil,
     -- (horizon: the plan's length, set below; horizonMax: what it could
     -- take at most; speed: the ground speed calibrated, speedRaw: the
-    -- character's; calib: the factors in use; floor: the bar's floor,
+    -- character's (speedHow: measured or by the riding rank, Route.Speed);
+    -- calib: the factors in use; floor: the bar's floor,
     -- experience per minute; rested: the rested pool then.)
-    horizon = horizon, horizonMax = horizon, minMinutes = minMinutes, speed = speed, speedRaw = speedRaw, riding = riding,
+    horizon = horizon, horizonMax = horizon, minMinutes = minMinutes, speed = speed, speedRaw = speedRaw, riding = riding, speedHow = speedHow,
     calib = { work = calib.work, ground = calib.ground }, floor = round1(floorRate), rested = rested > 0 and rested or nil,
     xpReal = Route.XpStart(),
     -- The steering this plan was made with (the notes, the steer when known).
@@ -6913,7 +7179,7 @@ end
 -- takes less time than the horizon counts the rest as nothing).
 function Route.HorizonRate(r, horizon)
   horizon = num(horizon) or num(r.horizon) or Route.PLAN_MAX_MINUTES
-  local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
+  local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
   local _, _, inside = Route.OrderMinutes(r.steps, r, ctx, horizon)
   return floor((inside or 0) / horizon * 60 + 0.5)
 end
@@ -7324,8 +7590,8 @@ function Route:RouteReason(r, id, rel)
       most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX)
   end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
-  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, the floor %s xp/min or half the plan's (or past %d stops)",
-    most, tostring(floor((num(r.floor) or 0) + 0.5)), Route.MAX_STOPS)
+  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, the floor %s xp/min or %d%% of the plan's (or past %d stops)",
+    most, tostring(floor((num(r.floor) or 0) + 0.5)), floor(Route.FILL_SHARE * 100 + 0.5), Route.MAX_STOPS)
 end
 
 -- Why a quest QuestHelp:Nearby finds available near the character never
@@ -7744,7 +8010,13 @@ function Route:Payload(r)
     -- The rested pool: the creatures' experience doubled as far as it goes.)
     horizonMinutes = r.horizon or Route.PLAN_MAX_MINUTES, rested = num(r.rested),
     planMinutes = r.minutes, planXp = r.xp, planXpPerHour = r.xpPerHour,
-    travel = { yardsPerSecond = r.speed or Route.RUN_YPS, riding = r.riding, flightYardsPerSecond = Route.FLIGHT_YPS,
+    -- (Every known flight point goes, for the app's check to price legs as
+    -- the plan does; the AI is shown the maxFlights nearest the character.)
+    maxFlights = Route.MAX_FLIGHTS,
+    -- (straightYardsPerSecond: the measured speed, no leg on the ground
+    -- priced faster than its straight line at it, Route.GroundMinutes.)
+    travel = { yardsPerSecond = r.speed or Route.RUN_YPS, straightYardsPerSecond = num(r.speedRaw) or r.speed or Route.RUN_YPS,
+      riding = r.riding, flightYardsPerSecond = Route.FLIGHT_YPS,
       flightFixedMinutes = Route.FLIGHT_FIXED_MIN, roadFactor = Route.ROAD_FACTOR, flyMinYards = Route.FLY_MIN,
       flyCut = Route.FLY_CUT, flyCutSameZone = Route.FLY_CUT_SAME_ZONE, hearthMinutes = Route.HEARTH_CAST_MIN,
       unplacedMinutes = Route.UNPLACED_MIN, crossWaitMinutes = Route.CROSS_WAIT_MIN, crossRideMinutes = Route.CROSS_RIDE_MIN,
@@ -7848,7 +8120,7 @@ function Route.SteerPlan(r, steer)
   local flights = {}
   for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
   table.sort(flights, function(a, b) return (a.id or 0) < (b.id or 0) end)
-  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {})
+  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {}, r.speedRaw)
   for _, st in ipairs(stepsFor(seq, from, flights, ctx, hearthUsed)) do history[#history + 1] = st end
   local own = 0
   for _, id in ipairs(r.localOrder or {}) do if removed[id] then own = own + 1 end end
@@ -7890,7 +8162,7 @@ function Route.SteerPlan(r, steer)
   if num(steer.horizonMinutes) then r.horizon = steer.horizonMinutes end
   local byId = {}
   for _, f in ipairs(flights) do byId[f.id] = f end
-  local tctx = Route.TimeContext(byId, r.speed, r.hearth, r.crossings or {})
+  local tctx = Route.TimeContext(byId, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
   local minutes, xp = Route.OrderMinutes(r.steps, r, tctx, r.horizon)
   r.minutes, r.xp = floor(minutes + 0.5), floor(xp + 0.5)
   r.xpPerHour = Route.XpPerHour(r.steps, r, tctx, r.horizon)
@@ -7987,7 +8259,7 @@ function Route:OnResult(res)
   local flights = {}
   for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
   table.sort(flights, function(a, b) return (a.id or 0) < (b.id or 0) end)
-  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {})
+  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {}, r.speedRaw)
   local function stopsOf(list)
     local seq, seen = {}, {}
     for _, st in ipairs(list) do
@@ -9039,7 +9311,7 @@ function Route:AddLooked(r, rows)
     end
   end
   if here.zone then aheadZones[here.zone] = true end
-  local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {})
+  local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {}, r.speedRaw)
   local bar = Route.PlanBar(r)
   local calibWork = type(r.calib) == "table" and num(r.calib.work) or nil
   -- Its worth by the plan's bar: its experience (the creatures it kills
@@ -9128,10 +9400,11 @@ function Route:Tick()
     if onTaxi then self.taxi.on = true elseif self.taxi.on then self:TaxiLanded() end
   end
   if self.lookAt and t >= self.lookAt then self:StartLook() else self:CheckMoved(t) end
-  -- Zone changes on the ground (crossings seen), the play time and the experience gained.
+  -- Zone changes on the ground (crossings seen), the play time and the experience gained, the speed.
   self:WatchGround(t)
   self:TrackActive(t)
   self:TrackXp(true)
+  self:TrackSpeed(t)
   for id, at in pairs(pendingRemoval) do
     if turnedIn[id] then pendingRemoval[id] = nil
     elseif t - at >= self.ABANDON_WAIT then
@@ -9145,6 +9418,8 @@ function Route:Tick()
   local st = cur and r.steps[cur]
   if st and st.kind == "fly" and UnitOnTaxi and safe(UnitOnTaxi, "player") then st.flew = true end
   if st and not st.stop then self:Check() end
+  -- (A fly or travel step current: walk or fly decided again from here, now and then.)
+  self:RecheckMoving(t)
   self:CheckPlaces(t)
   self:CheckElsewhere(t)
   self:UpdateWaypoint()
@@ -9225,7 +9500,7 @@ function Route:Resort(trigger)
   for _, st in ipairs(stops) do if st.waitTask then st.block = lowest and lowest + 0.5 or nil end end
   -- (The hearthstone as it is now: it may make a crossing, once in a route.)
   local order = Route.LocalOrder(stops, here, flights, { hearth = Route.Hearth(), hearthUsed = hearthUsed,
-    crossings = r.crossings or {}, speed = r.speed })
+    crossings = r.crossings or {}, speed = r.speed, speedRaw = r.speedRaw })
   local steps = {}
   for _, st in ipairs(history) do steps[#steps + 1] = st end
   local after = {}
@@ -9271,6 +9546,140 @@ function Route:Resort(trigger)
   if self.onResort then pcall(self.onResort, trigger, moved) end
   self:Changed()
   return true
+end
+
+-- Flight points learned meanwhile ------------------------------------------------------
+-- Core:RememberFlightPaths saves the known flight points at every flight
+-- master's map (TAXIMAP_OPENED) and tells the route (before: the ids known
+-- until then). Every known one the plan lacks joins it (r.flights, with its
+-- place: Route.KnownFlights) and the steps still to do are ordered again
+-- ("flight point", Route:Resort), their flights with them; the flight
+-- times learned on the continent of a new one are dropped (the server may
+-- fly them through it: Route.ForgetLearned). Then the current moving step
+-- is decided again from here (Route:RecheckMoving), the map being open.
+function Route:FlightsChanged(before)
+  local new = {}
+  if type(before) == "table" then
+    for id in pairs(Route.KnownFlightIds()) do if not before[id] then new[#new + 1] = id end end
+  end
+  if #new > 0 then Route.ForgetLearned(new) end
+  local r = self:Current()
+  if r then
+    r.flights = type(r.flights) == "table" and r.flights or {}
+    local added = 0
+    for _, f in ipairs(Route.KnownFlights(placed(r.at) and r.at or Route.Here())) do
+      if not r.flights[f.id] then r.flights[f.id] = f; added = added + 1 end
+    end
+    if added > 0 then
+      r.flightsJoined = (num(r.flightsJoined) or 0) + added
+      if not self:Resort("flight point") then self:Changed() end
+    end
+  end
+  self:RecheckMoving(nil, true)
+end
+
+-- Drops the flight times learned (Route.LearnFlight) on the continents of
+-- the flight points `ids` (a list): every pair from a flight point known
+-- there (the saved lists) or in the game's data on the same continent.
+function Route.ForgetLearned(ids)
+  local data = charData()
+  local learned = data and type(data.flightsLearned) == "table" and data.flightsLearned or nil
+  if not learned then return 0 end
+  local nodes = type(ns.FlightData) == "table" and type(ns.FlightData.nodes) == "table" and ns.FlightData.nodes or {}
+  local onCont, conts = {}, {}
+  for _, id in ipairs(ids) do
+    if nodes[id] and num(nodes[id].c) then conts[nodes[id].c] = true end
+    for _, rec in pairs(type(data.flights) == "table" and data.flights or {}) do
+      local here = false
+      for _, e in ipairs(type(rec) == "table" and type(rec.known) == "table" and rec.known or {}) do
+        if type(e) == "table" and e.id == id then here = true end
+      end
+      if here then
+        for _, e in ipairs(rec.known) do if type(e) == "table" and num(e.id) then onCont[e.id] = true end end
+      end
+    end
+  end
+  for id, n in pairs(nodes) do
+    if type(n) == "table" and conts[n.c] then onCont[id] = true end
+  end
+  local n = 0
+  for k, e in pairs(learned) do
+    if type(e) ~= "table" or onCont[e.from] or onCont[e.to] then
+      learned[k] = nil
+      n = n + 1
+    end
+  end
+  return n
+end
+
+-- The current moving step decided again ------------------------------------------------
+-- Walk or fly is decided where the order is worked out (movement: from the
+-- stop before, or from where the character stood at a re-sort). While a fly
+-- or travel step is current, every MOVE_RECHECK seconds (and when a flight
+-- master's map opens: Route:FlightsChanged) the same choice is made again
+-- from where the character stands, at the plan's speeds; when it differs (a
+-- flight now quicker than the walk, a walk now quicker than the flight,
+-- another pair of flight points), the moving steps up to the next stop are
+-- replaced by the new ones, each with where it was decided from (at), so
+-- the details explain the choice in use (Route.WayStart). Not on a taxi,
+-- not when the way crosses the sea or takes the hearthstone, not to a stop
+-- with no place. r.redecided counts the replacements (/ia datos).
+Route.MOVE_RECHECK = 5
+function Route:RecheckMoving(t, force)
+  local r = self:Current()
+  if not r then return false end
+  t = t or GetTime()
+  if not force and self.moveCheckAt and t - self.moveCheckAt < Route.MOVE_RECHECK then return false end
+  self.moveCheckAt = t
+  local cur = self:CurrentIndex(r)
+  local st = cur and r.steps[cur]
+  if not (st and (st.kind == "fly" or st.kind == "travel")) then return false end
+  if UnitOnTaxi and safe(UnitOnTaxi, "player") then return false end
+  -- The moving steps up to the next stop: flights and travel only.
+  local j = cur
+  while r.steps[j] and not r.steps[j].stop do
+    local k = r.steps[j].kind
+    if (k ~= "fly" and k ~= "travel") or r.steps[j].state then return false end
+    j = j + 1
+  end
+  local s = r.steps[j] and r.stops[r.steps[j].stop]
+  local here = Route.Here()
+  if not (s and placed(s) and placed(here)) or dist(here, s) >= FAR then return false end
+  local flights = {}
+  for _, f in pairs(type(r.flights) == "table" and r.flights or {}) do flights[#flights + 1] = f end
+  table.sort(flights, function(a, b) return (a.id or 0) < (b.id or 0) end)
+  local ctx = Route.TimeContext(flights, r.speed, nil, r.crossings or {}, r.speedRaw)
+  local way = {}
+  movement(way, here, s, flights, nil, nil, ctx)
+  local same = j - cur == #way
+  for k, w in ipairs(way) do
+    local o = r.steps[cur + k - 1]
+    if not (o and not o.stop and o.kind == w.kind and o.from == w.from and o.to == w.to and o.zone == w.zone) then same = false end
+  end
+  if same then return false end
+  for _ = cur, j - 1 do table.remove(r.steps, cur) end
+  for k, w in ipairs(way) do table.insert(r.steps, cur + k - 1, w) end
+  numberSteps(r.steps)
+  r.pointAt = nil
+  r.redecided = (num(r.redecided) or 0) + 1
+  self:UpdateWaypoint()
+  self:Changed()
+  return true
+end
+
+-- Where the walk-or-fly choice of the way to step i was made from: step
+-- i's own when it is a moving step, else that of the moving step before it
+-- since the last stop (movement keeps it: at); nil when none kept one.
+function Route.WayStart(r, i)
+  local st = r and r.steps and r.steps[i]
+  if not st then return nil end
+  if not st.stop then return placed(st.at) and st.at or nil end
+  for j = i - 1, 1, -1 do
+    local o = r.steps[j]
+    if not o or o.stop or o.kind == "cross" or o.kind == "hearth" then return nil end
+    if placed(o.at) then return o.at end
+  end
+  return nil
 end
 
 -- Why the route's options leave a quest of the log out, or nil: "failed",
@@ -10232,17 +10641,17 @@ function Route:Details(i)
       -- A nearer flight point not known yet: one to pick up on the way. When
       -- the route walks there, also the nearest one known, and the quickest
       -- flight between known ones it weighed against the ground
-      -- (Route.WeighFlights, by the route's own time model), from where
-      -- "Getting there" starts.
+      -- (Route.WeighFlights, by the route's own time model), from where the
+      -- walk was decided (Route.WayStart), else where "Getting there" starts.
       if p.zone and here.zone and p.zone ~= here.zone then
         local f = Route.NearestFlightPoint(p)
         if f and not f.known then
           where(string.format(L.ROUTE_D_FLIGHT_UNKNOWN, f.name))
           if not (a and b) then
-            local ctx = Route.TimeContext(r.flights, num(r.speed), nil, r.crossings or {})
+            local ctx = Route.TimeContext(r.flights, num(r.speed), nil, r.crossings or {}, num(r.speedRaw))
             local k = Route.NearestFlights(ctx.flights, p, 1)[1]
             if k then where(string.format(L.ROUTE_D_KNOWN_NEAREST, k.f.name or "?", Route.DistanceText(k.d) or "?")) end
-            local w, groundMin = Route.WeighFlights(self:WayFrom(i, r), p, ctx.flights, ctx)
+            local w, groundMin = Route.WeighFlights(Route.WayStart(r, i) or self:WayFrom(i, r), p, ctx.flights, ctx)
             if w then
               local function minutes(m) return (string.format("%.1f", m):gsub("%.", L.DECIMAL)) end
               where(string.format(L.ROUTE_D_KNOWN_WEIGHED, w.a.name or "?", w.b.name or "?", minutes(w.minutes), minutes(groundMin)))
@@ -10774,47 +11183,65 @@ end
 -- crossing between the two (Route:WatchGround, every second and at a zone
 -- change). Not on a taxi, not across a loading screen (Route:GroundReset),
 -- not after more than SEEN_JUMP yards or SEEN_GAP seconds since the last
--- reading (a hearthstone, boat, portal or death). Each of the two places
--- must be on a map of the zone it was read in (Route.Here reads the map
--- and place, and the zone's name, apart: a teleport or a landing can show
--- the new zone's name with the old place, or the other way round, for a
--- moment). Then it waits (groundPending): kept once a reading at least
--- SEEN_HOLD seconds later, within SEEN_GAP, shows no jump of more than
--- SEEN_JUMP yards from it; dropped otherwise. Kept in the character's
--- saved data (crossingsSeen: { za, na, zb, nb: the zones' map ids and names;
--- c, a, b: the two places (m, x, y, wx, wy), from a in za to b in zb as
--- first walked; at; n: times seen; back: times seen the other way }), the last
--- SEEN_KEPT, one per two zones within SEEN_SAME yards. Only with ground data
--- loaded: one far from the data's joins its graph (Route.Ground).
+-- reading (a hearthstone, boat, portal or death), not dead or a ghost (a
+-- ghost's run crosses water and cliffs), not swimming (a river swum is no
+-- way to ride), not carried (moved SEEN_STILL yards or more while the speed,
+-- GetUnitSpeed, reads 0 at both readings: a zeppelin's track runs along a
+-- border every ride). Each of the two places must be on a map of the zone
+-- it was read in (Route.Here reads the map and place, and the zone's name,
+-- apart: a teleport or a landing can show the new zone's name with the old
+-- place, or the other way round, for a moment). Then it waits
+-- (groundPending): kept once SEEN_HOLD seconds of readings follow, each
+-- within SEEN_GAP seconds and SEEN_JUMP yards of the one before, with no
+-- death, swim or transport; dropped otherwise. A fall at the zone change
+-- (IsFalling, at either reading) marks it (fall: one way). Kept in the
+-- character's saved data (crossingsSeen: { za, na, zb, nb: the zones' map
+-- ids and names; c, a, b: the two places (m, x, y, wx, wy), from a in za to
+-- b in zb as first walked; at; n: times seen; back: times seen the other
+-- way; v: SEEN_RULES; fall: every sighting a fall }), the last SEEN_KEPT,
+-- one per two zones within SEEN_SAME yards. Only with ground data loaded:
+-- one far from the data's joins its graph (Route.SeenJoins).
 function Route:WatchGround(t)
   if type(ns.GroundData) ~= "table" then return end
   t = t or GetTime()
   if UnitOnTaxi and safe(UnitOnTaxi, "player") then self.groundLast, self.groundPending = nil, nil return end
+  -- (Dead or a ghost: what is waiting goes, and nothing is read.)
+  if UnitIsDeadOrGhost and safe(UnitIsDeadOrGhost, "player") then
+    if self.groundPending then self.seenRefused = (self.seenRefused or 0) + #self.groundPending end
+    self.groundLast, self.groundPending = nil, nil
+    return
+  end
   local here = Route.Here()
   local z = zoneIdOf(here)
   if not (z and here.c and here.wx) then self.groundLast, self.groundPending = nil, nil return end
-  -- Crossings seen waiting for a reading after them.
+  local speed = Route.UnitSpeed()
+  local swimming = IsSwimming and safe(IsSwimming) and true or false
+  local falling = IsFalling and safe(IsFalling) and true or false
+  local last = self.groundLast
+  local stepOk = last and last.place.c == here.c and t - last.t <= Route.SEEN_GAP and hyp(last.place, here) <= Route.SEEN_JUMP
+  -- (Moved while the speed read 0, now and before: on a zeppelin or a boat.)
+  local carried = stepOk and speed == 0 and last.speed == 0 and hyp(last.place, here) >= Route.SEEN_STILL
+  -- Crossings seen waiting for the readings after them.
   local waiting = {}
   for _, p in ipairs(self.groundPending or {}) do
-    if here.c ~= p.b.c or hyp(p.b, here) > Route.SEEN_JUMP or t - p.t > Route.SEEN_GAP then
+    if not stepOk or carried or swimming then
       self.seenRefused = (self.seenRefused or 0) + 1
     elseif t - p.t >= Route.SEEN_HOLD then
-      self:RecordCrossing(p.a, p.za, p.b, p.zb)
+      self:RecordCrossing(p.a, p.za, p.b, p.zb, p.fall)
     else
       waiting[#waiting + 1] = p
     end
   end
   self.groundPending = #waiting > 0 and waiting or nil
-  local last = self.groundLast
-  self.groundLast = { t = t, place = here, z = z }
+  self.groundLast = { t = t, place = here, z = z, speed = speed, falling = falling }
   if not last or last.z == z then return end
-  if t - last.t > Route.SEEN_GAP or last.place.c ~= here.c or hyp(last.place, here) > Route.SEEN_JUMP then return end
-  if zoneMapOf(last.place.map) ~= last.z or zoneMapOf(here.map) ~= z then
+  if not stepOk then return end
+  if zoneMapOf(last.place.map) ~= last.z or zoneMapOf(here.map) ~= z or swimming or carried then
     self.seenRefused = (self.seenRefused or 0) + 1
     return
   end
   self.groundPending = self.groundPending or {}
-  table.insert(self.groundPending, { a = last.place, za = last.z, b = here, zb = z, t = t })
+  table.insert(self.groundPending, { a = last.place, za = last.z, b = here, zb = z, t = t, fall = (falling or last.falling) or nil })
 end
 
 -- A loading screen: the next reading starts afresh (a crossing still waiting is dropped).
@@ -10822,9 +11249,9 @@ function Route:GroundReset()
   self.groundLast, self.groundPending = nil, nil
 end
 
--- Keeps a crossing seen from place a (zone za) to place b (zone zb). Returns
--- true when it is a new one.
-function Route:RecordCrossing(a, za, b, zb)
+-- Keeps a crossing seen from place a (zone za) to place b (zone zb), `fall`
+-- when the character was falling at it. Returns true when it is a new one.
+function Route:RecordCrossing(a, za, b, zb, fall)
   local data = charData()
   if not data then return false end
   data.crossingsSeen = type(data.crossingsSeen) == "table" and data.crossingsSeen or {}
@@ -10835,25 +11262,34 @@ function Route:RecordCrossing(a, za, b, zb)
       and type(e.a) == "table" and type(e.b) == "table" and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy)
       and hyp(mid, { wx = (e.a.wx + e.b.wx) / 2, wy = (e.a.wy + e.b.wy) / 2 }) <= Route.SEEN_SAME then
       e.n = (num(e.n) or 1) + 1
+      -- (Seen twice: it may join the graph now.)
+      if e.n == Route.SEEN_TWICE then Route.seenVersion = Route.seenVersion + 1 end
       -- Walked the other way too: a crossing both ways from now on.
       if e.za == zb and e.zb == za then
         local first = not ((num(e.back) or 0) > 0)
         e.back = (num(e.back) or 0) + 1
         if first then Route.seenVersion = Route.seenVersion + 1 end
+      elseif e.fall and not fall then
+        -- (Walked this time, not fallen: both ways.)
+        e.fall = nil
+        Route.seenVersion = Route.seenVersion + 1
       end
       return false
     end
   end
   local function spot(p) return { m = p.map, x = p.x, y = p.y, wx = p.wx, wy = p.wy } end
-  list[#list + 1] = { za = za, na = a.zone, zb = zb, nb = b.zone, c = a.c, a = spot(a), b = spot(b), at = now(), n = 1 }
+  list[#list + 1] = { za = za, na = a.zone, zb = zb, nb = b.zone, c = a.c, a = spot(a), b = spot(b), at = now(), n = 1,
+    v = Route.SEEN_RULES, fall = fall and true or nil }
   while #list > Route.SEEN_KEPT do table.remove(list, 1) end
   Route.seenVersion = Route.seenVersion + 1
   return true
 end
 
 -- "Badlands -> Riverglades: 35 yd from the data's", "...: 420 yd from the
--- data's, added" or "...: not in the data, added", one line per crossing
--- seen; then those dropped as not believable (Route.PruneSeen).
+-- data's, added, both ways", "...: added once seen twice" or "...: not in
+-- the data, added", one line per crossing seen, with its shape, and for one
+-- kept before SEEN_RULES "learned under the old rules"; then those dropped
+-- as not believable (Route.PruneSeen).
 function Route.CrossingsSeenLines()
   local g = Route.Ground()
   local out = {}
@@ -10862,14 +11298,14 @@ function Route.CrossingsSeenLines()
       local line = string.format("%s -> %s: ", tostring(e.na or e.za), tostring(e.nb or e.zb))
       local d = g and Route.SeenDistance(g, e)
       local n = num(e.n) or 1
-      -- (Added: one way, as walked, until seen the other way.)
-      local way = (num(e.back) or 0) > 0 and ", both ways" or ", one way"
+      local joins, oneWay = Route.SeenJoins(e, d or nil)
+      local added = joins and (", added" .. (oneWay and ", one way" or ", both ways")) or ", added once seen twice"
       if not g then line = line .. "no ground data loaded"
-      elseif not d then line = line .. (n >= Route.SEEN_TWICE and ("not in the data, added" .. way) or "not in the data, added once seen twice")
-      else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and (", added" .. way) or "") end
-      -- Its shape: the two maps read, the yards between its places, how often seen.
-      line = line .. string.format(" (maps %s > %s, %d yd apart, seen %d)", tostring(e.a.m or "?"), tostring(e.b.m or "?"),
-        floor(hyp(e.a, e.b) + 0.5), n)
+      elseif not d then line = line .. "not in the data" .. added
+      else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and added or "") end
+      -- Its shape: the two maps read, the yards between its places, how often seen; a fall; the rules it was kept under.
+      line = line .. string.format(" (maps %s > %s, %d yd apart, seen %d%s%s)", tostring(e.a.m or "?"), tostring(e.b.m or "?"),
+        floor(hyp(e.a, e.b) + 0.5), n, e.fall and ", a fall" or "", (num(e.v) or 1) < Route.SEEN_RULES and ", learned under the old rules" or "")
       out[#out + 1] = line
     end
   end
@@ -10938,7 +11374,8 @@ function Route:TrackActive(t)
   if placed(here) then
     local p = self.activePlace
     if not p or dist(p, here) > Route.IDLE_YARDS then
-      if p then self.activeAt = t; acted = true end
+      -- (movedAt: the last time the character moved, for the time stood at a stop: Route.TimeCheckOff.)
+      if p then self.activeAt = t; acted = true; self.movedAt = t end
       self.activePlace = here
     end
   end
@@ -10996,17 +11433,45 @@ end
 --     (Route:CalibWindow; one left behind CALIB_WINDOW_YARDS away is shut):
 --     not quest work, not counted.
 -- A sample that holds the AFK flag, a quiet stretch over CALIB_LONG_QUIET (a
--- likely half-AFK) or a loading screen is dropped whole. The pace and the
--- experience per hour shown keep the play time above.
+-- likely half-AFK), a loading screen, a death or a ghost (deaths: UnitIsDeadOrGhost
+-- seen, PLAYER_DEAD, PLAYER_UNGHOST) or a jump (jumps: CALIB_JUMP_YARDS or
+-- more from one reading to the next, CALIB_JUMP_SECONDS apart at most, off a
+-- taxi: Route:CalibJump) is dropped whole. The pace and the experience per
+-- hour shown keep the play time above.
 Route.CALIB_IDLE_AFTER = 45
 Route.CALIB_LONG_QUIET = 180
 Route.CALIB_WINDOW_YARDS = 30
+Route.CALIB_JUMP_YARDS = 300
+Route.CALIB_JUMP_SECONDS = 2
 
 function Route.CalibPlay()
   local store = Route.CalibStore(true)
   if not store then return nil end
-  if type(store.play) ~= "table" then store.play = { sec = 0, afk = 0, long = 0, loads = 0 } end
+  if type(store.play) ~= "table" then store.play = { sec = 0, afk = 0, long = 0, loads = 0, deaths = 0, jumps = 0 } end
   return store.play
+end
+
+-- A death, or a ghost brought back (PLAYER_DEAD, PLAYER_UNGHOST).
+function Route:CalibDeath()
+  local c = Route.CalibPlay()
+  if c then c.deaths = (num(c.deaths) or 0) + 1 end
+end
+
+-- Every second (Route:TrackCalib): the character CALIB_JUMP_YARDS or more
+-- from where it was at the reading before, within CALIB_JUMP_SECONDS, off a
+-- taxi at both: a jump (a hearthstone with no loading screen, a summon, a
+-- graveyard), counted.
+function Route:CalibJump(here, onTaxi)
+  local t = GetTime()
+  local last = self.calibPlace
+  local p = type(here) == "table" and num(here.c) and num(here.wx) and num(here.wy)
+    and { c = here.c, wx = here.wx, wy = here.wy, t = t, taxi = onTaxi and true or nil } or nil
+  self.calibPlace = p
+  if not (last and p) or onTaxi or last.taxi or t - last.t > Route.CALIB_JUMP_SECONDS then return end
+  if last.c ~= p.c or hyp(last, p) >= Route.CALIB_JUMP_YARDS then
+    local c = Route.CalibPlay()
+    if c then c.jumps = (num(c.jumps) or 0) + 1 end
+  end
 end
 
 -- A spell cast, a loot window opened, quest progress: something done.
@@ -11056,6 +11521,11 @@ function Route:TrackCalib(acted, afk, onTaxi, here)
   local wall = now()
   local gap = wall - (num(c.at) or wall)
   c.at = wall
+  -- (A death or a ghost: counted once a time; a jump: Route:CalibJump.)
+  local dead = UnitIsDeadOrGhost and safe(UnitIsDeadOrGhost, "player") and true or false
+  if dead and not self.calibDead then c.deaths = (num(c.deaths) or 0) + 1 end
+  self.calibDead = dead
+  self:CalibJump(here, onTaxi)
   if self.calibPoke then acted, self.calibPoke = true, nil end
   -- (Logged out, or a reload: neither.)
   if gap <= 0 or gap > Route.ACTIVE_GAP then self.calibQuiet, self.calibLongSeen = 0, nil return end
@@ -11082,12 +11552,13 @@ function Route:TrackCalib(acted, afk, onTaxi, here)
   end
 end
 
--- The counts now, the check-off being something done: { sec, afk, long, loads }.
+-- The counts now, the check-off being something done: { sec, afk, long, loads, deaths, jumps }.
 function Route:CalibNow()
   local c = Route.CalibPlay()
   if not c then return nil end
   self:CalibResolve(c)
-  return { sec = num(c.sec) or 0, afk = num(c.afk) or 0, long = num(c.long) or 0, loads = num(c.loads) or 0 }
+  return { sec = num(c.sec) or 0, afk = num(c.afk) or 0, long = num(c.long) or 0, loads = num(c.loads) or 0, deaths = num(c.deaths) or 0,
+    jumps = num(c.jumps) or 0 }
 end
 
 -- The experience really gained since the plan was made (r.xpReal, kept
@@ -11228,7 +11699,7 @@ function Route.Pace(r)
     if ta ~= tb then return ta < tb end
     return a < b
   end)
-  local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
+  local ctx = Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
   local lines, n, real, model, gaps, idleAll, byPlay = {}, 0, 0, 0, 0, 0, false
   for k = 2, #done do
     local i, j = done[k - 1], done[k]
@@ -11262,42 +11733,74 @@ function Route.Pace(r)
 end
 
 -- Calibration from real play -------------------------------------------------------------
--- The time model's numbers are first guesses (KILL_MIN, the speeds,
--- ROAD_FACTOR...): the pace showed work taking 1.8 times the model and the
--- ground often less. So each quest step checked off is timed against the
--- check-off before it (the character's, whatever the plan: routeCalib.last)
--- as the pace does (the time played between the two, idle left out) and
--- against the model's minutes for the way there and the work, as first
--- guessed (nothing calibrated in them: r.speedRaw, s.wf), kept per character
--- (routeCalib = { work = { { r, m } }, ground = { { r, m } } }, the last
+-- The time model's numbers are first guesses (KILL_MIN, ROAD_FACTOR, the
+-- zones' factors...): the pace showed work taking 1.8 times the model. So
+-- each quest step checked off is timed against the check-off before it (the
+-- character's, whatever the plan: routeCalib.last, which keeps where the
+-- character stood then, Route.Here, and its play time counts) as the pace
+-- does (the time played between the two, idle left out), kept per character
+-- (routeCalib = { v, work = { { r, m } }, ground = { { r, m } } }, the last
 -- CALIB_KEPT of each):
---   work: an objective (the way to it and its work), the model
---     CALIB_MODEL_MIN minutes at least;
---   ground: a pick-up or hand-in reached on foot or mounted, a way of
---     CALIB_LEG_MIN minutes at least (a giver next to the last one says
---     nothing of the speed).
+--   ground: a pick-up or hand-in, the character having moved CALIB_LEG_YARDS
+--     or more in a straight line since the last check-off (a giver next to
+--     the last one says nothing of the way): the travel alone (the real
+--     minutes less the stop's own: the time stood still before the
+--     check-off, the model's PICKUP_MIN or TURNIN_MIN at most) against the
+--     ground's minutes between the two places the character stood at
+--     (Route.GroundYards, the data's factors) at the speed measured in the
+--     game (Route.Speed; until measured, no ground sample), with no
+--     ZONE_CHANGE_MIN;
+--   work: an objective, its work's model (as first guessed: s.minutes less
+--     its work factor, s.wf) CALIB_MODEL_MIN minutes at least: the real
+--     minutes less the leg there as now calibrated (Route.LegMinutes from
+--     where the character stood), against that model; only when the leg is
+--     under CALIB_LEG_SHARE of the model (a sample mostly of travel says
+--     little of the work). A stop with no work worked out (s.minutes: one
+--     added after the plan) is not timed.
 -- Not timed: a way flown (or one the model would fly), across the sea or by
 -- the hearthstone (flights are learned on their own: Route.LearnFlight), a
--- gap over PACE_GAP_MIN, a step with no place. With CALIB_MIN samples or
--- more, the median of real over model is a factor, within CALIB_FACTOR_MIN
--- and CALIB_FACTOR_MAX: the work factor multiplies an objective's work
--- (Route.WorkMinutes), the ground factor the ground's minutes (the plan's
--- ground speed is divided by it: Route:NewPlan). /ia datos shows both.
+-- gap over PACE_GAP_MIN, a check-off with no place. With CALIB_MIN samples
+-- or more, the median of real over model is a factor: the work factor
+-- (within CALIB_FACTOR_MIN and CALIB_FACTOR_MAX) multiplies an objective's
+-- work (Route.WorkMinutes); the ground factor (within CALIB_GROUND_MIN and
+-- CALIB_GROUND_MAX) divides the plan's ground speed (Route:NewPlan), and a
+-- leg is never priced faster than its straight line at the measured speed
+-- (Route.GroundMinutes): a ride can't beat it, whatever the factor. The
+-- factor scales the whole ground way rather than only each zone's excess
+-- over the straight line (1 + g x (factor - 1)): one number learned from
+-- every leg, a zone change's or not (the excess of a leg through crossings
+-- would need the way at factor 1 for each sample), not dominated by the
+-- noise of zones whose factor is near 1 (Tanaris 1.16), and the app's
+-- check mirrors it with one more number (the measured speed). /ia datos
+-- shows both. CALIB_VERSION 2 dropped the samples kept before it once:
+-- they were timed from the last stop's planned place, counted ZONE_CHANGE_MIN
+-- in the ground's model and divided by a speed never measured.
 Route.CALIB_KEPT = 30
-Route.CALIB_MIN = 5
+Route.CALIB_MIN = 10
 Route.CALIB_FACTOR_MIN = 0.6
 Route.CALIB_FACTOR_MAX = 3
-Route.CALIB_LEG_MIN = 1
+Route.CALIB_GROUND_MIN = 0.8
+Route.CALIB_GROUND_MAX = 1.5
+Route.CALIB_LEG_YARDS = 500
 Route.CALIB_MODEL_MIN = 1
+Route.CALIB_LEG_SHARE = 1 / 3
+Route.CALIB_VERSION = 2
 
 function Route.CalibStore(create)
   local data = charData()
   if type(data) ~= "table" then return nil end
-  if type(data.routeCalib) ~= "table" then
+  local store = data.routeCalib
+  if type(store) ~= "table" then
     if not create then return nil end
-    data.routeCalib = {}
+    store = { v = Route.CALIB_VERSION }
+    data.routeCalib = store
   end
-  return data.routeCalib
+  if (num(store.v) or 1) < Route.CALIB_VERSION then
+    -- (Samples of an older version: dropped once, the play time's counts kept.)
+    store.work, store.ground, store.dropped, store.last = nil, nil, nil, nil
+    store.v, store.cleared = Route.CALIB_VERSION, now()
+  end
+  return store
 end
 
 -- The factors in use: { work, ground (1 until learned), nWork, nGround (the
@@ -11305,6 +11808,7 @@ end
 function Route.Calibration()
   local store = Route.CalibStore(false)
   local out = { work = 1, ground = 1, nWork = 0, nGround = 0 }
+  local bounds = { work = { Route.CALIB_FACTOR_MIN, Route.CALIB_FACTOR_MAX }, ground = { Route.CALIB_GROUND_MIN, Route.CALIB_GROUND_MAX } }
   for _, kind in ipairs({ "work", "ground" }) do
     local ratios = {}
     for _, e in ipairs(store and type(store[kind]) == "table" and store[kind] or {}) do
@@ -11315,7 +11819,7 @@ function Route.Calibration()
     if n >= Route.CALIB_MIN then
       local med = medianOf(ratios)
       out[kind .. "Median"] = med
-      out[kind] = math.max(Route.CALIB_FACTOR_MIN, math.min(Route.CALIB_FACTOR_MAX, med))
+      out[kind] = math.max(bounds[kind][1], math.min(bounds[kind][2], med))
     end
   end
   return out
@@ -11335,15 +11839,22 @@ end
 -- A quest step just checked off (st, of plan r): timed against the last
 -- check-off (see above) by the calibration's own play time (Route:CalibNow:
 -- quiet stretches of CALIB_IDLE_AFTER, the AFK flag and vendors left out),
--- then the last check-off from here on. `first`: the first quest step of
--- this check (more checked off in the same second are not timed: nothing
--- was played between them). A sample is dropped whole, and counted by why
--- (routeCalib.dropped = { work = { [why] = n }, ground = ... }), when it
--- holds the AFK flag ("afk"), a quiet stretch over CALIB_LONG_QUIET ("long
--- quiet"), a loading screen ("loading screen"), a flight, a crossing or the
--- hearthstone ("flight or crossing"), a gap over PACE_GAP_MIN ("gap"), or
--- when its real minutes are under CALIB_OUT_LOW or over CALIB_OUT_HIGH times
--- the model's ("outlier").
+-- then the last check-off from here on (where the character stands, with no
+-- place when the game gives none: the next one is not timed). `first`: the
+-- first quest step of this check (more checked off in the same second are
+-- not timed: nothing was played between them). A sample is dropped whole,
+-- and counted by why (routeCalib.dropped = { work = { [why] = n }, ground
+-- = ... }), when it holds the AFK flag ("afk"), a quiet stretch over
+-- CALIB_LONG_QUIET ("long quiet"), a loading screen ("loading screen"), a
+-- death or a ghost ("death"), a jump of CALIB_JUMP_YARDS in a moment off a
+-- taxi ("jump": a hearthstone without a loading screen, a summon, a
+-- graveyard), a flight, a crossing or the hearthstone ("flight or
+-- crossing"), a gap over PACE_GAP_MIN ("gap"); when it is quicker than the
+-- straight line between the two places at the measured speed ("faster than
+-- a straight ride"); a ground one before the speed is measured ("speed not
+-- measured"); a work one whose leg is CALIB_LEG_SHARE of its model or more
+-- ("mostly travel"); or when its real minutes are under CALIB_OUT_LOW or
+-- over CALIB_OUT_HIGH times the model's ("outlier").
 Route.CALIB_OUT_LOW = 0.2
 Route.CALIB_OUT_HIGH = 5
 function Route.CalibDrop(store, kind, why)
@@ -11358,25 +11869,36 @@ function Route.TimeCheckOff(r, st, first)
   local last = type(store.last) == "table" and store.last or nil
   local at, act, idle = num(st.doneAt) or now(), num(st.doneAct), num(st.doneIdle)
   local counts = Route:CalibNow()
-  local here = placeOnly(s)
+  -- Where the character stands: the next sample's leg starts here.
+  local here = placeOnly(Route.Here()) or {}
+  local cur = placed(here) and placeOnly(here) or nil
   here.at, here.act, here.idle, here.calib = at, act, idle, counts
   store.last = here
-  if not (first and last and placed(last) and placed(s) and num(last.at) and at > last.at) then return end
-  -- What it would be a sample of: an objective's work, or the ground to a
-  -- pick-up or hand-in (one next to the last check-off says nothing).
-  local ctx = Route.TimeContext(r.flights, num(r.speedRaw) or num(r.speed), nil, r.crossings or {})
-  local kind, model
-  local far = dist(last, s) >= FAR
-  local leg = far and 0 or legMinutes(ctx, last, s)
-  if s.kind == "objective" then
-    local work = stopMinutes(s) / (num(s.wf) or 1)
-    if leg + work >= Route.CALIB_MODEL_MIN then kind, model = "work", leg + work end
-  elseif (s.kind == "pickup" or s.kind == "turnin") and (far or leg >= Route.CALIB_LEG_MIN) then
-    kind, model = "ground", leg + stopMinutes(s)
+  if not (first and last and placed(last) and cur and num(last.at) and at > last.at) then return end
+  -- What it would be a sample of: the ground to a pick-up or hand-in, or an objective's work.
+  local speed, _, how = Route.Speed()
+  local calib = Route.Calibration()
+  local straight = measured(last, cur)
+  local kind, model, leg
+  if s.kind == "pickup" or s.kind == "turnin" then
+    if not straight or straight < Route.CALIB_LEG_YARDS then return end
+    kind = "ground"
+  elseif s.kind == "objective" then
+    if not (num(s.minutes) and placed(s)) then return end
+    model = s.minutes / (num(s.wf) or 1)
+    if model < Route.CALIB_MODEL_MIN then return end
+    kind = "work"
+  else
+    return
   end
-  if not kind then return end
-  -- (A flight, a crossing or the hearthstone between them: not ground or work.)
-  local moved = far or flownBetween(last.at, at) or Route.FlightOption(last, s, ctx.flights, ctx) ~= nil
+  local far = dist(last, cur) >= FAR or (kind == "work" and dist(last, s) >= FAR)
+  local to = kind == "work" and s or cur
+  -- (The data's ground at the measured speed, and as the plan prices it now.)
+  local ctxRaw = Route.TimeContext(r.flights, speed, nil, r.crossings or {}, speed)
+  local ctxCal = Route.TimeContext(r.flights, speed / calib.ground, nil, r.crossings or {}, speed)
+  -- (A flight, a crossing or the hearthstone between them, or a way the plan
+  -- would fly: not ground or work.)
+  local moved = far or flownBetween(last.at, at) or Route.FlightOption(last, to, ctxCal.flights, ctxCal) ~= nil
   for _, o in ipairs(r.steps or {}) do
     if (o.kind == "fly" or o.kind == "cross" or o.kind == "hearth") and o.state == "done" and num(o.doneAt) and o.doneAt > last.at and o.doneAt <= at then
       moved = true
@@ -11391,14 +11913,36 @@ function Route.TimeCheckOff(r, st, first)
   if counts.afk > (num(before.afk) or 0) then Route.CalibDrop(store, kind, "afk") return end
   if counts.long > (num(before.long) or 0) then Route.CalibDrop(store, kind, "long quiet") return end
   if counts.loads > (num(before.loads) or 0) then Route.CalibDrop(store, kind, "loading screen") return end
+  if counts.deaths > (num(before.deaths) or 0) then Route.CalibDrop(store, kind, "death") return end
+  if counts.jumps > (num(before.jumps) or 0) then Route.CalibDrop(store, kind, "jump") return end
   local real = math.max(0, counts.sec - before.sec) / 60
+  -- (The straight line between the two places at the measured speed: no
+  -- real way is quicker; a speed buff or a teleport not seen is.)
+  local straightMin = (straight or 0) / math.max(speed, 0.01) / 60
+  if kind == "ground" then
+    if not (type(how) == "string" and how:match("^measured")) then Route.CalibDrop(store, kind, "speed not measured") return end
+    local g = Route.GroundOf(ctxRaw)
+    model = (g and Route.GroundYards(g, last, cur) or straight * Route.ROAD_FACTOR) / speed / 60
+    -- The stop's own minutes: the time stood still before the check-off
+    -- (Route:TrackActive), the model's at most (and when not known).
+    local own = stopMinutes(s)
+    local stood = num(Route.movedAt) and math.max(0, GetTime() - Route.movedAt) / 60 or own
+    real = real - math.min(stood, own)
+    if real < straightMin - 1e-9 then Route.CalibDrop(store, kind, "faster than a straight ride") return end
+  else
+    if real < straightMin - 1e-9 then Route.CalibDrop(store, kind, "faster than a straight ride") return end
+    leg = legMinutes(ctxCal, last, s)
+    if leg >= Route.CALIB_LEG_SHARE * model then Route.CalibDrop(store, kind, "mostly travel") return end
+    real = real - leg
+  end
   if real < Route.CALIB_OUT_LOW * model or real > Route.CALIB_OUT_HIGH * model then Route.CalibDrop(store, kind, "outlier") return end
   Route.NoteCalibration(kind, real, model)
 end
 
--- "work 1.42 (12 samples kept; 3 dropped: 2 afk, 1 outlier), ground 0.71
--- (8 samples kept)", "work 1.00 (3 samples kept, 5 needed), ground 1.00
--- (none kept)" for /ia datos; a median outside the bounds is named.
+-- "work 1.42 (12 samples kept; 3 dropped: 2 afk, 1 outlier), ground 0.91
+-- (12 samples kept)", "work 1.00 (3 samples kept, 10 needed), ground 1.00
+-- (none kept)" for /ia datos; a median outside the bounds is named, and the
+-- older samples dropped (CALIB_VERSION) while the factors are learned again.
 function Route.CalibrationText(c)
   c = c or Route.Calibration()
   local store = Route.CalibStore(false)
@@ -11425,6 +11969,9 @@ function Route.CalibrationText(c)
   if play then
     text = text .. string.format("; its play time %d min (quiet over %d s, AFK and vendors left out)", floor((num(play.sec) or 0) / 60 + 0.5),
       Route.CALIB_IDLE_AFTER)
+  end
+  if store and num(store.cleared) and (c.nWork < Route.CALIB_MIN or c.nGround < Route.CALIB_MIN) then
+    text = text .. string.format("; older samples dropped %s (version %d)", date("%Y-%m-%d %H:%M", store.cleared), Route.CALIB_VERSION)
   end
   return text
 end
@@ -11497,6 +12044,11 @@ function Route:Diagnostics()
   d.questTags = Route.QuestTagsText(r)
   -- The time model's factors learned from real play (Route.Calibration), with or without a plan.
   d.calibration = Route.CalibrationText()
+  -- The speed measured in the game, mounted and on foot (Route:TrackSpeed), and the one in use.
+  d.speed = Route.SpeedText()
+  -- The known flight points whose zone is not the game's map lookup's, and the cities' (Route.KnownFlights).
+  local fz = Route.FlightZoneLines()
+  if #fz > 0 then d.flightZones = fz end
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)
@@ -11510,6 +12062,12 @@ function Route:Diagnostics()
   -- The next steps still to do: which stop pulls the route where.
   local nextSteps = Route.NextStepsLines(r)
   if #nextSteps > 0 then d.nextSteps = nextSteps end
+  -- Moving steps decided again from where the character stood (Route:RecheckMoving),
+  -- and the flight points learned since the plan that joined it (Route:FlightsChanged).
+  if num(r.redecided) or num(r.flightsJoined) then
+    d.wayRedecided = string.format("%d moving step%s decided again from where you stood, %d flight point%s joined since the plan",
+      num(r.redecided) or 0, (num(r.redecided) or 0) == 1 and "" or "s", num(r.flightsJoined) or 0, (num(r.flightsJoined) or 0) == 1 and "" or "s")
+  end
   -- The play time: seconds played and idle so far (Route:TrackActive).
   local played, idle = Route.PlayCounts()
   if played then d.playTime = string.format("%d min played, %d min idle%s", floor(played / 60 + 0.5), floor(idle / 60 + 0.5),
@@ -11609,10 +12167,12 @@ function Route:Diagnostics()
     d.minutes = r.minutes
     d.xpPerHour = r.xpPerHour
     local kills = num(r.killXp) or 0
-    d.horizonUsed = string.format("%d min (%d to %d), %s xp (quests %s, kills %s%s), speed %s yd/s (riding %s%s)", r.minutes,
+    -- (The speed: measured in the game or by the riding rank, Route.Speed.)
+    local how = type(r.speedHow) == "string" and (r.speedHow:match("^measured") and (", " .. r.speedHow) or ", not measured: by the riding rank") or ""
+    d.horizonUsed = string.format("%d min (%d to %d), %s xp (quests %s, kills %s%s), speed %s yd/s (riding %s%s%s)", r.minutes,
       num(r.minMinutes) or Route.PLAN_MIN_MINUTES, num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES,
       tostring(r.xp or 0), tostring((num(r.xp) or 0) - kills), tostring(kills), num(r.rested) and string.format(", rested pool %d", r.rested) or "",
-      tostring(round1(num(r.speed)) or "?"), tostring(r.riding or 0), num(r.speedRaw) and num(r.speed) and abs(r.speedRaw - r.speed) > 1e-6
+      tostring(round1(num(r.speed)) or "?"), tostring(r.riding or 0), how, num(r.speedRaw) and num(r.speed) and abs(r.speedRaw - r.speed) > 1e-6
         and string.format(", %s yd/s before the ground factor", tostring(round1(r.speedRaw))) or "")
     -- The floor the plan's choices passed, and why it is short when it is.
     if num(r.floor) then d.floor = string.format("%s xp/min (killing creatures where you stand)", tostring(floor(r.floor + 0.5))) end
@@ -11858,7 +12418,7 @@ if events then
                        "PLAYER_LEVEL_UP", "ZONE_CHANGED", "ZONE_CHANGED_NEW_AREA", "ZONE_CHANGED_INDOORS",
                        "HEARTHSTONE_BOUND", "PLAYER_CONTROL_LOST", "PLAYER_CONTROL_GAINED", "USER_WAYPOINT_UPDATED",
                        "PLAYER_XP_UPDATE", "LOADING_SCREEN_ENABLED", "PLAYER_ENTERING_WORLD", "QUEST_WATCH_UPDATE",
-                       "UNIT_QUEST_LOG_CHANGED", "LOOT_OPENED",
+                       "UNIT_QUEST_LOG_CHANGED", "LOOT_OPENED", "PLAYER_DEAD", "PLAYER_UNGHOST",
                        "MERCHANT_SHOW", "MERCHANT_CLOSED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "BANKFRAME_OPENED",
                        "BANKFRAME_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "TRAINER_SHOW", "TRAINER_CLOSED" }) do
     pcall(events.RegisterEvent, events, e)
@@ -11923,6 +12483,10 @@ if events then
         Route:GroundReset()
         -- (A loading screen: no calibration sample across it; the windows it closed.)
         if event == "LOADING_SCREEN_ENABLED" then Route:CalibLoad() else Route.calibWindows = nil end
+      elseif event == "PLAYER_DEAD" or event == "PLAYER_UNGHOST" then
+        -- (A death, or back from a ghost: no calibration sample across it, no crossing seen.)
+        Route:CalibDeath()
+        Route:GroundReset()
       elseif event == "UNIT_SPELLCAST_SUCCEEDED" or event == "LOOT_OPENED" then
         -- (Something done, for the calibration's tighter count.)
         if event == "LOOT_OPENED" or arg1 == "player" then Route:CalibPoke() end
@@ -11946,6 +12510,6 @@ end
 -- The route's steps that call into the game or the window, traced for an
 -- error's diagnostics (Route.Caught).
 for _, name in ipairs({ "UpdateWaypoint", "SetWaypoint", "ClearWaypoint", "Check", "Resort", "OnLogChanged", "AddQuest",
-                        "PlaceFromGame", "OnTurnedIn", "ConfirmChains", "StartLook", "Changed" }) do
+                        "PlaceFromGame", "OnTurnedIn", "ConfirmChains", "StartLook", "Changed", "FlightsChanged", "RecheckMoving" }) do
   if type(Route[name]) == "function" then Route[name] = Route.Traced(name, Route[name]) end
 end

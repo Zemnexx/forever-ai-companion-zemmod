@@ -138,7 +138,7 @@ test('a flight much quicker than the tables is learned from one flight: the pair
     -- 170 s against 267: learned, that direction only.
     ns.Route.LearnFlight({ fromId = 1, toId = 2, from = "Splintertree Post", to = "Crossroads", real = 170, predicted = 267, at = 2 })
     a.learned, a.back = fm(1, 2), fm(2, 1)
-    -- One leg of a longer way: 1 to 3 through 2 (the second leg 10% less, chained).
+    -- One leg of a longer way: 1 to 3 through 2 (the second leg by the tables).
     a.chain = fm(1, 3)
     -- The median of the last three; then a fourth.
     ns.Route.LearnFlight({ fromId = 1, toId = 2, real = 190, predicted = 267, at = 3 })
@@ -166,7 +166,7 @@ test('a flight much quicker than the tables is learned from one flight: the pair
   assert.deepEqual(out.close, [267, 'path']);
   assert.deepEqual(out.learned, [170, 'learned']);
   assert.deepEqual(out.back, [267, 'path']);
-  assert.deepEqual(out.chain, [Math.round(170 + 8000 / 30 * 0.9), 'learned']);
+  assert.deepEqual(out.chain, [Math.round(170 + 8000 / 30), 'learned']);
   assert.deepEqual(out.median, [190, 'learned'], '170, 190, 400');
   assert.deepEqual(out.median4, [190, 'learned'], '190, 400, 180');
   assert.deepEqual(out.shorter, [300, 'learned']);
@@ -175,7 +175,7 @@ test('a flight much quicker than the tables is learned from one flight: the pair
   assert.deepEqual(t12, [1, 2, 3.2], 'the learned minutes go to the app');
   assert.deepEqual(out.lines, [
     'Splintertree Post -> Crossroads: 3.2 min learned (190, 400, 180 s, 3 flights), model 4.4 min',
-    '3 -> 1: 5.0 min learned (300 s, 1 flight), model 8.4 min',
+    '3 -> 1: 5.0 min learned (300 s, 1 flight), model 8.9 min',
     '7 -> 8: 4.0 min learned (240 s, 1 flight), model unknown',
   ]);
   assert.equal(out.pairs, 40);

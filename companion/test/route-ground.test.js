@@ -215,7 +215,7 @@ test('the ground data in the addon: loaded before the route, with Mapzeroth\'s l
   const text = fs.readFileSync(path.join(ADDON_SRC, 'GroundData.lua'), 'utf8');
   assert.equal(luaSyntaxError(text, 'GroundData.lua'), null);
   assert.match(text, /^-- Ground travel between zones/);
-  assert.ok(text.includes('-- Source: Mapzeroth (https://github.com/tr0tsky0/Mapzeroth), commit d3e444b'));
+  assert.ok(text.includes('-- Source: Mapzeroth main, read 2026-12-15 (https://github.com/tr0tsky0/Mapzeroth): Data/Forever/Borders.lua'));
   assert.ok(text.includes('-- Copyright (c) 2026 tr0tsky'));
   assert.ok(text.includes('-- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR'));
   const toc = fs.readFileSync(path.join(ADDON_SRC, 'ForeverAICompanion.toc'), 'utf8').split(/\r?\n/);
@@ -235,15 +235,18 @@ test('the ground data in the addon: loaded before the route, with Mapzeroth\'s l
     end
     RESULT = ns.Json.Encode({ source = d.source, n = #d.crossings, walked = walked, gates = #d.gates, factors = factors, bad = bad,
       elwynn = d.factors[1429], riverglades = d.factors[2548] })`, {}, 'REAL = ns.GroundData\n');
-  assert.equal(out.source, 'Mapzeroth d3e444b');
+  assert.equal(out.source, 'Mapzeroth main, read 2026-12-15');
   assert.equal(out.bad, 0);
-  // Mapzeroth's 112 border points, two a crossing; 18 with travel inside; the six walled cities.
-  assert.equal(out.n, 56);
-  assert.equal(out.walked, 18);
+  // Mapzeroth's 114 border points, two a crossing (a second one from Hillsbrad into Alterac since
+  // d3e444b); 17 with travel inside (Winterspring to Mount Hyjal and Badlands to Riverglades are
+  // direct now); the six walled cities.
+  assert.equal(out.n, 57);
+  assert.equal(out.walked, 17);
   assert.equal(out.gates, 6);
-  // 38 zones' road factors and 5 cities' (Elwynn's measured one in place of its roads').
-  assert.equal(out.factors, 43);
-  assert.deepEqual([out.elwynn, out.riverglades], [1.06, 1.33]);
+  // 42 zones' road factors (Badlands, Searing Gorge, Un'Goro Crater and Mount Hyjal new) and 5 cities'
+  // (Elwynn's measured one in place of its roads').
+  assert.equal(out.factors, 47);
+  assert.deepEqual([out.elwynn, out.riverglades], [1.06, 1.36]);
 });
 
 // Legs on the ground ---------------------------------------------------------------------------
@@ -311,7 +314,7 @@ test('a ground leg between zones: through the crossing, through a zone between, 
   // Alpha (-6400, 26400) to Beta (-5600, 26400), 800 yd apart, by way of the crossing (-6000, 28000).
   const side = hypot(-6400, 26400, -6000, 28000);
   assert.deepEqual(out.ab, [cents(side * 1.5 + 0 + side * 1.1), 'crossings']);
-  assert.equal(out.abMin, Math.round(((side * 1.5 + side * 1.1) / 7 / 60 + 2) * 1e6));
+  assert.equal(out.abMin, Math.round(((side * 1.5 + side * 1.1) / 7 / 60 + 0.5) * 1e6));
   assert.ok(out.ab[0] > cents(800 * 1.2) * 4, 'far more than the straight line x ROAD_FACTOR');
   // Alpha (-8000, 28000) to Gamma (0, 28000): across Beta from one of its crossings to the other.
   const ag = 2000 * 1.5 + hypot(-6000, 28000, -2000, 26400) * 1.1 + hypot(-2000, 26400, 0, 28000) * 1.2;
@@ -319,9 +322,9 @@ test('a ground leg between zones: through the crossing, through a zone between, 
   // Delta Isle: known, but no crossing. A place with no zone name: its zone unknown, the straight line x ROAD_FACTOR.
   assert.deepEqual(out.ad, [cents(16000 * 2), 'none']);
   assert.deepEqual(out.noZone, [cents(1000 * 1.2), 'road']);
-  assert.equal(out.groundMin, Math.round((16000 * 2 / 7 / 60 + 2) * 1e6));
+  assert.equal(out.groundMin, Math.round((16000 * 2 / 7 / 60 + 0.5) * 1e6));
   // Between the flight points 400 yd from each end: walked at each zone's factor, the straight flight x FLIGHT_BEND.
-  const flyMin = (400 * 1.5 + 400 * 1.2) / 7 / 60 + 16000 * 1.36 / 30 / 60 + 1 + 2;
+  const flyMin = (400 * 1.5 + 400 * 1.2) / 7 / 60 + 16000 * 1.36 / 30 / 60 + 0.3 + 0.5;
   assert.ok(Math.abs(out.flyMin - flyMin * 1e6) <= 1, `${out.flyMin} ${flyMin * 1e6}`);
   assert.ok(out.flyMin < out.groundMin / 4);
 });
@@ -341,7 +344,7 @@ test('a zone name with no uiMapID known: the straight line x ROAD_FACTOR, as wit
   assert.equal(out.id, false);
   assert.deepEqual([out.y, out.how], [3000 * 1.2, 'road']);
   assert.deepEqual(out.back, [3000 * 1.2, 'road']);
-  assert.equal(out.minutes, Math.round((3000 * 1.2 / 7 / 60 + 2) * 1e6));
+  assert.equal(out.minutes, Math.round((3000 * 1.2 / 7 / 60 + 0.5) * 1e6));
   // A zone known that the data joins to nothing keeps NO_LINK_FACTOR.
   assert.deepEqual(out.delta, [16000 * 2, 'none']);
   // The app is not sent the name, and takes the same way.
@@ -383,7 +386,7 @@ test('the cities\' gates (inside to the nearest outside; an open city at its gat
   assert.equal(out.again, true);
 });
 
-test('a flight flown on through a flight point: each leg after the first takes FLIGHT_CHAIN_SAVING less', () => {
+test('a flight flown on through a flight point: each leg in full (FLIGHT_CHAIN_SAVING 0: Forever\'s flights match the tables to the second)', () => {
   const out = json(`
     local fctx = { known = { [1] = true, [2] = true, [3] = true, [4] = true }, side = 1, from = {} }
     local one = ns.Route.FlightMinutes({ id = 1 }, { id = 2 }, fctx)
@@ -393,9 +396,9 @@ test('a flight flown on through a flight point: each leg after the first takes F
     FLIGHT_DATA = { build = "test", nodes = { [1] = { c = 1, f = 1 }, [2] = { c = 1, f = 1 }, [3] = { c = 1, f = 1 }, [4] = { c = 1, f = 1 } },
       paths = { { 1, 2, 3000, 0 }, { 2, 3, 6000, 10 }, { 3, 4, 3000, 0 } } }
   `);
-  assert.equal(out.saving, 0.1);
-  // 100 s; then 200 + 10 s at 90%; then 100 s at 90% (in hundredths of a second).
-  assert.deepEqual(out.s, [10000, 10000 + 18900, 10000 + 18900 + 9000]);
+  assert.equal(out.saving, 0);
+  // 100 s; then 200 + 10 s; then 100 s (in hundredths of a second).
+  assert.deepEqual(out.s, [10000, 10000 + 21000, 10000 + 21000 + 10000]);
 });
 
 // The choice to fly, case by case, from place A to place B with the flight
@@ -412,7 +415,8 @@ const FLY_HELPERS = `
     for i, f in ipairs(fl) do flights[i] = app(f) end
     return { fly = fo and (fo.a.id .. ">" .. fo.b.id) or false, minutes = math.floor(ns.Route.LegMinutes(ctx, a, b) * 1e6 + 0.5),
       ground = math.floor(ns.Route.GroundYards(ctx.ground, a, b) * 100 + 0.5), a = app(a), b = app(b), flights = flights,
-      travel = { ground = ns.Route.GroundForApp(r), flightTimes = ns.Route.FlightTimes(r), flightCandidates = ns.Route.FLIGHT_CANDIDATES } }
+      travel = { ground = ns.Route.GroundForApp(r), flightTimes = ns.Route.FlightTimes(r), flightCandidates = ns.Route.FLIGHT_CANDIDATES,
+        flightFixedMinutes = ns.Route.FLIGHT_FIXED_MIN, zoneChangeMinutes = ns.Route.ZONE_CHANGE_MIN } }
   end
   function FP(id, map, x, y)
     local f = PL(map, x, y)
@@ -459,14 +463,14 @@ test('the choice to fly with ground data is by minutes against the way on the gr
   // Over the mountains: 4,843 yd round by the crossing (11.5 min); the flight points next to each end: flown.
   const walk = hypot(-6320, 26160, -6200, 26200) * 1.5 + hypot(-5800, 26200, -5760, 26160) * 1.1;
   assert.equal(mountain.fly, '20>21');
-  assert.equal(mountain.minutes, Math.round((walk / 7 / 60 + 400 * 1.36 / 30 / 60 + 1 + 2) * 1e6));
+  assert.equal(mountain.minutes, Math.round((walk / 7 / 60 + 400 * 1.36 / 30 / 60 + 0.3 + 0.5) * 1e6));
   assert.ok(mountain.ground > 4800 * 100);
   // ...where the straight lines walked it (560 yd: under FLY_MIN), at 1.2 x 560 yd.
   assert.equal(out.without.mountain.fly, false);
-  assert.equal(out.without.mountain.minutes, Math.round((560 * 1.2 / 7 / 60 + 2) * 1e6));
+  assert.equal(out.without.mountain.minutes, Math.round((560 * 1.2 / 7 / 60 + 0.5) * 1e6));
   // Across Alpha Vale: 5,400 yd on the ground (12.9 min); walks of 300 yd each way and the straight flight (2.4 min): flown.
   assert.equal(across.fly, '30>31');
-  assert.equal(across.minutes, Math.round((400 * 1.5 / 7 / 60 + 3200 * 1.36 / 30 / 60 + 1) * 1e6));
+  assert.equal(across.minutes, Math.round((400 * 1.5 / 7 / 60 + 3200 * 1.36 / 30 / 60 + 0.3) * 1e6));
   // FLY_MIN on the ground yards: 1,320 walked, though a flight would be quicker; 1,500 flown (1,000 straight).
   assert.equal(short.fly, false);
   assert.equal(short.minutes, Math.round(880 * 1.5 / 7 / 60 * 1e6));
@@ -493,9 +497,9 @@ test('a flight whose path goes far round is not taken when walking is quicker, t
   assert.equal(across.fly, false);
   assert.equal(across.minutes, Math.round(3600 * 1.5 / 7 / 60 * 1e6));
   assert.deepEqual(across.travel.flightTimes, [[30, 31, 22.2], [31, 30, 22.2]]);
-  // The straight lines took it (the walks cut the leg by more than half): 1.2 x 400 yd, 22.2 min, 1.
+  // The straight lines took it (the walks cut the leg by more than half): 1.2 x 400 yd, 22.2 min, 0.3.
   assert.equal(out.without.across.fly, '30>31');
-  assert.equal(out.without.across.minutes, Math.round((400 * 1.2 / 7 / 60 + 40000 / 30 / 60 + 1) * 1e6));
+  assert.equal(out.without.across.minutes, Math.round((400 * 1.2 / 7 / 60 + 40000 / 30 / 60 + 0.3) * 1e6));
   for (const c of [across, out.without.across]) {
     const app = appCase(c);
     // (Without ground data the check adds flights only into another zone, as before.)
@@ -541,7 +545,7 @@ test('a flight between known flight points near each end: from the known one nea
   assert.ok(Math.abs(out.walkB - walk * 100) <= 1);
   const fly = hypot(-6200, 26200, -4800, 26400) * 1.36 / 30 / 60;
   assert.equal(c.fly, '20>21');
-  assert.equal(c.minutes, Math.round((walk / 7 / 60 + fly + 1 + 2) * 1e6));
+  assert.equal(c.minutes, Math.round((walk / 7 / 60 + fly + 0.3 + 0.5) * 1e6));
   // The app, sent flightCandidates: the same pair, the same minutes, the same flight put in by its check.
   const app = appCase(c);
   assert.equal(app.fly, '20>21');
@@ -552,11 +556,11 @@ test('a flight between known flight points near each end: from the known one nea
   assert.equal(flightCandidates, 3);
   const old = appCase({ ...c, travel: older });
   assert.equal(old.fly, false);
-  assert.ok(Math.abs(old.minutes - (ground / 7 / 60 + 2) * 1e6) <= 1);
+  assert.ok(Math.abs(old.minutes - (ground / 7 / 60 + 0.5) * 1e6) <= 1);
 });
 
 test('a pair of known flight points that doesn\'t beat the ground isn\'t taken, in the addon and in the app', () => {
-  // Edge Post and Hill Post joined only by a path of 18,000 yd (10 min): 2.6 + 10 + 1 min against 11.3 on the ground.
+  // Edge Post and Hill Post joined only by a path of 18,000 yd (10 min): 2.6 + 10 + 0.3 min against 11.3 on the ground.
   const long = `
     FLIGHT_DATA = { build = "test", nodes = { [20] = { c = 1, f = 3 }, [21] = { c = 1, f = 3 }, [22] = { c = 1, f = 3 } },
       paths = { { 20, 21, 18000, 0 }, { 21, 20, 18000, 0 } } }
@@ -565,7 +569,7 @@ test('a pair of known flight points that doesn\'t beat the ground isn\'t taken, 
   const c = out.case;
   assert.equal(c.fly, false);
   const ground = hypot(-6200, 26200, -6000, 28000) * 1.5 + hypot(-6000, 28000, -5760, 26160) * 1.1;
-  assert.equal(c.minutes, Math.round((ground / 7 / 60 + 2) * 1e6));
+  assert.equal(c.minutes, Math.round((ground / 7 / 60 + 0.5) * 1e6));
   assert.deepEqual(c.travel.flightTimes.filter(([a, b]) => a === 20 && b === 21), [[20, 21, 10]]);
   const app = appCase(c);
   assert.equal(app.fly, false);
@@ -590,7 +594,7 @@ test('without ground data: of the pairs whose walks cut the leg enough, the quic
   assert.equal(out.single, '30>31', 'the nearest at each end, whatever its flight');
   const c = out.case;
   assert.equal(c.fly, '30>32');
-  assert.equal(c.minutes, Math.round(((80 + hypot(1600, 28000, 1800, 28200)) * 1.2 / 7 / 60 + 11300 / 30 / 60 + 1 + 2) * 1e6));
+  assert.equal(c.minutes, Math.round(((80 + hypot(1600, 28000, 1800, 28200)) * 1.2 / 7 / 60 + 11300 / 30 / 60 + 0.3 + 0.5) * 1e6));
   // The app (no ground data: a flight put in only into another zone, as here).
   const app = appCase(c);
   assert.equal(app.fly, '30>32');
@@ -599,9 +603,10 @@ test('without ground data: of the pairs whose walks cut the leg enough, the quic
 
 // The plan, a re-sort and the step's details on the same leg, from Edge Post
 // to a quest by the stop over the mountains; Ridge Post, next to it, not
-// known. The ground speed calibrated (Route.Calibration): `factor` times the
-// model's minutes, so the plan's speed is 7 / factor yd/s; Edge Post to Hill
-// Post a path of `pathYards`.
+// known. The ground speed calibrated (Route.Calibration, CALIB_MIN samples):
+// `factor` times the model's minutes, so the plan's speed is 7 / factor
+// yd/s, no leg quicker than its straight line at 7; Edge Post to Hill Post a
+// path of `pathYards`.
 const SAME_LEG = (factor, pathYards) => ROW + `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
@@ -626,7 +631,7 @@ const SAME_LEG_RUN = `
   ns.Core:CharData().flights[1414].known = { { id = 20 }, { id = 21 }, { id = 22 } }
   local store = ns.Route.CalibStore(true)
   store.ground = {}
-  for i = 1, 5 do store.ground[i] = { r = CALIB_FACTOR * 10, m = 10 } end
+  for i = 1, ns.Route.CALIB_MIN do store.ground[i] = { r = CALIB_FACTOR * 10, m = 10 } end
   local r = PLAN(true)
   local a = { plan = KINDS(r), speed = r.speed, raw = r.speedRaw }
   local function stepOf(stop)
@@ -644,13 +649,13 @@ const SAME_LEG_RUN = `
   a.planLeg = legBefore("p8001")
   -- The time model's own choice for the leg, at the plan's speed and at the character's own (uncalibrated).
   local stop = r.stops.p8001
-  local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
+  local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
   local fo = ns.Route.FlightOption(r.at, stop, ctx.flights, ctx)
   a.model = fo and (fo.a.id .. ">" .. fo.b.id) or false
   local raw = ns.Route.FlightOption(r.at, stop, ctx.flights, ns.Route.TimeContext(r.flights, r.speedRaw, r.hearth, r.crossings or {}))
   a.rawModel = raw and (raw.a.id .. ">" .. raw.b.id) or false
   -- A context made by hand without its ground data decides with it all the same.
-  local bare = ns.Route.FlightOption(r.at, stop, ctx.flights, { flights = ctx.flights, speed = r.speed, cache = {} })
+  local bare = ns.Route.FlightOption(r.at, stop, ctx.flights, { flights = ctx.flights, speed = r.speed, raw = r.speedRaw, cache = {} })
   a.bare = bare and (bare.a.id .. ">" .. bare.b.id) or false
   a.payload = ns.Route:Payload(r)
   -- The step's details as the plan has them.
@@ -668,7 +673,7 @@ const SAME_LEG_RUN = `
 
 test('the plan, a re-sort and the step\'s details decide the same leg alike, at the plan\'s calibrated speed: flown when that is quicker', () => {
   // Slower than the model (1.5): 4.67 yd/s, where the 10-minute flight beats 17 min round the mountains
-  // (at the character's own 7 yd/s it would not: 2.6 + 10 + 1 against 11.3).
+  // (at the character's own 7 yd/s it would not: 2.6 + 10 + 0.3 against 11.3).
   const out = json(SAME_LEG_RUN, {}, SAME_LEG(1.5, 18000));
   assert.ok(Math.abs(out.speed - 7 / 1.5) < 0.01 && out.raw === 7, `${out.speed}, ${out.raw}`);
   assert.equal(out.model, '20>21');
@@ -697,9 +702,10 @@ test('the plan, a re-sort and the step\'s details decide the same leg alike, at 
 });
 
 test('the plan, a re-sort and the step\'s details decide the same leg alike: walked when that is quicker; the details say what was weighed (in Spanish too)', () => {
-  // Quicker than the model (0.6): 11.7 yd/s, where 6.8 min round the mountains beat the 6-minute flight and its walks
-  // (at the character's own 7 yd/s it would not: 2.6 + 6 + 1 against 11.3).
-  const run = (locale) => json(SAME_LEG_RUN, { LOCALE: locale }, SAME_LEG(0.6, 10800));
+  // Quicker than the model, as fast as the bound lets it (0.8): 8.75 yd/s, where 9.1 min round the mountains beat the
+  // 7.5-minute flight and its walks (the walk from Hill Post 990 yd in a straight line: 2.4 min at 7 yd/s, never less)
+  // (at the character's own 7 yd/s it would not: 2.6 + 7.5 + 0.3 against 11.3).
+  const run = (locale) => json(SAME_LEG_RUN, { LOCALE: locale }, SAME_LEG(0.8, 13500));
   const out = run('enUS');
   assert.equal(out.model, false);
   assert.equal(out.rawModel, '20>21', 'the speed decides this leg');
@@ -710,10 +716,11 @@ test('the plan, a re-sort and the step\'s details decide the same leg alike: wal
   assert.equal(out.resort, out.plan);
   // The walk into Beta Hills is the current step: no flight in its details, as "Getting there" says; the
   // nearest flight point not known, so the nearest known one, and the flight weighed against the ground.
-  const speed = 7 / 0.6;
+  const speed = 7 / 0.8;
   const ground = hypot(-6200, 26200, -6000, 28000) * 1.5 + hypot(-6000, 28000, -5760, 26160) * 1.1;
-  const walk = hypot(-4800, 26400, -5760, 26160) * 1.1;
-  const flown = (walk / speed / 60 + 6 + 1).toFixed(1);
+  const straight = hypot(-4800, 26400, -5760, 26160);
+  const walk = straight * 1.1;
+  const flown = (Math.max(walk / speed, straight / 7) / 60 + 7.5 + 0.3).toFixed(1);
   const onFoot = (ground / speed / 60).toFixed(1);
   assert.equal(out.details.curKind, 'travel');
   assert.deepEqual(out.details.cur.where.slice(1), [
@@ -771,9 +778,10 @@ const ROW_QUESTS = ROW + `
 const ROW_FLIGHTS = `
   ns.Core:CharData().flights[1414].known = { { id = 1 }, { id = 2 }, { id = 3 }, { id = 20 }, { id = 21 } }
 `;
+// (The addon's numbers: Route.FLIGHT_FIXED_MIN 0.3, Route.ZONE_CHANGE_MIN 0.5.)
 const TRAVEL = {
-  yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: 1500, flyCut: 1 / 3,
-  flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, zoneChangeMinutes: 2, flightBend: 1.36, noLinkFactor: 2,
+  yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 0.3, roadFactor: 1.2, flyMinYards: 1500, flyCut: 1 / 3,
+  flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, zoneChangeMinutes: 0.5, flightBend: 1.36, noLinkFactor: 2,
 };
 
 test('the app\'s time model agrees with the addon\'s on ground legs, between zones too ("ground": the zones by name, the factors, the crossings)', () => {
@@ -944,41 +952,50 @@ test('the app\'s groundYards on its own: a zone\'s factor, through the crossings
 
 // Crossings seen in the game -------------------------------------------------------------------
 
-test('a crossing seen on the ground is kept (not across a loading screen, a jump, a long gap or a taxi), once per place, and one far from the data\'s joins', () => {
-  const out = json(`
-    UnitOnTaxi = function() return ONTAXI end
-    -- (A crossing seen is kept once a reading SEEN_HOLD seconds later shows no jump.)
-    local function cross(m1, x1, y1, m2, x2, y2)
+// A crossing walked over in the game, read every second as the tick does:
+// the last place in the old zone, the first in the new, then SEEN_HOLD
+// seconds of readings on (FOLLOW: what each of them does first).
+const CROSS = `
+  function CROSS(m1, x1, y1, m2, x2, y2, follow)
+    NOW = NOW + 1
+    GO(m1, x1, y1)
+    NOW = NOW + 1
+    GO(m2, x2, y2)
+    for i = 1, ns.Route.SEEN_HOLD do
       NOW = NOW + 1
-      GO(m1, x1, y1)
-      NOW = NOW + 1
-      GO(m2, x2, y2)
-      NOW = NOW + ns.Route.SEEN_HOLD
+      if follow then follow(i) end
       ns.Route:WatchGround()
     end
+  end
+`;
+
+test('a crossing seen on the ground is kept (not across a loading screen, a jump, a long gap or a taxi), once per place; one far from the data\'s joins once seen twice', () => {
+  const out = json(CROSS + `
+    UnitOnTaxi = function() return ONTAXI end
     local before = YD(PL(3001, 90, 10), PL(3002, 10, 10))
     -- Alpha to Beta in the north (-6040 and -5960, 26800): 1,200 yd from the data's crossing.
-    cross(3001, 0.99, 0.2, 3002, 0.01, 0.2)
-    -- Back again a little way off: the same one.
-    cross(3002, 0.02, 0.21, 3001, 0.98, 0.21)
+    CROSS(3001, 0.99, 0.2, 3002, 0.01, 0.2)
+    local once = ns.Route.Ground().seenAdded
+    -- Back again a little way off: the same one, seen twice now.
+    CROSS(3002, 0.02, 0.21, 3001, 0.98, 0.21)
     -- At the data's crossing (-6000, 28000).
-    cross(3001, 0.99, 0.5, 3002, 0.01, 0.5)
-    -- Beta to Gamma in the south: the data has the north one only... and one 2,880 yd from it.
-    cross(3002, 0.99, 0.95, 3003, 0.01, 0.95)
+    CROSS(3001, 0.99, 0.5, 3002, 0.01, 0.5)
+    -- Beta to Gamma in the south: the data has the north one only... and one 2,880 yd from it, seen once.
+    CROSS(3002, 0.99, 0.95, 3003, 0.01, 0.95)
     -- Not kept: across a loading screen, after a jump, after a long gap, on a taxi.
     NOW = NOW + 1; GO(3001, 0.99, 0.7); FIRE("LOADING_SCREEN_ENABLED"); NOW = NOW + 1; GO(3002, 0.01, 0.7)
-    cross(3002, 0.5, 0.8, 3001, 0.99, 0.8)
+    CROSS(3002, 0.5, 0.8, 3001, 0.99, 0.8)
     NOW = NOW + 1; GO(3001, 0.99, 0.9); NOW = NOW + 30; GO(3002, 0.01, 0.9)
     ONTAXI = true
-    cross(3002, 0.01, 0.6, 3001, 0.99, 0.6)
+    CROSS(3002, 0.01, 0.6, 3001, 0.99, 0.6)
     ONTAXI = false
     local list = ns.Core:CharData().crossingsSeen
     local g = ns.Route.Ground()
     local d = ns.Route:Diagnostics()
     local after = YD(PL(3001, 90, 10), PL(3002, 10, 10))
     local first = list[1]
-    local a = { n = #list, first = { first.za, first.na, first.zb, first.nb, first.c, first.a.wx, first.a.wy, first.b.wx, first.b.wy, first.n },
-      added = g.seenAdded, before = before, after = after, lines = d.crossingsSeen, data = d.groundData }
+    local a = { n = #list, first = { first.za, first.na, first.zb, first.nb, first.c, first.a.wx, first.a.wy, first.b.wx, first.b.wy, first.n, first.v },
+      once = once, added = g.seenAdded, before = before, after = after, lines = d.crossingsSeen, data = d.groundData }
     -- At most SEEN_KEPT, the oldest dropped.
     for i = 1, 55 do
       ns.Route:RecordCrossing({ c = 1, wx = -6000, wy = 20000 + i * 300, zone = "Alpha Vale" }, 3001, { c = 1, wx = -5990, wy = 20000 + i * 300, zone = "Beta Hills" }, 3002)
@@ -986,16 +1003,17 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
     a.kept = { #list, list[50].a.wy }
     RESULT = ns.Json.Encode(a)`, {}, ROW);
   assert.equal(out.n, 3);
-  assert.deepEqual(out.first, [3001, 'Alpha Vale', 3002, 'Beta Hills', 1, -6040, 26800, -5960, 26800, 2]);
-  assert.equal(out.added, 2);
-  // (Each with its shape: the two maps read, the yards between its places, how often seen. One
-  // added joins the graph the way it was walked until seen the other way: the north one was.)
+  assert.deepEqual(out.first, [3001, 'Alpha Vale', 3002, 'Beta Hills', 1, -6040, 26800, -5960, 26800, 2, 2]);
+  assert.equal(out.once, 0, 'seen once: not in the graph yet');
+  assert.equal(out.added, 1);
+  // (Each with its shape: the two maps read, the yards between its places, how often seen. One far from
+  // the data's joins once seen twice, both ways when not a fall; the south one, seen once, waits.)
   assert.deepEqual(out.lines, [
     'Alpha Vale -> Beta Hills: 1200 yd from the data\'s, added, both ways (maps 3001 > 3002, 80 yd apart, seen 2)',
     'Alpha Vale -> Beta Hills: 0 yd from the data\'s (maps 3001 > 3002, 80 yd apart, seen 1)',
-    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 1)',
+    'Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added once seen twice (maps 3002 > 3003, 80 yd apart, seen 1)',
   ]);
-  assert.equal(out.data, 'test: 2 crossings (2 placed), 0 city gates, 2 zone factors, 2 seen added');
+  assert.equal(out.data, 'test: 2 crossings (2 placed), 0 city gates, 2 zone factors, 1 seen added');
   // The leg in the north now goes by the crossing seen there: from (-6400, 26400) and to (-5600, 26400).
   const side = hypot(-6400, 26400, -6000, 28000);
   assert.deepEqual(out.before, [cents(side * 1.5 + side * 1.1), 'crossings']);
@@ -1004,14 +1022,16 @@ test('a crossing seen on the ground is kept (not across a loading screen, a jump
   assert.deepEqual(out.kept, [50, 20000 + 55 * 300]);
 });
 
-test('a crossing seen that joins the graph goes the way it was walked (a jump down a cliff can\'t be climbed back), both ways once seen back; the data\'s go both ways; the app agrees', () => {
+test('a crossing seen as a fall goes the way it was walked (a jump down a cliff can\'t be climbed back), both ways once seen back or walked; the data\'s go both ways; the app agrees', () => {
   const out = json(`
-    -- Beta to Gamma in the south (-2040 and -1960, 29800), 3,400 yd from the data's: walked down once.
+    -- Beta to Gamma in the south (-2040 and -1960, 29800), 3,400 yd from the data's: fallen down twice.
     local b, g = { c = 1, wx = -2040, wy = 29800, zone = "Beta Hills", map = 3002, x = 99, y = 95 },
       { c = 1, wx = -1960, wy = 29800, zone = "Gamma Wastes", map = 3003, x = 1, y = 95 }
-    ns.Route:RecordCrossing(b, 3002, g, 3003)
     local beta, gamma = PL(3002, 90, 95), PL(3003, 10, 95)
-    local a = { down = YD(beta, gamma), up = YD(gamma, beta), lines = ns.Route.CrossingsSeenLines() }
+    ns.Route:RecordCrossing(b, 3002, g, 3003, true)
+    local a = { once = YD(beta, gamma), onceLines = ns.Route.CrossingsSeenLines() }
+    ns.Route:RecordCrossing(b, 3002, g, 3003, true)
+    a.down, a.up, a.lines = YD(beta, gamma), YD(gamma, beta), ns.Route.CrossingsSeenLines()
     local function app() return ns.Route.GroundForApp({ at = beta, stops = { s = gamma } }) end
     a.app1 = app()
     a.places = { { beta.c, beta.wx, beta.wy, beta.zone }, { gamma.c, gamma.wx, gamma.wy, gamma.zone } }
@@ -1021,18 +1041,27 @@ test('a crossing seen that joins the graph goes the way it was walked (a jump do
     a.app2 = app()
     -- The data's crossing (north) goes both ways.
     a.north = { YD(PL(3002, 90, 10), PL(3003, 10, 10)), YD(PL(3003, 10, 10), PL(3002, 90, 10)) }
+    -- Another, fallen once then walked down: both ways.
+    local b2, g2 = { c = 1, wx = -2040, wy = 28800, zone = "Beta Hills", map = 3002, x = 99, y = 70 },
+      { c = 1, wx = -1960, wy = 28800, zone = "Gamma Wastes", map = 3003, x = 1, y = 70 }
+    ns.Route:RecordCrossing(b2, 3002, g2, 3003, true)
+    ns.Route:RecordCrossing(b2, 3002, g2, 3003)
+    a.walked = ns.Route.CrossingsSeenLines()[2]
     RESULT = ns.Json.Encode(a)`, {}, ROW);
   const south = Math.round((hypot(-2400, 29800, -2040, 29800) * 1.1 + Math.round(80 * (1.1 + 1.2) / 2 * 10) / 10 + hypot(-1960, 29800, -1600, 29800) * 1.2) * 100);
+  assert.ok(out.once[0] > south + 200000, 'seen once: round by the data\'s crossing in the north');
+  assert.deepEqual(out.onceLines, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added once seen twice (maps 3002 > 3003, 80 yd apart, seen 1, a fall)']);
   assert.deepEqual(out.down, [south, 'crossings'], 'down the way it was walked: by the crossing seen');
   assert.equal(out.up[1], 'crossings');
   assert.ok(out.up[0] > out.down[0] + 200000, 'back up: round by the data\'s crossing in the north');
-  assert.deepEqual(out.lines, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 1)']);
+  assert.deepEqual(out.lines, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 2, a fall)']);
   assert.deepEqual(out.down2, out.down);
   assert.deepEqual(out.up2, out.down, 'seen back: both ways');
-  assert.deepEqual(out.lines2, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, both ways (maps 3002 > 3003, 80 yd apart, seen 2)']);
+  assert.deepEqual(out.lines2, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, both ways (maps 3002 > 3003, 80 yd apart, seen 3, a fall)']);
   assert.equal(out.north[0][0], out.north[1][0]);
+  assert.equal(out.walked, 'Beta Hills -> Gamma Wastes: 2400 yd from the data\'s, added, both ways (maps 3002 > 3003, 80 yd apart, seen 2)');
   // The app: the crossing seen sent with a ninth 1 (from A to B only), then 0; its legs agree with the addon's.
-  const seen = (g) => g.x.find((e) => e[2] === -2040);
+  const seen = (g) => g.x.find((e) => e[2] === -2040 && e[3] === 29800);
   assert.equal(seen(out.app1)[8], 1);
   assert.equal(seen(out.app2)[8], 0);
   const place = ([c, wx, wy, zone]) => ({ c, wx, wy, zone });
@@ -1041,6 +1070,67 @@ test('a crossing seen that joins the graph goes the way it was walked (a jump do
   assert.equal(Math.round(groundYards(beta, gamma, tr(out.app1)) * 100), out.down[0]);
   assert.equal(Math.round(groundYards(gamma, beta, tr(out.app1)) * 100), out.up[0]);
   assert.equal(Math.round(groundYards(gamma, beta, tr(out.app2)) * 100), out.up2[0]);
+});
+
+test('a crossing seen is not kept dead or a ghost, swimming, or carried by a transport (moving while the speed reads 0); a fall at it is marked', () => {
+  const out = json(CROSS + `
+    local a = {}
+    local function count() return #(ns.Core:CharData().crossingsSeen or {}) end
+    -- A fatal fall: dead a few seconds after the zone line.
+    UnitIsDeadOrGhost = function() return DEAD end
+    DEAD = false
+    CROSS(3001, 0.99, 0.2, 3002, 0.01, 0.2, function(i) DEAD = i >= 4 end)
+    a.dead = count()
+    DEAD = false
+    ns.Route:GroundReset()
+    -- Swimming across a river at the line, and swimming on after it.
+    IsSwimming = function() return SWIM end
+    SWIM = true
+    CROSS(3001, 0.99, 0.3, 3002, 0.01, 0.3)
+    a.swimAt = count()
+    SWIM = false
+    CROSS(3001, 0.99, 0.35, 3002, 0.01, 0.35, function(i) SWIM = i == 5 end)
+    a.swimAfter = count()
+    SWIM = false
+    ns.Route:GroundReset()
+    -- On a zeppelin along the border: the place moves, the character's speed reads 0.
+    GetUnitSpeed = function() return SPEED, 7 end
+    SPEED = 0
+    CROSS(3001, 0.99, 0.4, 3002, 0.01, 0.4, function(i) POS = { 0.01 + i * 0.01, 0.4 } end)
+    a.carried = count()
+    -- Walked: the speed reads 7.
+    SPEED = 7
+    CROSS(3001, 0.99, 0.45, 3002, 0.01, 0.45)
+    a.walked = count()
+    -- A fall at the line (IsFalling at the first reading in the new zone).
+    IsFalling = function() return FALLING end
+    NOW = NOW + 1; GO(3002, 0.99, 0.9)
+    FALLING = true
+    NOW = NOW + 1; GO(3003, 0.01, 0.9)
+    FALLING = false
+    for _ = 1, ns.Route.SEEN_HOLD do NOW = NOW + 1; ns.Route:WatchGround() end
+    local list = ns.Core:CharData().crossingsSeen
+    a.n, a.fall, a.walkedFall, a.v = #list, list[#list].fall or false, list[1].fall or false, list[#list].v
+    RESULT = ns.Json.Encode(a)`, {}, ROW);
+  assert.equal(out.dead, 0, 'dead within the hold: dropped');
+  assert.equal(out.swimAt, 0, 'swimming at the line');
+  assert.equal(out.swimAfter, 0, 'swimming on after it');
+  assert.equal(out.carried, 0, 'carried by a transport');
+  assert.equal(out.walked, 1);
+  assert.deepEqual([out.n, out.fall, out.walkedFall, out.v], [2, true, false, 2]);
+});
+
+test('crossings kept under the old rules stay as they were (joined at the first sighting, one way until walked back), and /ia datos says so', () => {
+  const out = json(`
+    -- Saved before the rules (no v): Beta to Gamma in the south, 3,400 yd from the data's, seen once.
+    ns.Core:CharData().crossingsSeen = { { za = 3002, na = "Beta Hills", zb = 3003, nb = "Gamma Wastes", c = 1, at = 1, n = 1,
+      a = { m = 3002, x = 99, y = 95, wx = -2040, wy = 29800 }, b = { m = 3003, x = 1, y = 95, wx = -1960, wy = 29800 } } }
+    local beta, gamma = PL(3002, 90, 95), PL(3003, 10, 95)
+    local g = ns.Route.Ground()
+    RESULT = ns.Json.Encode({ added = g.seenAdded, down = YD(beta, gamma), up = YD(gamma, beta), lines = ns.Route:Diagnostics().crossingsSeen })`, {}, ROW);
+  assert.equal(out.added, 1);
+  assert.ok(out.up[0] > out.down[0] + 200000, 'one way, as walked');
+  assert.deepEqual(out.lines, ['Beta Hills -> Gamma Wastes: 3400 yd from the data\'s, added, one way (maps 3002 > 3003, 80 yd apart, seen 1, learned under the old rules)']);
 });
 
 test('a crossing seen is kept only with ground data loaded; /ia datos: the ground data, and "none loaded" without it', () => {
@@ -1150,16 +1240,16 @@ test('the ground graph is built once and each point\'s quickest ways worked out 
       app = ns.Json.Encode(app), appX = #app.x })`, {}, 'REAL = ns.GroundData\n');
   // Every crossing placed but Stonewrought Pass (its key's quest 3201 not done), and the gates:
   // six cities, ten gates inside joined to one outside.
-  assert.equal(out.placed, 55);
-  assert.equal(out.links, 55 + 10);
-  assert.equal(out.nodes.ek + out.nodes.kal, 2 * 65);
+  assert.equal(out.placed, 56);
+  assert.equal(out.links, 56 + 10);
+  assert.equal(out.nodes.ek + out.nodes.kal, 2 * 66);
   assert.ok(out.how.crossings > 0 && out.how.zone > 0, JSON.stringify(out.how));
   // Each point's row once at most, however many legs; the second pass works nothing out again.
   assert.ok(out.rows <= out.nodes.ek, `${out.rows} rows for ${out.nodes.ek} points`);
   assert.equal(out.rowsAfter, out.rows);
   assert.equal(out.same, true);
-  // The Eastern Kingdoms' crossings and gates as the app is sent them: 31 and 3, Stonewrought Pass not yet.
-  assert.equal(out.appX, 33);
+  // The Eastern Kingdoms' crossings and gates as the app is sent them: 32 and 3, Stonewrought Pass not yet.
+  assert.equal(out.appX, 34);
   assert.ok(out.app.length < 3000, `${out.app.length} bytes`);
   console.log(`# ground graph: ${out.links} crossings and gates, ${out.nodes.ek} + ${out.nodes.kal} points; built in ${out.ms.build} ms, `
     + `${out.legs} legs in ${out.ms.first} ms (${out.rows} rows), again in ${out.ms.second} ms (fengari); app's ground ${out.app.length} bytes`);
