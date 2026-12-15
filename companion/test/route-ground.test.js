@@ -4,7 +4,9 @@
 // the data does not join at NO_LINK_FACTOR, the app's mirror agreeing with
 // the addon, the crossings seen in the game, the experience really gained,
 // and what /ia datos says about them. Also a flight flown on through a
-// flight point (FLIGHT_CHAIN_SAVING).
+// flight point (FLIGHT_CHAIN_SAVING), the known flight points weighed at
+// each end of a leg (FLIGHT_CANDIDATES), and the plan, a re-sort and the
+// step's details deciding a leg alike.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -400,7 +402,7 @@ test('a flight flown on through a flight point: each leg after the first takes F
 // points F (each case its own), in the addon and in the app: the addon's
 // choice (FlightOption), its minutes (LegMinutes) and its ground yards; and
 // for the app the places, flight points, ground data and flights' minutes.
-const FLY_CASES = `
+const FLY_HELPERS = `
   function FLYCASE(a, b, fl)
     local ctx = ns.Route.TimeContext(fl, 7)
     local fo = ns.Route.FlightOption(a, b, ctx.flights, ctx)
@@ -410,13 +412,15 @@ const FLY_CASES = `
     for i, f in ipairs(fl) do flights[i] = app(f) end
     return { fly = fo and (fo.a.id .. ">" .. fo.b.id) or false, minutes = math.floor(ns.Route.LegMinutes(ctx, a, b) * 1e6 + 0.5),
       ground = math.floor(ns.Route.GroundYards(ctx.ground, a, b) * 100 + 0.5), a = app(a), b = app(b), flights = flights,
-      travel = { ground = ns.Route.GroundForApp(r), flightTimes = ns.Route.FlightTimes(r) } }
+      travel = { ground = ns.Route.GroundForApp(r), flightTimes = ns.Route.FlightTimes(r), flightCandidates = ns.Route.FLIGHT_CANDIDATES } }
   end
   function FP(id, map, x, y)
     local f = PL(map, x, y)
     f.id, f.name = id, "Post " .. id
     return f
   end
+`;
+const FLY_CASES = FLY_HELPERS + `
   local fl = { FP(20, 3001, 95, 5), FP(21, 3002, 5, 5) }
   local inZone = { FP(30, 3001, 10, 50), FP(31, 3001, 90, 50) }
   local short = { FP(40, 3001, 41, 50), FP(41, 3001, 61, 50) }
@@ -498,6 +502,240 @@ test('a flight whose path goes far round is not taken when walking is quicker, t
     assert.equal(app.fly, c === across ? c.fly : false);
     assert.ok(Math.abs(app.minutes - c.minutes) <= 0.05e6);
   }
+});
+
+// The known flight points weighed at each end of a leg (FLIGHT_CANDIDATES):
+// the character at Edge Post (Alpha Vale's north-east corner), the stop just
+// over the mountains in Beta Hills: 442 yd away in a straight line, so Edge
+// Post is also the known flight point nearest it; 4,758 yd round by the
+// crossing. Hill Post, farther from the stop in a straight line (990 yd) but
+// on its side of the mountains (1,088 yd on the ground); Far Post in Gamma.
+const CANDIDATES = `
+  local edge, hill, far = FP(20, 3001, 95, 5), FP(21, 3002, 30, 10), FP(22, 3003, 50, 50)
+  local fl = { edge, hill, far }
+  local from, stop = PL(3001, 95, 5), PL(3002, 6, 4)
+  local case = FLYCASE(from, stop, fl)
+  local ctx = ns.Route.TimeContext(fl, 7)
+  local near = {}
+  for _, e in ipairs(ns.Route.NearestFlights(fl, stop, 3)) do near[#near + 1] = e.f.id end
+  -- (The old rule: only the known flight point nearest each end, Edge Post at both.)
+  ns.Route.FLIGHT_CANDIDATES = 1
+  local single = ns.Route.FlightOption(from, stop, fl, ns.Route.TimeContext(fl, 7))
+  ns.Route.FLIGHT_CANDIDATES = 3
+  RESULT = ns.Json.Encode({ case = case, near = near, single = single and (single.a.id .. ">" .. single.b.id) or false,
+    gy = math.floor(ns.Route.GroundYards(ctx.ground, from, stop) * 100 + 0.5),
+    walkB = math.floor(ns.Route.GroundYards(ctx.ground, hill, stop) * 100 + 0.5) })
+`;
+
+test('a flight between known flight points near each end: from the known one nearest the stop, to another nearer it on the ground, when the walks and the flight beat the ground; the app takes the same pair', () => {
+  const out = json(FLY_HELPERS + CANDIDATES, {}, ROW);
+  const c = out.case;
+  // Edge Post is the known flight point nearest the stop (442 yd), Hill Post next (990 yd).
+  assert.deepEqual(out.near, [20, 21, 22]);
+  assert.equal(out.single, false, 'the single nearest at each end is one flight point: nothing weighed');
+  // Round the mountains: 1,811 yd x 1.5 in Alpha, 1,856 x 1.1 in Beta (11.3 min at 7 yd/s).
+  const ground = hypot(-6200, 26200, -6000, 28000) * 1.5 + hypot(-6000, 28000, -5760, 26160) * 1.1;
+  assert.ok(Math.abs(out.gy - ground * 100) <= 1, `${out.gy / 100} yd`);
+  // From Edge Post to Hill Post (1,414 yd x FLIGHT_BEND: 1.1 min), then 990 yd x 1.1 on foot: 4.7 min.
+  const walk = hypot(-4800, 26400, -5760, 26160) * 1.1;
+  assert.ok(Math.abs(out.walkB - walk * 100) <= 1);
+  const fly = hypot(-6200, 26200, -4800, 26400) * 1.36 / 30 / 60;
+  assert.equal(c.fly, '20>21');
+  assert.equal(c.minutes, Math.round((walk / 7 / 60 + fly + 1 + 2) * 1e6));
+  // The app, sent flightCandidates: the same pair, the same minutes, the same flight put in by its check.
+  const app = appCase(c);
+  assert.equal(app.fly, '20>21');
+  assert.ok(Math.abs(app.minutes - c.minutes) <= 0.05e6, `addon ${c.minutes / 1e6}, app ${app.minutes / 1e6}`);
+  assert.deepEqual(c.travel.flightTimes.filter(([a, b]) => a === 20 && b === 21), [[20, 21, 1.1]]);
+  // An older addon, which sends no flightCandidates, weighed only the nearest at each end: the app as it did.
+  const { flightCandidates, ...older } = c.travel;
+  assert.equal(flightCandidates, 3);
+  const old = appCase({ ...c, travel: older });
+  assert.equal(old.fly, false);
+  assert.ok(Math.abs(old.minutes - (ground / 7 / 60 + 2) * 1e6) <= 1);
+});
+
+test('a pair of known flight points that doesn\'t beat the ground isn\'t taken, in the addon and in the app', () => {
+  // Edge Post and Hill Post joined only by a path of 18,000 yd (10 min): 2.6 + 10 + 1 min against 11.3 on the ground.
+  const long = `
+    FLIGHT_DATA = { build = "test", nodes = { [20] = { c = 1, f = 3 }, [21] = { c = 1, f = 3 }, [22] = { c = 1, f = 3 } },
+      paths = { { 20, 21, 18000, 0 }, { 21, 20, 18000, 0 } } }
+  `;
+  const out = json(FLY_HELPERS + CANDIDATES, {}, ROW + long);
+  const c = out.case;
+  assert.equal(c.fly, false);
+  const ground = hypot(-6200, 26200, -6000, 28000) * 1.5 + hypot(-6000, 28000, -5760, 26160) * 1.1;
+  assert.equal(c.minutes, Math.round((ground / 7 / 60 + 2) * 1e6));
+  assert.deepEqual(c.travel.flightTimes.filter(([a, b]) => a === 20 && b === 21), [[20, 21, 10]]);
+  const app = appCase(c);
+  assert.equal(app.fly, false);
+  assert.ok(Math.abs(app.minutes - c.minutes) <= 1);
+});
+
+test('without ground data: of the pairs whose walks cut the leg enough, the quickest, not the nearest; the app takes the same pair', () => {
+  // Across Alpha Vale to Gamma Wastes (11,200 yd): Gamma's two flight points 200 and 283 yd from the stop, the
+  // nearest reached from Alpha's only by a path of 40,000 yd (22.2 min), the other by one of 11,300 (6.3 min).
+  const paths = `
+    FLIGHT_DATA = { build = "test", nodes = { [30] = { c = 1, f = 3 }, [31] = { c = 1, f = 3 }, [32] = { c = 1, f = 3 } },
+      paths = { { 30, 31, 40000, 0 }, { 31, 30, 40000, 0 }, { 30, 32, 11300, 0 }, { 32, 30, 11300, 0 } } }
+  `;
+  const out = json(FLY_HELPERS + `
+    ns.GroundData = nil
+    local fl = { FP(30, 3001, 12, 50), FP(31, 3003, 85, 50), FP(32, 3003, 95, 55) }
+    local from, stop = PL(3001, 10, 50), PL(3003, 90, 50)
+    local case = FLYCASE(from, stop, fl)
+    ns.Route.FLIGHT_CANDIDATES = 1
+    local single = ns.Route.FlightOption(from, stop, fl, ns.Route.TimeContext(fl, 7))
+    RESULT = ns.Json.Encode({ case = case, single = single and (single.a.id .. ">" .. single.b.id) or false })`, {}, ROW + paths);
+  assert.equal(out.single, '30>31', 'the nearest at each end, whatever its flight');
+  const c = out.case;
+  assert.equal(c.fly, '30>32');
+  assert.equal(c.minutes, Math.round(((80 + hypot(1600, 28000, 1800, 28200)) * 1.2 / 7 / 60 + 11300 / 30 / 60 + 1 + 2) * 1e6));
+  // The app (no ground data: a flight put in only into another zone, as here).
+  const app = appCase(c);
+  assert.equal(app.fly, '30>32');
+  assert.ok(Math.abs(app.minutes - c.minutes) <= 0.05e6, `addon ${c.minutes / 1e6}, app ${app.minutes / 1e6}`);
+});
+
+// The plan, a re-sort and the step's details on the same leg, from Edge Post
+// to a quest by the stop over the mountains; Ridge Post, next to it, not
+// known. The ground speed calibrated (Route.Calibration): `factor` times the
+// model's minutes, so the plan's speed is 7 / factor yd/s; Edge Post to Hill
+// Post a path of `pathYards`.
+const SAME_LEG = (factor, pathYards) => ROW + `
+  for k in pairs(QUESTS) do QUESTS[k] = nil end
+  LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
+  LEVEL = 30
+  GO(3001, 0.95, 0.05, "Alpha Vale")
+  NPCS[48001] = { name = "Ridge Scout", friendlyToFaction = "H", spawns = { [9002] = { { 6, 4 } } } }
+  NPCS[58001] = { name = "Ridge Cat", spawns = { [9002] = { { 7, 4 }, { 8, 4 } } } }
+  QUESTS[8001] = QUEST_ROW("Over the Ridge", 9002, 30, 48001, { objectives = { { { 58001 } } }, finishedBy = { { 48001 } } })
+  local function node(id, name, map, x, y)
+    local m = MAPS[map]
+    return { nodeID = id, name = name, position = CreateVector2D((m.ox + x * 4000 + 10000) / 40000, (m.oy + y * 4000 + 10000) / 40000) }
+  end
+  table.insert(NODES, node(20, "Edge Post, Alpha Vale", 3001, 0.95, 0.05))
+  table.insert(NODES, node(21, "Hill Post, Beta Hills", 3002, 0.3, 0.1))
+  table.insert(NODES, node(22, "Far Post, Gamma Wastes", 3003, 0.5, 0.5))
+  table.insert(NODES, node(23, "Ridge Post, Beta Hills", 3002, 0.08, 0.08))
+  FLIGHT_DATA = { build = "test", nodes = { [20] = { c = 1, f = 3 }, [21] = { c = 1, f = 3 }, [22] = { c = 1, f = 3 }, [23] = { c = 1, f = 3 } },
+    paths = { { 20, 21, ${pathYards}, 0 }, { 21, 20, ${pathYards}, 0 } } }
+  CALIB_FACTOR = ${factor}
+`;
+const SAME_LEG_RUN = `
+  ns.Core:CharData().flights[1414].known = { { id = 20 }, { id = 21 }, { id = 22 } }
+  local store = ns.Route.CalibStore(true)
+  store.ground = {}
+  for i = 1, 5 do store.ground[i] = { r = CALIB_FACTOR * 10, m = 10 } end
+  local r = PLAN(true)
+  local a = { plan = KINDS(r), speed = r.speed, raw = r.speedRaw }
+  local function stepOf(stop)
+    for i, st in ipairs(r.steps) do if st.stop == stop then return i end end
+  end
+  local function legBefore(stop)
+    local i = stepOf(stop)
+    local way = {}
+    for j = i - 1, 1, -1 do
+      if r.steps[j].stop then break end
+      table.insert(way, 1, r.steps[j].kind .. (r.steps[j].from and (":" .. r.steps[j].from .. ">" .. r.steps[j].to) or ""))
+    end
+    return table.concat(way, ",")
+  end
+  a.planLeg = legBefore("p8001")
+  -- The time model's own choice for the leg, at the plan's speed and at the character's own (uncalibrated).
+  local stop = r.stops.p8001
+  local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {})
+  local fo = ns.Route.FlightOption(r.at, stop, ctx.flights, ctx)
+  a.model = fo and (fo.a.id .. ">" .. fo.b.id) or false
+  local raw = ns.Route.FlightOption(r.at, stop, ctx.flights, ns.Route.TimeContext(r.flights, r.speedRaw, r.hearth, r.crossings or {}))
+  a.rawModel = raw and (raw.a.id .. ">" .. raw.b.id) or false
+  -- A context made by hand without its ground data decides with it all the same.
+  local bare = ns.Route.FlightOption(r.at, stop, ctx.flights, { flights = ctx.flights, speed = r.speed, cache = {} })
+  a.bare = bare and (bare.a.id .. ">" .. bare.b.id) or false
+  a.payload = ns.Route:Payload(r)
+  -- The step's details as the plan has them.
+  local i = stepOf("p8001")
+  local cur = ns.Route:CurrentIndex(r)
+  a.detailsPlan = { cur = ns.Route:Details(cur), stop = ns.Route:Details(i), curKind = r.steps[cur].kind }
+  -- A re-sort from where the character stands (the plan's start): the same leg.
+  a.resorted = ns.Route:Resort("out of order")
+  a.resort = KINDS(r)
+  a.resortLeg = legBefore("p8001")
+  cur = ns.Route:CurrentIndex(r)
+  a.details = { cur = ns.Route:Details(cur), stop = ns.Route:Details(stepOf("p8001")), curKind = r.steps[cur].kind }
+  RESULT = ns.Json.Encode(a)
+`;
+
+test('the plan, a re-sort and the step\'s details decide the same leg alike, at the plan\'s calibrated speed: flown when that is quicker', () => {
+  // Slower than the model (1.5): 4.67 yd/s, where the 10-minute flight beats 17 min round the mountains
+  // (at the character's own 7 yd/s it would not: 2.6 + 10 + 1 against 11.3).
+  const out = json(SAME_LEG_RUN, {}, SAME_LEG(1.5, 18000));
+  assert.ok(Math.abs(out.speed - 7 / 1.5) < 0.01 && out.raw === 7, `${out.speed}, ${out.raw}`);
+  assert.equal(out.model, '20>21');
+  assert.equal(out.rawModel, false, 'the speed decides this leg');
+  assert.equal(out.bare, '20>21');
+  assert.equal(out.planLeg, 'fly:20>21');
+  assert.equal(out.resorted, true);
+  assert.equal(out.resortLeg, 'fly:20>21', `plan ${out.plan}, re-sort ${out.resort}`);
+  assert.equal(out.resort, out.plan);
+  // The fly step is the current one, and the stop's details name the flight the route takes.
+  assert.equal(out.details.curKind, 'fly');
+  assert.equal(out.details.cur.how, 'Go to the flight master at Edge Post, Alpha Vale (right here) and fly to Hill Post, Beta Hills.');
+  assert.deepEqual(out.details.stop.where.slice(2), [
+    'By flight: from Edge Post, Alpha Vale (right here) to Hill Post, Beta Hills, then 990 yd to the west.',
+    'Nearest flight point: Ridge Post, Beta Hills (you don\'t know it yet: pick it up when you pass).',
+  ]);
+  assert.equal(out.details.stop.how, 'After landing at Hill Post, Beta Hills: 990 yd to the west.');
+  // The app's check, at the speed sent: the same flight.
+  const plan = out.payload;
+  assert.ok(Math.abs(plan.travel.yardsPerSecond - 7 / 1.5) < 0.01);
+  const stops = new Map(plan.stops.map((s) => [s.id, s]));
+  const flights = new Map(plan.flights.map((f) => [Number(f.id), f]));
+  const own = plan.localOrder.filter((st) => st.stop).map((st) => ({ kind: st.kind, stop: st.stop }));
+  const { steps } = addMissingFlights(own, plan, stops, flights);
+  assert.deepEqual(steps.filter((st) => st.kind === 'fly').map((st) => `${st.from}>${st.to}`), ['20>21']);
+});
+
+test('the plan, a re-sort and the step\'s details decide the same leg alike: walked when that is quicker; the details say what was weighed (in Spanish too)', () => {
+  // Quicker than the model (0.6): 11.7 yd/s, where 6.8 min round the mountains beat the 6-minute flight and its walks
+  // (at the character's own 7 yd/s it would not: 2.6 + 6 + 1 against 11.3).
+  const run = (locale) => json(SAME_LEG_RUN, { LOCALE: locale }, SAME_LEG(0.6, 10800));
+  const out = run('enUS');
+  assert.equal(out.model, false);
+  assert.equal(out.rawModel, '20>21', 'the speed decides this leg');
+  assert.equal(out.bare, false);
+  assert.equal(out.planLeg, 'travel');
+  assert.equal(out.resorted, true);
+  assert.equal(out.resortLeg, 'travel', `plan ${out.plan}, re-sort ${out.resort}`);
+  assert.equal(out.resort, out.plan);
+  // The walk into Beta Hills is the current step: no flight in its details, as "Getting there" says; the
+  // nearest flight point not known, so the nearest known one, and the flight weighed against the ground.
+  const speed = 7 / 0.6;
+  const ground = hypot(-6200, 26200, -6000, 28000) * 1.5 + hypot(-6000, 28000, -5760, 26160) * 1.1;
+  const walk = hypot(-4800, 26400, -5760, 26160) * 1.1;
+  const flown = (walk / speed / 60 + 6 + 1).toFixed(1);
+  const onFoot = (ground / speed / 60).toFixed(1);
+  assert.equal(out.details.curKind, 'travel');
+  assert.deepEqual(out.details.cur.where.slice(1), [
+    'From you: 442 yd in a straight line, to the east',
+    'Nearest flight point: Ridge Post, Beta Hills (you don\'t know it yet: pick it up when you pass).',
+    'Nearest flight point you know: Edge Post, Alpha Vale, 442 yd from there.',
+    `Flying from Edge Post, Alpha Vale to Hill Post, Beta Hills and walking on: about ${flown} min; on foot all the way: about ${onFoot} min.`,
+  ]);
+  assert.ok(Number(flown) > Number(onFoot));
+  assert.equal(out.details.cur.how, 'On foot: 442 yd in a straight line, to the east.');
+  assert.deepEqual(out.details, out.detailsPlan);
+  // The app's check, at the speed sent: no flight put in.
+  const plan = out.payload;
+  const stops = new Map(plan.stops.map((s) => [s.id, s]));
+  const flights = new Map(plan.flights.map((f) => [Number(f.id), f]));
+  const own = plan.localOrder.filter((st) => st.stop).map((st) => ({ kind: st.kind, stop: st.stop }));
+  assert.equal(addMissingFlights(own, plan, stops, flights).added, 0);
+  const es = run('esES');
+  assert.deepEqual(es.details.cur.where.slice(3), [
+    'Punto de vuelo conocido más cercano: Edge Post, Alpha Vale, a 442 m de allí.',
+    `Volando de Edge Post, Alpha Vale a Hill Post, Beta Hills y siguiendo a pie: unos ${flown.replace('.', ',')} min; todo a pie: unos ${onFoot.replace('.', ',')} min.`,
+  ]);
 });
 
 // The app's mirror ------------------------------------------------------------------------------

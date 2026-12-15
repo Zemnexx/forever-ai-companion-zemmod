@@ -376,23 +376,25 @@ export function hearthProblem(steps, i, plan, stops, flights, usedBefore, crossi
   return null;
 }
 
-// The known flight point nearest a place (with world positions), or null.
-function nearestKnown(flights, p) {
-  let best = null;
-  let bestD = Infinity;
+// The n known flight points nearest a place on its continent (with world
+// positions), nearest first: by the straight line, then by id, as the addon
+// takes them (Route.NearestFlights). [{ f, d (yards) }]
+function nearestFlights(flights, p, n = 1) {
+  const out = [];
   for (const f of flights.values()) {
     const d = yards(p, f);
-    if (d != null && d < bestD) { best = f; bestD = d; }
+    if (d != null && Number.isFinite(d)) out.push({ f, d });
   }
-  return best ? { f: best, d: bestD } : null;
+  out.sort((x, y) => (x.d !== y.d ? x.d - y.d : Number(x.f.id) - Number(y.f.id)));
+  return out.slice(0, Math.max(1, n));
 }
 
 // A ground leg where the addon's own rule for its local order
 // (Route.FlightOption) takes a flight between two known flight points: the
-// fly step is put in before it, marked as added. With the addon's ground
-// data, the time model's own choice (flightChoice, as legMinutes prices the
-// leg), on any leg; without it, a leg into another zone where the flight
-// cuts the distance by FLY_CUT. Returns { steps, added }.
+// fly step is put in before it, marked as added. The time model's own
+// choice (flightChoice, as legMinutes prices the leg): with the addon's
+// ground data, on any leg; without it, only on a leg into another zone (the
+// flight then cuts the distance by flyCut). Returns { steps, added }.
 export function addMissingFlights(steps, plan, stops, flights, crossings = new Map()) {
   const out = [];
   let added = 0;
@@ -402,17 +404,12 @@ export function addMissingFlights(steps, plan, stops, flights, crossings = new M
     const p = st.stop ? stops.get(st.stop) : null;
     const prev = out[out.length - 1];
     let pair = null;
-    if (p && at && prev?.kind !== 'fly' && tr.ground) {
+    if (p && at && prev?.kind !== 'fly' && (tr.ground || (at.zone && p.zone && at.zone !== p.zone))) {
       const d = yards(at, p);
       if (d != null && Number.isFinite(d)) {
         const fly = flightChoice(at, p, flights, tr).fly;
         if (fly) pair = [fly.fa, fly.fb];
       }
-    } else if (p && at && at.zone && p.zone && at.zone !== p.zone && prev?.kind !== 'fly') {
-      const d = yards(at, p);
-      const a = nearestKnown(flights, at);
-      const b = nearestKnown(flights, p);
-      if (d != null && Number.isFinite(d) && d >= FLY_MIN && a && b && a.f.id !== b.f.id && a.d + b.d <= d * (1 - FLY_CUT)) pair = [a, b];
     }
     if (pair) {
       const fly = { kind: 'fly', from: Number(pair[0].f.id), to: Number(pair[1].f.id), added: true };
@@ -525,7 +522,7 @@ export function repairUnplaced(steps, stops) {
 
 // The addon's time model (Route.LegMinutes, Route.OrderMinutes), from the
 // numbers it sends in "travel": minutes from place a to place b, a flight
-// between the known flight points nearest each when the addon's own rule
+// between known flight points near each end when the addon's own rule
 // takes one (Route.FlightOption), else the ground (groundYards: with the
 // addon's ground data, "ground", within a zone its factor x the straight
 // line and between zones through the crossings; without it, roadFactor x
@@ -533,10 +530,6 @@ export function repairUnplaced(steps, stops) {
 // unplacedMinutes for a place with no world position. A flight's own
 // minutes are the addon's ("flightTimes": by the game's flight paths,
 // Route.FlightMinutes), else the straight line x flightBend.
-function nearestFlight(flights, p) {
-  const n = nearestKnown(flights, p);
-  return n && Number.isFinite(n.d) ? n : null;
-}
 // To another continent: the cheapest crossing (the way to its departure,
 // crossWaitMinutes, crossRideMinutes, the way on from where it arrives), or
 // the hearthstone when it is bound there and ready (Route.CrossMinutes).
@@ -696,38 +689,47 @@ export function groundYards(a, b, tr) {
 
 // The addon's choice for a leg between two places on one continent
 // (Route.FlightOption): { fly: { fa, fb, minutes } when a flight is taken,
-// ground: the ground's minutes }. With the addon's ground data, by minutes:
-// the leg at least flyMinYards on the ground (groundYards), and the walks to
-// and from the flight points nearest each, the flight (flightTimes, sent to
-// one decimal: the addon decides by that too) and flightFixedMinutes less
-// than the ground. Without it, by straight lines: the leg at least
+// ground: the ground's minutes }. Every pair of known flight points fa
+// (among the flightCandidates nearest a) and fb (among those nearest b),
+// fa != fb, priced: the walks to fa and from fb (with the addon's ground
+// data their ground yards, else the straight lines x roadFactor), the
+// flight (flightTimes, sent to one decimal: the addon decides by that too)
+// and flightFixedMinutes. With the ground data, a pair is taken when the leg
+// is at least flyMinYards on the ground (groundYards) and the pair takes
+// less than the ground; without it, by straight lines: the leg at least
 // flyMinYards and the walks cutting it by flyCut (into another zone) or
-// flyCutSameZone (within one). Zone changes are not part of it.
+// flyCutSameZone (within one). Of the pairs taken, the quickest (the first
+// found of equal ones, in the addon's order). Zone changes are not part of it.
 function flightChoice(a, b, flights, tr) {
   const d = yards(a, b);
-  if (tr.ground) {
+  const g = tr.ground;
+  let ground;
+  if (g) {
     const gy = groundYards(a, b, tr);
-    const ground = gy / tr.yardsPerSecond / 60;
+    ground = gy / tr.yardsPerSecond / 60;
     if (gy < tr.flyMinYards) return { ground };
-    const fa = nearestFlight(flights, a);
-    const fb = nearestFlight(flights, b);
-    if (!fa || !fb || fa.f.id === fb.f.id) return { ground };
-    const walk = (groundYards(a, fa.f, tr) + groundYards(fb.f, b, tr)) / tr.yardsPerSecond / 60;
-    if (walk + tr.flightFixedMinutes >= ground) return { ground };
-    const fly = flightMinutes(fa.f, fb.f, tr);
-    if (walk + fly + tr.flightFixedMinutes >= ground) return { ground };
-    return { ground, fly: { fa, fb, minutes: walk + fly + tr.flightFixedMinutes } };
+  } else {
+    ground = d * tr.roadFactor / tr.yardsPerSecond / 60;
+    if (!(d >= tr.flyMinYards)) return { ground };
   }
-  const ground = d * tr.roadFactor / tr.yardsPerSecond / 60;
-  if (d >= tr.flyMinYards) {
-    const fa = nearestFlight(flights, a);
-    const fb = nearestFlight(flights, b);
-    const cut = a.zone && b.zone && a.zone !== b.zone ? tr.flyCut : tr.flyCutSameZone;
-    if (fa && fb && fa.f.id !== fb.f.id && fa.d + fb.d <= d * (1 - cut)) {
-      return { ground, fly: { fa, fb, minutes: (fa.d + fb.d) * tr.roadFactor / tr.yardsPerSecond / 60 + flightMinutes(fa.f, fb.f, tr) + tr.flightFixedMinutes } };
+  const cut = a.zone && b.zone && a.zone !== b.zone ? tr.flyCut : tr.flyCutSameZone;
+  const fixed = tr.flightFixedMinutes;
+  const n = Math.max(1, Math.floor(tr.flightCandidates));
+  const from = nearestFlights(flights, a, n);
+  const to = nearestFlights(flights, b, n);
+  let best = null;
+  for (const fa of from) {
+    for (const fb of to) {
+      if (fa.f.id === fb.f.id) continue;
+      const walk = (g ? groundYards(a, fa.f, tr) + groundYards(fb.f, b, tr) : (fa.d + fb.d) * tr.roadFactor) / tr.yardsPerSecond / 60;
+      const can = g ? walk + fixed < ground : fa.d + fb.d <= d * (1 - cut);
+      // (The walks and the fixed cost alone no fewer than the best so far: not quicker.)
+      if (!can || (best && walk + fixed >= best.minutes)) continue;
+      const minutes = walk + flightMinutes(fa.f, fb.f, tr) + fixed;
+      if ((!g || minutes < ground) && (!best || minutes < best.minutes - 1e-9)) best = { fa, fb, minutes };
     }
   }
-  return { ground };
+  return best ? { ground, fly: best } : { ground };
 }
 
 export function legMinutes(a, b, flights, tr, cross) {
@@ -741,11 +743,13 @@ export function legMinutes(a, b, flights, tr, cross) {
 
 // (zoneChangeMinutes and flightBend: an addon that does not send them priced
 // a flight by the straight line and a change of zone at nothing; one that
-// does not send "ground" priced the ground at roadFactor everywhere.)
+// does not send "ground" priced the ground at roadFactor everywhere; one
+// that does not send flightCandidates weighed only the known flight point
+// nearest each end.)
 const TRAVEL_DEFAULTS = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: FLY_MIN,
   flyCut: FLY_CUT, flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5, crossWaitMinutes: 5, crossRideMinutes: 2,
-  zoneChangeMinutes: 0, flightBend: 1, noLinkFactor: 2,
+  zoneChangeMinutes: 0, flightBend: 1, noLinkFactor: 2, flightCandidates: 1,
 };
 
 // The addon's numbers ("travel"), the defaults where one is missing, its
@@ -1169,7 +1173,7 @@ export function buildRouteSystem(lang = 'en') {
 - "zoneNames" (only with "playerNotes"): the zones the steer may name.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
-- "horizonMinutes": the plan's length, what the addon's own order takes; "rested": the experience still doubled by rest (the creatures' experience counts double up to it); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives (a plan is 45 minutes to three hours long: the addon stops where nothing left is worth more than killing creatures where the player stands); "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
+- "horizonMinutes": the plan's length, what the addon's own order takes; "rested": the experience still doubled by rest (the creatures' experience counts double up to it); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives (a plan is 45 minutes to three hours long: the addon stops where nothing left is worth more than killing creatures where the player stands); "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, one among the "flightCandidates" known ones nearest each end (the pair that takes the fewest minutes), taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
 The stops are already chosen: the quests worth the most experience per minute from here, by their worth, the creatures their work kills included, for about "planMinutes" minutes of play. Your job is their order.
 
 ## Rules

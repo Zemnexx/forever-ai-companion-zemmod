@@ -57,6 +57,7 @@ Route.MAX_FLIGHTS = 30      -- known flight points sent to the AI (nearest first
 Route.FLY_MIN = 1500        -- yards: a shorter leg is walked
 Route.FLY_CUT = 1 / 3       -- a leg into another zone flies when that cuts the ground distance by a third or more
 Route.FLY_CUT_SAME_ZONE = 0.5 -- ...within one zone, by half (a straight line there is close to the real way)
+Route.FLIGHT_CANDIDATES = 3 -- known flight points weighed at each end of a leg (the nearest by the straight line)
 Route.ARRIVE = 60           -- yards from a travel step's place that count as there
 Route.FLY_ARRIVE = 250      -- yards from the destination flight point
 Route.HEARTH_ARRIVE = 300   -- yards from where the hearthstone is bound
@@ -2741,7 +2742,10 @@ end
 -- What the time model needs while planning: { flights (a list), speed,
 -- cache, crossings (a list, Route.Crossings unless given: a list or by id),
 -- hearth (only when ready and its place known: it may make a crossing),
--- flight (Route.FlightContext, made when first needed), ground (Route.Ground) }.
+-- flight (Route.FlightContext, made when first needed), ground (Route.Ground),
+-- near (the known flight points nearest each place, Route.FlightOption) }.
+-- Every leg is priced and every flight chosen through one of these, so the
+-- plan, a re-sort, the AI's order and the step's details decide alike.
 function Route.TimeContext(flights, speed, hearth, crossings)
   local list = {}
   for _, f in pairs(flights or {}) do list[#list + 1] = f end
@@ -2757,6 +2761,18 @@ function Route.TimeContext(flights, speed, hearth, crossings)
   if type(hearth) == "table" and not hearth.missing and num(hearth.cooldownMin) and hearth.cooldownMin <= Route.HEARTH_READY_MIN
     and placed(hearth) then h = hearth end
   return { flights = list, speed = speed or (Route.Speed()), cache = {}, crossings = cross, hearth = h, ground = Route.Ground() }
+end
+
+-- The ground graph a time context prices legs by: its own, else
+-- Route.Ground(), kept in it (a context made without one decides with the
+-- ground data like every other, whenever there is some). nil without ground data.
+function Route.GroundOf(ctx)
+  local g = ctx.ground
+  if g == nil then
+    g = Route.Ground()
+    ctx.ground = g
+  end
+  return g
 end
 
 -- Is place p, on another continent than `from`, reached by a crossing (or
@@ -2789,8 +2805,8 @@ function Route.CrossMinutes(ctx, a, b, noHearth)
   return best, how
 end
 
--- Minutes from place a to place b: a flight between two known flight points
--- when the route's own rule takes one (Route.FlightOption, with ground data
+-- Minutes from place a to place b: a flight between known flight points near
+-- each end when the route's own rule takes one (Route.FlightOption, with ground data
 -- when it is quicker: the walks to and from the flight points, the flight by
 -- its path, Route.FlightMinutes, its fixed cost), else the ground (Route.GroundYards: within a zone its factor x
 -- the straight line, between zones through the crossings; ROAD_FACTOR x the
@@ -2830,13 +2846,11 @@ function Route.LegMinutes(ctx, a, b)
   if d >= FAR then
     m = Route.CrossMinutes(ctx, a, b) or Route.FAR_MIN
   else
-    local g = ctx.ground
+    local g = Route.GroundOf(ctx)
     local fo, gy = Route.FlightOption(a, b, ctx.flights, ctx)
     if fo then
-      ctx.flight = ctx.flight or Route.FlightContext(ctx.flights)
-      local fly = fo.fly or Route.FlightMinutes(fo.a, fo.b, ctx.flight) or dist(fo.a, fo.b) * Route.FLIGHT_BEND / Route.FLIGHT_YPS / 60
-      local walk = fo.walk or (fo.walkA + fo.walkB) * Route.ROAD_FACTOR
-      m = walk / ctx.speed / 60 + fly + Route.FLIGHT_FIXED_MIN
+      -- (The flight's own minutes as worked out, not the one decimal the choice is made by.)
+      m = fo.walk / ctx.speed / 60 + fo.fly + Route.FLIGHT_FIXED_MIN
     else
       m = (gy or (g and Route.GroundYards(g, a, b)) or d * Route.ROAD_FACTOR) / ctx.speed / 60
     end
@@ -5185,98 +5199,137 @@ end
 
 -- Ordering -----------------------------------------------------------------------------
 
-local function nearestFlight(flights, p)
-  if type(flights) == "table" and flights[1] == nil then
-    -- The plan keeps its flight points by id: make it a list.
-    local list = {}
-    for _, f in pairs(flights) do list[#list + 1] = f end
-    table.sort(list, function(x, y) return x.id < y.id end)
-    flights = list
+-- The n known flight points nearest place p on its continent (flights: a
+-- list, or the plan's by id), nearest first (by the straight line, then by
+-- id, as the app's mirror takes them): { { f, d (yards) } }.
+function Route.NearestFlights(flights, p, n)
+  local list = {}
+  for _, f in pairs(type(flights) == "table" and flights or {}) do
+    if type(f) == "table" and num(f.id) then
+      local d = dist(p, f)
+      if d < FAR then list[#list + 1] = { f = f, d = d } end
+    end
   end
-  local best, bestD
-  for _, f in ipairs(flights or {}) do
-    local d = dist(p, f)
-    if d < FAR and (not bestD or d < bestD) then best, bestD = f, d end
-  end
-  return best
+  table.sort(list, function(x, y)
+    if x.d ~= y.d then return x.d < y.d end
+    return x.f.id < y.f.id
+  end)
+  while #list > (n or 1) do table.remove(list) end
+  return list
 end
 
--- The known flight point nearest place p, and with ground data the ground
--- yards to it (out = false) or from it (out = true); kept in the time
--- context for its own flights (ctx.near, by place), as LegMinutes keeps legs.
-local function flightNear(flights, p, ctx, g, out)
-  local row
-  if ctx and flights == ctx.flights then
-    ctx.near = ctx.near or {}
-    row = ctx.near[p]
-    if not row then row = { f = nearestFlight(flights, p) or false }; ctx.near[p] = row end
-  else
-    row = { f = nearestFlight(flights, p) or false }
+local function nearestFlight(flights, p)
+  local e = Route.NearestFlights(flights, p, 1)[1]
+  return e and e.f or nil
+end
+
+-- The FLIGHT_CANDIDATES known flight points nearest place p (Route.NearestFlights
+-- of the time context's own flights), and with ground data each one's ground
+-- yards from p (into, out = false) or to p (out, out = true); kept in the time
+-- context (ctx.near, by place), as LegMinutes keeps legs.
+local function flightsNear(ctx, p, g, out)
+  ctx.near = ctx.near or {}
+  local row = ctx.near[p]
+  if not row then
+    row = Route.NearestFlights(ctx.flights, p, Route.FLIGHT_CANDIDATES)
+    ctx.near[p] = row
   end
-  if not row.f then return nil end
-  if not g then return row.f end
-  local k = out and "out" or "into"
-  if row[k] == nil then
-    if out then row[k] = Route.GroundYards(g, row.f, p) else row[k] = Route.GroundYards(g, p, row.f) end
+  if g then
+    for _, e in ipairs(row) do
+      if out then
+        if e.out == nil then e.out = Route.GroundYards(g, e.f, p) end
+      elseif e.into == nil then
+        e.into = Route.GroundYards(g, p, e.f)
+      end
+    end
   end
-  return row.f, row[k]
+  return row
 end
 
 -- Getting from one place to the next: a flight between two known flight
 -- points when the route's rule takes one (below), else a "travel" step when
 -- the zone changes.
--- The flight that helps from one place to another: the known flight point
--- nearest each, when they differ. With ground data (ctx.ground, else
--- Route.Ground), by minutes at the time model's speed (ctx.speed, else
--- Route.Speed): when the leg is at least FLY_MIN yards on the ground
--- (Route.GroundYards), and walking to the first and from the second, the
--- flight (Route.FlightMinutes, to one decimal as the app is sent it, so its
--- check takes the same flights) and FLIGHT_FIXED_MIN take less than the
--- ground. (A zone change counts the same either way: not compared.) Without
--- ground data, by straight lines: the leg is at least FLY_MIN yards and the
--- walks cut it by FLY_CUT (a leg into another zone, where the straight line
--- understates the way around) or FLY_CUT_SAME_ZONE (within one zone).
--- Measured distances only. LegMinutes, the order's steps (movement), the
--- pace and the step's text all decide by this. Returns { a, b, ground (the
--- straight yards), walkA, walkB (straight), and with ground data walk (the
--- walks' ground yards), fly (the flight's minutes) } or nil; and with ground
--- data the leg's ground yards when they were worked out.
-function Route.FlightOption(from, to, flights, ctx)
+-- The flights a leg from one place to another can take: every pair of known
+-- flight points a (among the FLIGHT_CANDIDATES nearest `from`) and b (among
+-- those nearest `to`), a ~= b, weighed in the time context (ctx, made when
+-- not given; its ground data, Route.GroundOf; its speed): the minutes of the
+-- walk to a and from b (with ground data their ground yards, else the
+-- straight lines x ROAD_FACTOR), the flight (Route.FlightMinutes, to one
+-- decimal as the app is sent it, so its check takes the same flights) and
+-- FLIGHT_FIXED_MIN. The rule takes a pair: with ground data, when the leg is
+-- at least FLY_MIN yards on the ground (Route.GroundYards) and the pair's
+-- minutes are fewer than the ground's (a zone change counts the same either
+-- way: not compared); without, by straight lines: the leg is at least FLY_MIN
+-- yards and the walks cut it by FLY_CUT (a leg into another zone, where the
+-- straight line understates the way around) or FLY_CUT_SAME_ZONE (within one
+-- zone). Of the pairs it takes, the one with the fewest minutes (the first
+-- found of equal ones: a's nearest first, then b's). Measured distances only.
+-- Returns the pair taken (or nil), the leg's ground yards (with ground data,
+-- when worked out), the ground's minutes; with `all`, also the quickest pair
+-- whether taken or not. A pair: { a, b, ground (the leg's straight yards),
+-- walkA, walkB (straight), walk (the walks' yards: ground, or straight x
+-- ROAD_FACTOR), fly (the flight's minutes), minutes (as compared) }.
+local function weighFlights(from, to, flights, ctx, all)
   if not (placed(from) and placed(to)) then return nil end
   local d, approx = dist(from, to)
   if approx == "rough" or d >= FAR then return nil end
-  local g
-  if ctx then g = ctx.ground else g = Route.Ground() end
-  if not g then
-    if d < Route.FLY_MIN then return nil end
-    local a, b = flightNear(flights, from, ctx), flightNear(flights, to, ctx)
-    if not (a and b) or a.id == b.id then return nil end
-    local walkA, walkB = dist(from, a), dist(b, to)
-    local cut = (from.zone and to.zone and from.zone ~= to.zone) and Route.FLY_CUT or Route.FLY_CUT_SAME_ZONE
-    if walkA + walkB > d * (1 - cut) then return nil end
-    return { a = a, b = b, ground = d, walkA = walkA, walkB = walkB }
-  end
-  local gy = Route.GroundYards(g, from, to)
-  if gy < Route.FLY_MIN then return nil, gy end
-  local a, walkA = flightNear(flights, from, ctx, g, false)
-  local b, walkB = flightNear(flights, to, ctx, g, true)
-  if not (a and b) or a.id == b.id then return nil, gy end
-  local speed = (ctx and ctx.speed) or Route.Speed()
-  local groundMin = gy / speed / 60
-  local walk = walkA + walkB
-  local walkMin = walk / speed / 60
-  -- (The walks and the fixed cost alone as long as the ground: no flight to work out.)
-  if walkMin + Route.FLIGHT_FIXED_MIN >= groundMin then return nil, gy end
-  local fctx
-  if ctx then
-    ctx.flight = ctx.flight or Route.FlightContext(ctx.flights)
-    fctx = ctx.flight
+  ctx = ctx or Route.TimeContext(flights, nil, nil, {})
+  local g = Route.GroundOf(ctx)
+  local speed = ctx.speed or Route.Speed()
+  local gy, groundMin
+  if g then
+    gy = Route.GroundYards(g, from, to)
+    if gy < Route.FLY_MIN then return nil, gy end
+    groundMin = gy / speed / 60
   else
-    fctx = Route.FlightContext(flights)
+    if d < Route.FLY_MIN then return nil end
+    groundMin = d * Route.ROAD_FACTOR / speed / 60
   end
-  local fly = Route.FlightMinutes(a, b, fctx) or dist(a, b) * Route.FLIGHT_BEND / Route.FLIGHT_YPS / 60
-  if walkMin + round1(fly) + Route.FLIGHT_FIXED_MIN >= groundMin then return nil, gy end
-  return { a = a, b = b, ground = d, walkA = dist(from, a), walkB = dist(b, to), walk = walk, fly = fly }, gy
+  local cut = (from.zone and to.zone and from.zone ~= to.zone) and Route.FLY_CUT or Route.FLY_CUT_SAME_ZONE
+  local fixed = Route.FLIGHT_FIXED_MIN
+  local A, B = flightsNear(ctx, from, g, false), flightsNear(ctx, to, g, true)
+  local taken, quick
+  for _, ea in ipairs(A) do
+    for _, eb in ipairs(B) do
+      if ea.f.id ~= eb.f.id then
+        local walk = g and (ea.into + eb.out) or (ea.d + eb.d) * Route.ROAD_FACTOR
+        local walkMin = walk / speed / 60
+        -- (The walks and the fixed cost alone, the least the pair can take:
+        -- no fewer minutes than the ground's or the best so far, no flight to work out.)
+        local can = (g and walkMin + fixed < groundMin) or (not g and ea.d + eb.d <= d * (1 - cut))
+        local worth = (can and (not taken or walkMin + fixed < taken.minutes)) or (all and (not quick or walkMin + fixed < quick.minutes))
+        if worth then
+          ctx.flight = ctx.flight or Route.FlightContext(ctx.flights)
+          local fly = Route.FlightMinutes(ea.f, eb.f, ctx.flight) or dist(ea.f, eb.f) * Route.FLIGHT_BEND / Route.FLIGHT_YPS / 60
+          local m = walkMin + round1(fly) + fixed
+          local e = { a = ea.f, b = eb.f, ground = d, walkA = ea.d, walkB = eb.d, walk = walk, fly = fly, minutes = m }
+          if can and (not g or m < groundMin) and (not taken or m < taken.minutes - 1e-9) then taken = e end
+          if all and (not quick or m < quick.minutes - 1e-9) then quick = e end
+        end
+      end
+    end
+  end
+  return taken, gy, groundMin, quick
+end
+
+-- The flight the route's rule takes from one place to another (weighFlights,
+-- above), or nil; and with ground data the leg's ground yards when they were
+-- worked out. LegMinutes, the order's steps (movement), the pace and the
+-- step's text all decide by this, each through a time context (Route.TimeContext;
+-- one is made when not given: the character's speed, Route.Speed).
+function Route.FlightOption(from, to, flights, ctx)
+  local taken, gy = weighFlights(from, to, flights, ctx, false)
+  return taken, gy
+end
+
+-- The quickest flight between known flight points for a leg, taken or not
+-- (for the step's details: why the route walks), the ground's minutes, and
+-- whether the rule takes it; nil when the leg is too short, or no two known
+-- flight points serve it.
+function Route.WeighFlights(from, to, flights, ctx)
+  local taken, _, groundMin, quick = weighFlights(from, to, flights, ctx, true)
+  if not quick then return nil end
+  return quick, groundMin, taken == quick
 end
 
 -- To another continent (with ctx: Route.TimeContext): the cheapest way
@@ -7580,9 +7633,10 @@ end
 
 -- The flights the app's check needs to price legs as the time model does
 -- (Route.FlightMinutes): between the known flight points sent whose zones
--- hold a stop or the character, and those nearest a stop, the character,
--- the hearthstone or a crossing's ends (the ones Route.FlightOption can
--- take), each way: { { fromId, toId, minutes (one decimal) } }, by id.
+-- hold a stop or the character, and the FLIGHT_CANDIDATES nearest a stop,
+-- the character, the hearthstone or a crossing's ends (the ones
+-- Route.FlightOption weighs), each way: { { fromId, toId, minutes (one
+-- decimal) } }, by id.
 function Route.FlightTimes(r, fctx)
   local flights = {}
   for _, f in pairs(type(r.flights) == "table" and r.flights or {}) do
@@ -7591,8 +7645,8 @@ function Route.FlightTimes(r, fctx)
   table.sort(flights, function(a, b) return a.id < b.id end)
   local zones, want = {}, {}
   local function near(p)
-    local f = placed(p) and nearestFlight(flights, p)
-    if f then want[f.id] = true end
+    if not placed(p) then return end
+    for _, e in ipairs(Route.NearestFlights(flights, p, Route.FLIGHT_CANDIDATES)) do want[e.f.id] = true end
   end
   if r.at and r.at.zone then zones[r.at.zone] = true end
   near(r.at)
@@ -7695,7 +7749,8 @@ function Route:Payload(r)
       flyCut = Route.FLY_CUT, flyCutSameZone = Route.FLY_CUT_SAME_ZONE, hearthMinutes = Route.HEARTH_CAST_MIN,
       unplacedMinutes = Route.UNPLACED_MIN, crossWaitMinutes = Route.CROSS_WAIT_MIN, crossRideMinutes = Route.CROSS_RIDE_MIN,
       crossMax = Route.CROSS_MAX, zoneChangeMinutes = Route.ZONE_CHANGE_MIN, flightBend = Route.FLIGHT_BEND,
-      noLinkFactor = Route.NO_LINK_FACTOR, flightTimes = Route.FlightTimes(r), ground = Route.GroundForApp(r) },
+      noLinkFactor = Route.NO_LINK_FACTOR, flightCandidates = Route.FLIGHT_CANDIDATES, flightTimes = Route.FlightTimes(r),
+      ground = Route.GroundForApp(r) },
     maxSteps = Route.MAX_STEPS, textSteps = Route.TEXT_STEPS,
     -- The steering (only with notes): the player's words, the rules known for them, the zones to name.
     playerNotes = r.notes, steer = r.notes and Route.SteerForAI(r.steer) or nil, zoneNames = r.notes and r.zoneNames or nil,
@@ -10026,6 +10081,28 @@ local function subzoneAt(p)
   if name and name ~= p.zone then return name end
 end
 
+-- Where the way to step i starts on foot, as "Getting there" says it: the
+-- character for the current step, else where the step before it leads.
+function Route:WayFrom(i, r)
+  r = r or self:Current()
+  local prev = i > 1 and r.steps[i - 1] or nil
+  local from = self:CurrentIndex(r) == i and Route.Here() or (prev and self:PlaceOf(prev, r)) or Route.Here()
+  if not placed(from) then from = Route.Here() end
+  return from
+end
+
+-- The fly step the route takes on its way to step i, still to do: one since
+-- the last stop, crossing or hearthstone before it. nil when the route walks
+-- there (or its flight is done or skipped).
+function Route.FlightInto(r, i)
+  for j = i - 1, 1, -1 do
+    local st = r.steps[j]
+    if not st or st.stop or st.kind == "cross" or st.kind == "hearth" then return nil end
+    if st.kind == "fly" then return (not st.state) and st or nil end
+  end
+  return nil
+end
+
 -- The way to step i from where the route stands before it (the character
 -- for the current step), written by this code: on foot with direction and
 -- distance, a flight and the walk after it, or another continent.
@@ -10055,8 +10132,7 @@ function Route:WayText(i, r)
     local after = b and target and Route.BearingText(b, target)
     if b and after then return string.format(L.ROUTE_WAY_AFTER_FLIGHT, b.name, after) end
   end
-  local from = isCurrent and Route.Here() or (prev and self:PlaceOf(prev, r)) or Route.Here()
-  if not placed(from) then from = Route.Here() end
+  local from = self:WayFrom(i, r)
   if not target then return nil end
   if placed(from) and placed(target) and dist(from, target) >= FAR then return L.ROUTE_WAY_OTHER_CONTINENT end
   local way = Route.BearingText(from, target)
@@ -10143,16 +10219,36 @@ function Route:Details(i)
     local from = Route.BearingText(here, p)
     if from then where(string.format(L.ROUTE_D_FROM_HERE, from)) end
     if st.kind ~= "fly" then
-      -- The flight that gets there, worked out by code (next to the AI's text, never replaced by it).
-      local fo = Route.FlightOption(here, p, r.flights, { flights = r.flights, speed = num(r.speed) or Route.Speed(), ground = Route.Ground() })
-      if fo then
-        local takeoff = fo.walkA < 20 and L.ROUTE_HERE or string.format(L.ROUTE_FROM_YOU, string.format(L.ROUTE_YARDS, thousands(fo.walkA)))
-        where(string.format(L.ROUTE_D_BY_FLIGHT, fo.a.name, takeoff, fo.b.name, Route.BearingText(fo.b, p) or "?"))
+      -- The flight the route takes on its way here (Route.FlightInto), as
+      -- "Getting there" goes: worked out by code (next to the AI's text,
+      -- never replaced by it).
+      local fly = Route.FlightInto(r, i)
+      local a, b = fly and r.flights and r.flights[fly.from], fly and r.flights and r.flights[fly.to]
+      if a and b then
+        local dA, approx = dist(here, a)
+        local takeoff = dA < 20 and L.ROUTE_HERE or string.format(L.ROUTE_FROM_YOU, Route.DistanceText(dA, approx) or "?")
+        where(string.format(L.ROUTE_D_BY_FLIGHT, a.name, takeoff, b.name, Route.BearingText(b, p) or "?"))
       end
-      -- A nearer flight point not known yet: one to pick up on the way.
+      -- A nearer flight point not known yet: one to pick up on the way. When
+      -- the route walks there, also the nearest one known, and the quickest
+      -- flight between known ones it weighed against the ground
+      -- (Route.WeighFlights, by the route's own time model), from where
+      -- "Getting there" starts.
       if p.zone and here.zone and p.zone ~= here.zone then
         local f = Route.NearestFlightPoint(p)
-        if f and not f.known then where(string.format(L.ROUTE_D_FLIGHT_UNKNOWN, f.name)) end
+        if f and not f.known then
+          where(string.format(L.ROUTE_D_FLIGHT_UNKNOWN, f.name))
+          if not (a and b) then
+            local ctx = Route.TimeContext(r.flights, num(r.speed), nil, r.crossings or {})
+            local k = Route.NearestFlights(ctx.flights, p, 1)[1]
+            if k then where(string.format(L.ROUTE_D_KNOWN_NEAREST, k.f.name or "?", Route.DistanceText(k.d) or "?")) end
+            local w, groundMin = Route.WeighFlights(self:WayFrom(i, r), p, ctx.flights, ctx)
+            if w then
+              local function minutes(m) return (string.format("%.1f", m):gsub("%.", L.DECIMAL)) end
+              where(string.format(L.ROUTE_D_KNOWN_WEIGHED, w.a.name or "?", w.b.name or "?", minutes(w.minutes), minutes(groundMin)))
+            end
+          end
+        end
       end
     end
   end

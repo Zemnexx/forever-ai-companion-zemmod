@@ -424,9 +424,12 @@ test('the app\'s time model agrees with the addon\'s, leg by leg: the flight by 
     RESULT = ns.Json.Encode({ payload = ns.Route:Payload(r), legs = legs, kinds = KINDS(r) })`, {}, HUB_NETWORK + HUBS);
   assert.match(out.kinds, /fly:1>5/);
   const plan = out.payload;
-  // The flights between the flight points the route uses (Splintertree Post, Gadgetzan), not those of zones it does not go to.
+  // The flights between the flight points the route weighs (the FLIGHT_CANDIDATES known ones nearest the character
+  // and each stop: Splintertree Post, the Crossroads, Camp Taurajo, Gadgetzan), each way.
   // (Each leg after the first FLIGHT_CHAIN_SAVING less: 12.2 min, and 12.3 the other way, whose last leg is the longer one.)
-  assert.deepEqual(plan.travel.flightTimes, [[1, 5, 12.2], [5, 1, 12.3]]);
+  assert.equal(plan.travel.flightCandidates, 3);
+  assert.deepEqual(plan.travel.flightTimes, [[1, 2, 4.4], [1, 5, 12.2], [1, 6, 7.7], [2, 1, 4.4], [2, 5, 8.2], [2, 6, 3.7],
+    [5, 1, 12.3], [5, 2, 8.3], [5, 6, 5], [6, 1, 7.7], [6, 2, 3.7], [6, 5, 5]]);
   assert.equal(plan.travel.zoneChangeMinutes, 2);
   assert.equal(plan.travel.flightBend, 1.36);
   const tr = travelModel(plan);

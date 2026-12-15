@@ -185,7 +185,8 @@ test('the owner\'s case, "avoid Blasted Lands": the AI\'s order without that zon
   assert.ok(out.rates.own < out.rateBefore * (1 - 0.2), `${out.rates.own} against ${out.rateBefore}: the unfiltered own would have refused it`);
   assert.equal(out.dropped['addon: left out by the steering'], 12);
   assert.deepEqual(out.applied, { pool: 0, own: 12, ai: 12 });
-  assert.ok(!out.outlook.some((l) => /Barrens/.test(l)), out.outlook.join('\n'));
+  // (No zone line for the Barrens; a flight point there may still serve a zone ahead: the route's own flights don't follow the steering.)
+  assert.ok(!out.outlook.some((l) => /^\d+\. The Barrens\b/.test(l)), out.outlook.join('\n'));
   assert.equal(out.view, "Steering: Avoiding The Barrens. The route can't see other players.");
   assert.match(out.left, /Left out: 4 by your steering\./);
   assert.equal(out.reason, 'left out by your steering (zone The Barrens)');
@@ -274,7 +275,8 @@ test('the steer holds for a plan again and a re-sort until the notes change; new
   assert.equal(out.again, false);
   assert.equal(out.excluded, 4);
   assert.equal(out.pool, 4);
-  assert.ok(!out.outlook.some((l) => /Barrens/.test(l)), out.outlook.join('\n'));
+  // (No zone line for the Barrens; a flight point there may still serve a zone ahead: the route's own flights don't follow the steering.)
+  assert.ok(!out.outlook.some((l) => /^\d+\. The Barrens\b/.test(l)), out.outlook.join('\n'));
   assert.equal(out.view, "Steering: Avoiding The Barrens. The route can't see other players.");
   assert.equal(out.resort, false);
   assert.equal(out.changed, "Steering: Avoiding The Barrens. The route can't see other players. Your steering changed: it applies from the next plan.");

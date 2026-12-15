@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.26.0 (addon 1.32.1)
+## 2.26.0 (addon 1.32.2)
 
 From a review of the whole route (2026-12-15): plans became tours of single quests, took the player far off for little XP, and sometimes hung on steps that made no sense. Builds 1 to 3 of the review's work plan; hub-first planning (build 4) waits for the owner's test.
 
@@ -44,6 +44,13 @@ From a review of the whole route (2026-12-15): plans became tours of single ques
   - **The offer window warns first:** when the window of a route pick-up shows an elite or group quest that isn't easy for you (4 levels below), the pick-up and its work leave the route, with a line in the chat ("Ley of the Land is an elite quest (+1): left out of the route.").
   - **One that gets into your log anyway** loses its remaining steps ("elite: not easy at your level (+1)"), and so do the follow-ups planned after it.
   - `/ia datos`: a `questTags` line (tags known, and quests left out this way).
+
+### Fixed (addon 1.32.2, from the owner's next run)
+
+- **Flights weigh more than the nearest flight point at each end.** The route took a flight only between the known flight point nearest the start and the one nearest the destination. Now it weighs the 3 nearest known ones at each end and takes the quickest pair: the walk to the first, the flight and the walk on, by the ground routes (the app's check chooses the same pair).
+- **The step says why it walks.** When the nearest flight point is one you don't know and the route goes on foot, the details name the nearest one you know and compare the two: "Flying from Valormok to Splintertree Post and walking on: about 5.8 min; on foot all the way: about 5.7 min." The "By flight" line now shows the flight the route takes, so the details and "Getting there" agree.
+- **Every part of the route decides flights the same way,** with the ground data whenever it exists (the plan, re-sorts, the step details).
+- In the owner's case the flight to Splintertree Post was weighed and lost narrowly: the route's ground speed for the character had come out high, about 15 yards a second against the mount's 11, which makes walking look faster. The deep dive that follows looks at why.
 
 Tested against a stand-in only. In the stand-in's thin-pool case a plan went from 79 minutes, 4 zone changes and 27,500 XP/h to 46 minutes, 2 zone changes and 49,000 XP/h (kills included). Not known yet from the game: how Forever reports a delivery's completion, the escort wording, and the experience at each hand-in; `/ia datos` shows each.
 
