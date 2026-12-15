@@ -48,7 +48,7 @@ test('a fishing quest that names no rank is left out, with Fishing 1 and with Fi
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ stops = STOPS(r), profession = r.excluded.profession or 0, skipped = d.professionSkipped or false,
-      left = ns.RouteUI:ViewData().leftOut or "", option = ns.L.ROUTE_OPT_PROFESSIONS })`, { LOCALE: locale }, FISHERY);
+      left = ns.RouteUI:ViewData().leftOut or "", option = ns.L.ROUTE_OPT_PROFESSIONS, noSource = r.excluded.noSource or 0 })`, { LOCALE: locale }, FISHERY);
   const en = run('enUS');
   assert.equal(en.stops, 'o500,t500');
   assert.equal(en.profession, 1);
@@ -58,23 +58,28 @@ test('a fishing quest that names no rank is left out, with Fishing 1 and with Fi
   assert.equal(en.option, 'Leave out quests that need a profession you have not trained');
   const kept = run('enUS', 'SKILL("Fishing", 150)');
   assert.equal(kept.stops, 'o500,t500', 'no rank named: left out whatever the skill');
+  // With the option off it is a quest like any other: its squid comes from no place in the
+  // world (QuestieDB knows no source for it), so only its hand-in is planned, once complete.
   const off = run('enUS', 'ns.Route:SetOption("professions", false)');
-  assert.equal(off.stops, 'o500,o91610,t500,t91610');
+  assert.equal(off.stops, 'o500,t500');
   assert.equal(off.profession, 0);
+  assert.equal(off.noSource, 1);
   // Spanish: the client's word list ("Pesca ...") and the texts.
   const es = run('esES', 'GOALS[91610] = "Pesca 10 calamares de invierno para Kurll en Valormok."');
   assert.equal(es.stops, 'o500,t500');
   assert.match(es.left, /Misiones de profesión fuera de la ruta: Winter Frontier Fishery es una misión de Pesca: queda para que la hagas tú, la ruta no la planea\./);
   assert.equal(es.option, 'Dejar fuera las misiones que piden una profesión que no tienes entrenada');
-  // The English words are not the Spanish client's.
+  // The English words are not the Spanish client's: not a fishing quest, its squid from no place.
   const esEnglish = run('esES');
-  assert.equal(esEnglish.stops, 'o500,o91610,t500,t91610');
+  assert.equal(esEnglish.stops, 'o500,t500');
+  assert.equal(esEnglish.profession, 0);
+  assert.equal(esEnglish.noSource, 1);
 });
 
 test('the words alone are not enough: an item with a known source, or a fisherman, keeps the quest', () => {
   const out = json(`
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ stops = STOPS(r) })`, {}, FISHERY + `
+    RESULT = ns.Json.Encode({ stops = STOPS(r), skipped = ns.Route:Diagnostics().professionSkipped or {}, noSource = r.excluded.noSource or 0 })`, {}, FISHERY + `
     NPCS[9162] = { name = "Murloc", spawns = { [331] = { { 60, 60 } } } }
     ITEMS[9161] = { name = "Raw Winter Squid", npcDrops = { 9162 } }
     ADD_QUEST(930, "The Fisherman's Friend", 1440, 0.56, 0.50, false, 48)
@@ -83,7 +88,10 @@ test('the words alone are not enough: an item with a known source, or a fisherma
     GOALS[930] = "Bring the fisherman's old boot back to Kurll."
   `);
   assert.match(out.stops, /o91610/, 'the squid drops from a creature: not a fishing quest');
-  assert.match(out.stops, /o930/, '"fisherman\'s" is not the word "fish"');
+  // Not a profession quest; its boot comes from no place in the world: only its hand-in, once complete.
+  assert.ok(!out.skipped.some((l) => /^930 /.test(l)), '"fisherman\'s" is not the word "fish"');
+  assert.doesNotMatch(out.stops, /930/);
+  assert.equal(out.noSource, 1);
 });
 
 test('a stated rank: kept when the character meets it, left out under it or without the profession', () => {
@@ -180,8 +188,10 @@ test('a step with no place never comes first while a placed one waits: the local
       if st.stop then order[#order + 1] = st.stop end
     end
     a.localOrder = table.concat(order, ",")
-    -- The owner's plan, with the option off: the fishing objective has no place.
+    -- The owner's plan, with the option off: the fishing objective has no place (its squid sold by
+    -- a vendor QuestieDB doesn't place: a source, so its objective is planned, but no place for it).
     ns.Route:SetOption("professions", false)
+    ITEMS[9161].vendors = { 9999 }
     local r = PLAN(true)
     a.planned = KINDS(r)
     a.current = r.steps[ns.Route:CurrentIndex(r)].stop

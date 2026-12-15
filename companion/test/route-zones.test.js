@@ -131,7 +131,7 @@ test('the owner\'s case: the diagnostics say what QuestieDB gave, the pairs foun
   const out = json(FLIGHTS + `
     PLAN(true)
     RESULT = ns.Json.Encode(ns.Collect:Snapshot().routeDiagnostics)`, {}, OWNER);
-  assert.match(out.needsRead, /^asked \d+, known \d+, objectives table \d+, with targets \d+ \(kill \d+, use 0, collect 1, collect with source 1\), with area \d+, item entity yes$/);
+  assert.match(out.needsRead, /^asked \d+, known \d+, objectives table \d+, with targets \d+ \(kill \d+, use 0, collect 1, explore 0, collect with source 1\), with area \d+, item entity yes; escort 0, exploration 0, delivery 0, no place \d+$/);
   assert.ok(out.needsSample.length <= 6);
   assert.equal(out.needsSample[0], 'o10 The Scrimshank Redemption: no targets read (objectives 1=table 2=nil 3=nil 5=nil)');
   assert.ok(out.needsSample.includes('o7003 Zapped Giants: Miniaturization Residue (from Sea Giant) @ Feralas 44,55'), out.needsSample.join('\n'));

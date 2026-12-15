@@ -607,8 +607,10 @@ test('step details: what to do, where, and how to get there, for every kind of s
   assert.deepEqual(turnin.what, ['Hand it in to Kuray\'bin.', '900 XP', 'Level 25: your level.']);
   assert.deepEqual(turnin.where, ['Where: Ashenvale (60, 50)', 'From you: 400 yd to the east']);
   assert.equal(turnin.how, 'On foot: 400 yd to the east.');
-  // QuestieDB gives no experience: estimated from the level (0.79 x 1,750), and said so.
-  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 1,385 XP', 'Level 25: your level.']);
+  // QuestieDB gives no experience: estimated from the level (0.79 x 1,750 = 1,385), and said so.
+  // A delivery: times the factor learned for deliveries (Route.XpFactors) from the four quests in
+  // the stand-in's log, deliveries too, that the game says give 900 (900 / 1,385 = 0.65): 900.
+  assert.deepEqual(pickup.what, ['Given by Kuray\'bin (level 25).', 'about 900 XP', 'Level 25: your level.']);
   // A delivery: its hand-in is its work.
   assert.equal(delivery.what[0], 'Hand it in to Bhaldaran.');
   assert.deepEqual(fly.what, ['Fly from the flight master at Splintertree Post, Ashenvale to Crossroads, The Barrens.']);

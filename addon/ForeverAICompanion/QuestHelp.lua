@@ -145,6 +145,76 @@ local function get(entity, id, key)
   if ok then return v end
 end
 
+-- Quest levels as the game shows them --------------------------------------------
+-- Questie's questLevel is not always the game's (Scarlet Diversions: 53 in
+-- the game, about 55 in Questie). The level the game shows for a quest (the
+-- quest log, a quest giver's window: QuestHelp:NoteOffered) is kept
+-- account-wide (ns.db.questLevel = { [id] = level }): it is the same for
+-- every character. Every level read here goes through questLevel(), which
+-- prefers it. (Questie's requiredLevel stays: the game doesn't show it.)
+-- LEVELS_KEPT at most: past it, no more are added.
+QuestHelp.LEVELS_KEPT = 5000
+local levelsCounted, levelsCountedIn
+
+local function levelStore(create)
+  local db = ns.db
+  if type(db) ~= "table" then return nil end
+  if type(db.questLevel) ~= "table" then
+    if not create then return nil end
+    db.questLevel = {}
+  end
+  return db.questLevel
+end
+
+-- How many levels the store holds (counted once for it, then kept up).
+local function levelCount(store)
+  if levelsCountedIn ~= store then
+    levelsCounted, levelsCountedIn = 0, store
+    for _ in pairs(store) do levelsCounted = levelsCounted + 1 end
+  end
+  return levelsCounted
+end
+
+-- Notes quest id's level as the game shows it. Returns true when it was
+-- new or changed.
+function QuestHelp.NoteLevel(id, level)
+  id, level = num(id), num(level)
+  if not id or id <= 0 or not level or level <= 0 then return false end
+  local store = levelStore(true)
+  if not store or store[id] == level then return false end
+  if store[id] == nil then
+    if levelCount(store) >= QuestHelp.LEVELS_KEPT then return false end
+    levelsCounted = levelsCounted + 1
+  end
+  store[id] = level
+  return true
+end
+
+-- How many quest levels the game showed are kept, for the diagnostics.
+function QuestHelp.LevelsKnown()
+  local store = levelStore(false)
+  return store and levelCount(store) or 0
+end
+
+-- Quest id's level: the game's when it was seen, else Questie's questLevel
+-- (Q: QuestieDB's quest entity, may be nil); 0 when neither knows. Also
+-- where it came from: "game" or "questie".
+local function questLevel(Q, id)
+  local store = levelStore(false)
+  local seen = store and num(id) and num(store[id])
+  if seen and seen > 0 then return seen, "game" end
+  local level = num(get(Q, id, "questLevel")) or 0
+  return level > 0 and level or 0, "questie"
+end
+
+-- The same for the route: the level, or nil when neither knows, and where it came from.
+function QuestHelp.QuestLevel(id)
+  local db = database()
+  local level, from = questLevel(db and db.quest, id)
+  if level > 0 then return level, from end
+  return nil
+end
+
 local function areaName(id)
   if not (C_Map and C_Map.GetAreaInfo) then return nil end
   local ok, name = pcall(C_Map.GetAreaInfo, id)
@@ -743,31 +813,151 @@ local function spawnIn(spawns, area)
   if type(s) == "table" and num(s[1]) and num(s[2]) then return where, s[1], s[2] end
 end
 
--- Who gives the quest and where: an NPC friendly to the player, or an object.
--- A quest that starts from an item isn't one to pick up somewhere.
+-- What a quest asks for, in QuestieDB's own terms (cheap: no spawn points
+-- read beyond a first one) --------------------------------------------------------
+-- Its "objectives" entries (1 creatures, 2 objects, 3 items, 4 reputation,
+-- 5 kill credit, 6 spells), its "triggerEnd" ({ text, { [zone] = { { x, y
+-- }, ... } } }: an escort, or a place to explore) and its "extraObjectives"
+-- ({ { spawnlist, icon, text, ... } }: spots to use something at).
+-- Questie's specialFlags 2 marks a quest done by exploring or by an event
+-- (an escort among them). An escort: its triggerEnd text starts with
+-- Escort, Protect or Lead (in Spanish Escolta, Protege, Guía, Conduce), or
+-- it has specialFlags 2 and nothing else to do. Never one to pick up: the
+-- route leaves it out ("escort").
+local ESCORT_PATTERNS = { "^escort", "^protect", "^lead%f[%A]", "^escolt", "^proteg", "^guía%f[%A]", "^guia%f[%A]", "^conduc" }
+
+local function escortText(text)
+  if type(text) ~= "string" then return false end
+  local lower = text:lower():gsub("^%s+", "")
+  for _, pattern in ipairs(ESCORT_PATTERNS) do
+    if lower:find(pattern) then return true end
+  end
+  return false
+end
+
+-- A point of a spawn list ({ [zone] = { { x, y }, ... } }): the first with
+-- a position (an instance's negative points skipped), in `home` first.
+local function spotIn(spawns, home)
+  if type(spawns) ~= "table" then return nil end
+  local function first(points)
+    for _, pt in ipairs(type(points) == "table" and points or {}) do
+      local x, y = type(pt) == "table" and num(pt[1]), type(pt) == "table" and num(pt[2])
+      if x and y and x >= 0 and y >= 0 then return x, y end
+    end
+  end
+  if home then
+    local x, y = first(spawns[home])
+    if x then return home, x, y end
+  end
+  local areas = {}
+  for area in pairs(spawns) do if num(area) then areas[#areas + 1] = area end end
+  table.sort(areas)
+  for _, area in ipairs(areas) do
+    local x, y = first(spawns[area])
+    if x then return area, x, y end
+  end
+end
+
+-- { entries (any objective entry), kinds = { kill, use, collect } (the
+-- entries' kinds), escort, explore (triggerEnd's spawn list, when it has a
+-- place and is no escort's), exploreText, spots (an extraObjectives entry
+-- with a place), triggerEnd (it has one) } for quest id.
+local function questShape(db, id)
+  local Q = db.quest
+  local shape = { entries = false, kinds = {} }
+  local obj = get(Q, id, "objectives")
+  if type(obj) == "table" then
+    for g, kind in pairs({ [1] = "kill", [2] = "use", [3] = "collect", [5] = "kill" }) do
+      if type(obj[g]) == "table" and next(obj[g]) ~= nil then shape.entries, shape.kinds[kind] = true, true end
+    end
+    -- (A reputation or a spell to learn: an entry too, with no target.)
+    for _, g in ipairs({ 4, 6 }) do
+      if type(obj[g]) == "table" and next(obj[g]) ~= nil then shape.entries = true end
+    end
+  end
+  local te = get(Q, id, "triggerEnd")
+  shape.triggerEnd = te ~= nil
+  local text = type(te) == "table" and type(te[1]) == "string" and te[1] or nil
+  local spawns = type(te) == "table" and type(te[2]) == "table" and te[2] or nil
+  shape.escort = escortText(text)
+  if not shape.escort and spotIn(spawns) then shape.explore, shape.exploreText = spawns, text end
+  for _, e in ipairs(list(get(Q, id, "extraObjectives"))) do
+    if type(e) == "table" and spotIn(e[1]) then shape.spots = true break end
+  end
+  local flags = num(get(Q, id, "specialFlags")) or 0
+  if not shape.escort and hasBit(flags, 2) and not shape.entries and not shape.explore and not shape.spots then shape.escort = true end
+  return shape
+end
+QuestHelp.EscortText = escortText
+
+-- Does quest id have a place to explore (its triggerEnd's, not an escort's)?
+local function explorable(db, id)
+  local te = get(db.quest, id, "triggerEnd")
+  if type(te) ~= "table" or escortText(te[1]) then return false end
+  return spotIn(te[2]) ~= nil
+end
+
+-- Quest ids from this one up are Forever's own (a kind of their own for the
+-- experience the route learns: Route.XpFactors).
+QuestHelp.FOREVER_IDS = 79000
+
+-- The kind of quest it is for its experience (QuestHelp.NoteXp, Route.QuestXp):
+-- "escort"; "forever" (Forever's own, with targets), "collect", "kill" or
+-- "use" by its objectives; "explore" (only a place to explore); else
+-- "delivery" (a delivery, or another quest with no target). nil without
+-- QuestieDB, or for a quest it doesn't know.
+function QuestHelp.XpKind(id)
+  local db = database()
+  if not db or not num(id) or type(get(db.quest, id, "name")) ~= "string" then return nil end
+  local shape = questShape(db, id)
+  if shape.escort then return "escort" end
+  local k = shape.kinds
+  if k.collect or k.kill or k.use then
+    if id >= QuestHelp.FOREVER_IDS then return "forever" end
+    return k.collect and "collect" or k.kill and "kill" or "use"
+  end
+  if shape.explore then return "explore" end
+  if shape.spots then return "use" end
+  return "delivery"
+end
+
+-- Who gives the quest and where: an NPC friendly to the player (one with a
+-- place first), or an object. A quest that starts from an item isn't one to
+-- pick up somewhere. key: "n" or "o" and its id (to tell whether it also
+-- takes the quest back).
 local function questGiver(db, id, p, area)
   local by = get(db.quest, id, "startedBy")
   if type(by) ~= "table" then return nil end
-  local function place(name, spawns)
+  local function place(name, spawns, key)
     local zone, x, y = spawnIn(spawns, area)
-    local g = { name = name }
+    local g = { name = name, key = key }
     if zone and x then
       g.at = { zone = (index and index.names[zone]) or areaName(zone), x = round1(x), y = round1(y) }
       if zone == p.area and p.x then g.dist = sqrt((x - p.x) ^ 2 + (y - p.y) ^ 2) end
     end
     return g
   end
+  local unplaced
   for _, npc in ipairs(list(by[1])) do
     local friendly = get(db.npc, npc, "friendlyToFaction")
     if type(friendly) ~= "string" or (p.faction and friendly:find(p.faction, 1, true)) then
       local name = get(db.npc, npc, "name")
-      if type(name) == "string" then return place(name, get(db.npc, npc, "spawns")) end
+      if type(name) == "string" then
+        local g = place(name, get(db.npc, npc, "spawns"), "n" .. tostring(npc))
+        if g.at then return g end
+        unplaced = unplaced or g
+      end
     end
   end
   for _, object in ipairs(list(by[2])) do
     local name = get(db.object, object, "name")
-    if type(name) == "string" then return place(name, get(db.object, object, "spawns")) end
+    if type(name) == "string" then
+      local g = place(name, get(db.object, object, "spawns"), "o" .. tostring(object))
+      if g.at then return g end
+      unplaced = unplaced or g
+    end
   end
+  return unplaced
 end
 
 -- The rules that decide whether the player can pick a quest up now: one
@@ -797,13 +987,14 @@ local CHECKS = {
     return not (maxLevel > 0 and c.p.level > maxLevel), explain and ("only up to level " .. maxLevel) or nil
   end },
   -- Grey quests are left out, unless the route asks to see them (marked).
+  -- (The quest's level as the game shows it when known: questLevel.)
   { key = "grey", run = function(c, explain)
-    local level = num(get(c.Q, c.id, "questLevel")) or 0
+    local level = questLevel(c.Q, c.id)
     c.grey = level > 0 and QuestHelp.IsGrey(level, c.p.level) or false
     return not (c.grey and not c.p.keepGrey), explain and ("grey (quest level " .. level .. ")") or nil
   end },
   { key = "red", run = function(c, explain)
-    local level = num(get(c.Q, c.id, "questLevel")) or 0
+    local level = questLevel(c.Q, c.id)
     return not (level > 0 and level - c.p.level >= QuestHelp.RED), explain and string.format("red (+%d)", level - c.p.level) or nil
   end },
   { key = "race", run = function(c)
@@ -816,13 +1007,18 @@ local CHECKS = {
   end },
   -- Left out: repeatable quests done before, event and monthly quests, and
   -- ones needing a profession, a rank, a specialization or a special start.
-  -- (QuestieDB's specialFlags: 1 repeatable, 2 needs an event, 4 monthly
-  -- (with 1). A repeatable quest alone, 1, is let through the first time:
-  -- not when done before, QuestHelp.DoneBefore.)
+  -- (QuestieDB's specialFlags: 1 repeatable, 2 done by exploring or by an
+  -- event, 4 monthly (with 1). A repeatable quest alone, 1, is let through
+  -- the first time: not when done before, QuestHelp.DoneBefore. With 2, a
+  -- quest with a place to explore (its triggerEnd's) goes through: the
+  -- route plans going there; an event or an escort does not.)
   { key = "specialFlags", run = function(c, explain)
     local f = num(get(c.Q, c.id, "specialFlags")) or 0
-    local pass = f == 0 or (f == 1 and not QuestHelp.DoneBefore(c.id))
-    return pass, explain and ("special flags " .. f .. (f == 1 and ", repeatable, done before" or "")) or nil
+    local rest = f
+    if hasBit(f, 2) and explorable(c.db, c.id) then rest = f - 2 end
+    local pass = rest == 0 or (rest == 1 and not QuestHelp.DoneBefore(c.id))
+    return pass, explain and ("special flags " .. f .. (rest == 1 and ", repeatable, done before" or "")
+      .. (rest ~= f and "" or (hasBit(f, 2) and ", an event or escort" or ""))) or nil
   end },
   { key = "requiredSkill", run = function(c, explain)
     local v = get(c.Q, c.id, "requiredSkill")
@@ -921,11 +1117,14 @@ local CHECKS = {
   -- The player skipped its pick-up in the route by hand (Route.SkipRecord):
   -- out of the route's lists while the record holds. (The lists for the
   -- chat and a giver's window ignore it: the game still offers the quest.)
+  -- (Also a quest abandoned, or abandoned after it failed: rec.why.)
   { key = "skipped", run = function(c, explain)
     if c.p.ignoreSkipped then return true end
     local rec = skipRecord(c.id)
     if rec and c.p.skipOut then c.p.skipOut[c.id] = rec end
-    return rec == nil, explain and rec and string.format("you skipped it on %s", date and date("%Y-%m-%d %H:%M", rec.at) or tostring(rec.at)) or nil
+    local did = rec and (rec.why == "abandoned" and "you abandoned it" or rec.why == "failed" and "it failed and you abandoned it"
+      or "you skipped it")
+    return rec == nil, explain and rec and string.format("%s on %s", did, date and date("%Y-%m-%d %H:%M", rec.at) or tostring(rec.at)) or nil
   end },
   -- A faction that refused the character once (QuestHelp.FactionGates): a
   -- quest that rewards it, whose every quest giver is of a faction
@@ -975,12 +1174,12 @@ local function available(db, id, p, area)
   for _, ch in ipairs(CHECKS) do
     if not ch.run(c, false) then return nil end
   end
-  local level = num(get(c.Q, id, "questLevel")) or 0
+  local level = questLevel(c.Q, id)
   local minLevel = num(get(c.Q, id, "requiredLevel")) or 0
   local giver = c.giver
   return {
     id = id, name = c.name, level = level > 0 and level or nil, minLevel = minLevel > 1 and minLevel or nil,
-    giver = giver.name, at = giver.at, dist = giver.dist, grey = c.grey or nil,
+    giver = giver.name, giverKey = giver.key, at = giver.at, dist = giver.dist, grey = c.grey or nil,
   }
 end
 
@@ -1133,7 +1332,7 @@ function QuestHelp:Nearby(yield)
       local giver = c.giver or questGiver(db, id, p, area)
       if giver and giver.at then
         local qname = get(db.quest, id, "name")
-        local level = num(get(db.quest, id, "questLevel")) or 0
+        local level = questLevel(db.quest, id)
         out[#out + 1] = { id = id, name = type(qname) == "string" and qname or ("quest " .. id), level = level > 0 and level or nil,
           at = giver.at, giver = giver.name, fail = fail, detail = detail, grey = c.grey or nil,
           -- (Its kind also when the specialFlags rule left it out: a repeatable one.)
@@ -1148,7 +1347,7 @@ end
 -- The quests available in one zone, closest to the player's level first, then
 -- nearest. { zone, quests, more = how many more there are }. With none:
 -- { zone, none = true } when keepEmpty (the current zone, a zone asked about),
--- nil otherwise.
+-- nil otherwise. (Who gives each, giverKey, only for the route: p.forRoute.)
 local function zoneList(db, area, p, max, step, keepEmpty)
   local rows = {}
   for i, id in ipairs(index.byArea[area] or {}) do
@@ -1166,6 +1365,7 @@ local function zoneList(db, area, p, max, step, keepEmpty)
   local quests = {}
   for i = 1, math.min(max, #rows) do
     rows[i].dist = nil
+    if not p.forRoute then rows[i].giverKey = nil end
     quests[i] = rows[i]
   end
   return { zone = index.names[area], quests = quests, more = #rows > max and (#rows - max) or nil }
@@ -1183,7 +1383,7 @@ local function questStatus(db, id, p)
   local s = { id = id, name = nameOf(id) }
   local zone = num(get(Q, id, "zoneOrSort"))
   if zone and zone > 0 and index then s.zone = index.names[zone] end
-  local level = num(get(Q, id, "questLevel")) or 0
+  local level = questLevel(Q, id)
   if level > 0 then s.level = level end
   if p.completed[id] then s.status = "done" return s end
   if p.log[id] then s.status = "inLog" return s end
@@ -1707,6 +1907,91 @@ end
 
 local function clock() return time and time() or 0 end
 
+-- The experience quests really give ------------------------------------------------------
+-- What the game said a quest gives (QUEST_TURNED_IN's experience, the
+-- quest window's GetRewardXP when it is offered, GetQuestLogRewardXP for a
+-- quest in the log), kept account-wide (ns.db.questXp = { [id] = { xp,
+-- level (the character's then), qlevel (the quest's), kind (QuestHelp.XpKind),
+-- at } }): every character values the quest by it, rescaled for its level
+-- (Route.QuestXp), and the route learns from them how far its estimate is
+-- off for each kind of quest (Route.XpFactors). XP_KEPT at most: the ones
+-- seen longest ago go.
+QuestHelp.XP_KEPT = 2000
+local xpCounted, xpCountedIn
+
+local function xpStore(create)
+  local db = ns.db
+  if type(db) ~= "table" then return nil end
+  if type(db.questXp) ~= "table" then
+    if not create then return nil end
+    db.questXp = {}
+  end
+  return db.questXp
+end
+
+local function xpCount(store)
+  if xpCountedIn ~= store then
+    xpCounted, xpCountedIn = 0, store
+    for _, rec in pairs(store) do if type(rec) == "table" then xpCounted = xpCounted + 1 end end
+  end
+  return xpCounted
+end
+
+-- Notes that quest id gives `xp` to a character of `level` (the
+-- character's by default). Only a number above 0 (a quest done before, or
+-- one at the level cap, gives none). Returns true when kept.
+function QuestHelp.NoteXp(id, xp, level)
+  id, xp = num(id), num(xp)
+  if not id or id <= 0 or not xp or xp <= 0 then return false end
+  level = num(level) or characterLevel()
+  if not level then return false end
+  local store = xpStore(true)
+  if not store then return false end
+  local had = store[id]
+  local qlevel = QuestHelp.QuestLevel(id)
+  if type(had) == "table" and had.xp == xp and had.level == level then
+    -- (Seen again: kept longer; what was not known then, filled in.)
+    had.at = clock()
+    had.qlevel = had.qlevel or qlevel
+    had.kind = had.kind or QuestHelp.XpKind(id)
+    return true
+  end
+  if type(had) ~= "table" then xpCount(store); xpCounted = xpCounted + 1 end
+  store[id] = { xp = xp, level = level, qlevel = qlevel, kind = QuestHelp.XpKind(id), at = clock() }
+  if xpCounted > QuestHelp.XP_KEPT then
+    local all = {}
+    for q, rec in pairs(store) do
+      if type(rec) == "table" then all[#all + 1] = { q = q, at = num(rec.at) or 0 } else store[q] = nil end
+    end
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.q < b.q end)
+    for i = 1, #all - QuestHelp.XP_KEPT do store[all[i].q] = nil end
+    xpCountedIn = nil
+  end
+  return true
+end
+
+-- What quest id was seen to give: { xp, level, qlevel, kind, at }, or nil.
+function QuestHelp.LearnedXp(id)
+  local store = xpStore(false)
+  local rec = store and num(id) and store[id]
+  if type(rec) == "table" and num(rec.xp) and num(rec.level) then return rec end
+  return nil
+end
+
+-- Every record ({ [id] = record }), for Route.XpFactors and the diagnostics.
+function QuestHelp.LearnedXpAll()
+  return xpStore(false) or {}
+end
+
+-- The quest window offering a quest (QUEST_DETAIL) shows what it gives:
+-- learned at once (QuestHelp.NoteXp).
+local function noteWindowXp()
+  if not (GetQuestID and GetRewardXP) then return end
+  local okId, id = pcall(GetQuestID)
+  local okXp, xp = pcall(GetRewardXP)
+  if okId and okXp then QuestHelp.NoteXp(id, xp) end
+end
+
 -- The record that quest `id`'s giver did not offer it, while it still
 -- holds (same level, same reputations, within NOT_OFFERED_SECONDS), or nil;
 -- one that no longer holds is dropped. p: player() (its level, and the
@@ -1814,14 +2099,16 @@ end
 
 -- A quest giver's window is open (GOSSIP_SHOW, QUEST_GREETING: the event,
 -- nil to read both): the quests it offers or takes back that come round
--- again are noted (QuestHelp.Repeatable), and the quests it does not offer
--- are learned (QuestHelp:LearnNotOffered) when the window's list could be
--- read whole. Returns how many repeatable quests were new.
+-- again are noted (QuestHelp.Repeatable), the levels it shows are kept
+-- (QuestHelp.NoteLevel), and the quests it does not offer are learned
+-- (QuestHelp:LearnNotOffered) when the window's list could be read whole.
+-- Returns how many repeatable quests were new.
 function QuestHelp:NoteOffered(event)
   local added = 0
   local offered, answered = {}, false
-  local function note(id, repeatable, frequency)
+  local function note(id, repeatable, frequency, level)
     if num(id) then offered[id] = true end
+    if num(id) and num(level) then QuestHelp.NoteLevel(id, level) end
     local as = recurring(frequency) or (repeatable == true and "repeatable") or nil
     if not (num(id) and id > 0) or not as then return end
     local store = seenStore(true)
@@ -1843,7 +2130,7 @@ function QuestHelp:NoteOffered(event)
         local ok, quests = pcall(fn)
         if k == 1 and ok and type(quests) == "table" then answered = true end
         for _, q in ipairs(ok and type(quests) == "table" and quests or {}) do
-          if type(q) == "table" then note(q.questID, q.repeatable, q.frequency) end
+          if type(q) == "table" then note(q.questID, q.repeatable, q.frequency, q.questLevel) end
         end
       end
     end
@@ -1853,7 +2140,13 @@ function QuestHelp:NoteOffered(event)
     local whole = ok and num(n) ~= nil
     for i = 1, ok and num(n) or 0 do
       local okInfo, _, frequency, repeatable, _, id = pcall(GetAvailableQuestInfo, i)
-      if okInfo and num(id) then note(id, repeatable, frequency) else whole = false end
+      -- (The greeting window's level of the i-th quest: GetAvailableLevel.)
+      local level
+      if GetAvailableLevel then
+        local okLevel, l = pcall(GetAvailableLevel, i)
+        if okLevel then level = num(l) end
+      end
+      if okInfo and num(id) then note(id, repeatable, frequency, level) else whole = false end
     end
     if event == "QUEST_GREETING" then answered = whole end
   end
@@ -1908,7 +2201,8 @@ function QuestHelp:OnWindow(event)
     if self.panelOpen then self.panelOpen, self.panelClosedAt = false, nowSeconds() end
     return
   end
-  -- A quest panel.
+  -- A quest panel. (The one offering a quest shows what it gives: learned.)
+  if event == "QUEST_DETAIL" then noteWindowXp() end
   local guid = windowGuid()
   if not guid then return end
   local direct
@@ -2339,6 +2633,29 @@ function QuestHelp.SkipRepeatables()
   return true
 end
 
+-- Is one of quest id's creatures to kill elite (QuestieDB's creature rank:
+-- 1 elite, 2 rare elite, 3 boss)? The quest needs it, whatever its tag
+-- says. (A kill credit counts as elite when every creature it counts for is.)
+local function eliteKill(db, id)
+  local obj = get(db.quest, id, "objectives")
+  if type(obj) ~= "table" then return false end
+  local function elite(npc)
+    local rank = num(npc) and num(get(db.npc, npc, "rank"))
+    return rank ~= nil and rank >= 1 and rank <= 3
+  end
+  for _, e in ipairs(list(obj[1])) do
+    local npc = num(e) or (type(e) == "table" and num(e[1])) or nil
+    if npc and elite(npc) then return true end
+  end
+  for _, e in ipairs(list(obj[5])) do
+    local ids = type(e) == "table" and list(e[1]) or {}
+    local all = #ids > 0
+    for _, npc in ipairs(ids) do if not elite(npc) then all = false break end end
+    if all then return true end
+  end
+  return false
+end
+
 -- What kind of quest it is, for the route: "daily", "weekly", "repeat",
 -- "repeatable", "pvp", "raid", "dungeon", "group", "elite", or nil for a
 -- normal one. The repeat kinds first (QuestHelp.Repeatable: never planned,
@@ -2347,7 +2664,9 @@ end
 -- inLog: { frequency, xp } for a quest in the log), then the game's quest
 -- tag (it knows the quests in the log, and may know others), then a
 -- battleground's quest (pvp), then the tag's elite flag and the quest log's
--- suggested group size, then Questie's own checks when Questie is loaded.
+-- suggested group size, then Questie's own checks when Questie is loaded,
+-- then its creatures to kill: an elite one makes it an elite quest
+-- (eliteKill), though nothing tags it so.
 function QuestHelp.Kind(id, suggestedGroup, inLog)
   local as = QuestHelp.Repeatable(id, inLog)
   if as == "daily" or as == "weekly" or as == "repeat" then return as end
@@ -2364,23 +2683,26 @@ function QuestHelp.Kind(id, suggestedGroup, inLog)
   if elite then return "elite" end
   if num(suggestedGroup) and suggestedGroup > 1 then return "group" end
   local mod = questieModule()
-  if not mod then return nil end
-  if type(mod.GetQuestTagInfo) == "function" then
-    local ok, tagId = pcall(mod.GetQuestTagInfo, id)
-    if ok and TAG_KIND[tagId] then return TAG_KIND[tagId] end
+  if mod then
+    if type(mod.GetQuestTagInfo) == "function" then
+      local ok, tagId = pcall(mod.GetQuestTagInfo, id)
+      if ok and TAG_KIND[tagId] then return TAG_KIND[tagId] end
+    end
+    if type(mod.IsPvPQuest) == "function" then
+      local ok, yes = pcall(mod.IsPvPQuest, id)
+      if ok and yes == true then return "pvp" end
+    end
+    if type(mod.IsRaidQuest) == "function" then
+      local ok, yes = pcall(mod.IsRaidQuest, id)
+      if ok and yes == true then return "raid" end
+    end
+    if type(mod.IsDungeonQuest) == "function" then
+      local ok, yes = pcall(mod.IsDungeonQuest, id)
+      if ok and yes == true then return "dungeon" end
+    end
   end
-  if type(mod.IsPvPQuest) == "function" then
-    local ok, yes = pcall(mod.IsPvPQuest, id)
-    if ok and yes == true then return "pvp" end
-  end
-  if type(mod.IsRaidQuest) == "function" then
-    local ok, yes = pcall(mod.IsRaidQuest, id)
-    if ok and yes == true then return "raid" end
-  end
-  if type(mod.IsDungeonQuest) == "function" then
-    local ok, yes = pcall(mod.IsDungeonQuest, id)
-    if ok and yes == true then return "dungeon" end
-  end
+  local db = num(id) and database()
+  if db and eliteKill(db, id) then return "elite" end
   return nil
 end
 
@@ -2428,10 +2750,17 @@ end
 --     or ItemDB; without it an item has no source and no place).
 --   npc and object "name" and "spawns" = { [areaId] = { { x, y }, ... } } on
 --     the zone map (0-100), as questGiver reads them; negative points (an
---     instance) are skipped.
--- Counts are not in QuestieDB: the route takes them from the quest log.
+--     instance) are skipped. The quest's own zone (zoneOrSort) is read
+--     first, and so are the sources that spawn there, so the cuts below
+--     never drop it. npc "rank": a target only rare creatures give.
+--   quest "triggerEnd" (a place to explore, unless an escort's) and
+--     "extraObjectives" (spots to use something at): targets with a place
+--     (questShape); "requiredSourceItems" and "sourceItemId": items it needs
+--     that its giver doesn't hand over.
+-- Counts: the objectives text's, else the quest log's (the route's).
 QuestHelp.NEED_TARGETS = 6    -- targets kept per quest
-QuestHelp.NEED_SOURCES = 4    -- creatures or objects read per item (or per kill credit)
+QuestHelp.NEED_SOURCES = 4    -- creatures or objects read per item (or per kill credit)...
+QuestHelp.NEED_SCAN = 40      -- ...those that spawn in the quest's own zone first, among this many
 QuestHelp.NEED_POINTS = 150   -- spawn points read per creature or object
 QuestHelp.NEED_AREAS = 3      -- areas kept per quest
 QuestHelp.AREA_UNITS = 6      -- spawn points within this on the zone map (0-100) are one area (about 200 yd)
@@ -2453,34 +2782,48 @@ local function entryText(e)
   return type(e) == "table" and type(e[2]) == "string" and e[2] ~= "" and e[2] or nil
 end
 
--- Adds an NPC's or object's spawn points to `clusters` (one list per
--- target): points within AREA_UNITS of a cluster's middle join it.
-local function addSpawns(clusters, spawns, step)
-  if type(spawns) ~= "table" then return end
-  local n, unit = 0, QuestHelp.AREA_UNITS
+-- The areas of a spawn list in the order they are read: the quest's own
+-- zone (home) first, then by id (pairs gives no fixed order).
+local function areasOf(spawns, home)
+  local out, rest = {}, {}
+  if home and type(spawns[home]) == "table" then out[1] = home end
   for area, points in pairs(spawns) do
-    if num(area) and type(points) == "table" then
-      for _, pt in ipairs(points) do
-        local x = type(pt) == "table" and num(pt[1])
-        local y = type(pt) == "table" and num(pt[2])
-        if x and y and x >= 0 and y >= 0 then
-          local home
-          for _, c in ipairs(clusters) do
-            if c.area == area and (c.x - x) ^ 2 + (c.y - y) ^ 2 <= unit * unit then home = c break end
-          end
-          if home then
-            home.n = home.n + 1
-            home.x, home.y = home.x + (x - home.x) / home.n, home.y + (y - home.y) / home.n
-          else
-            clusters[#clusters + 1] = { area = area, x = x, y = y, n = 1 }
-          end
-          n = n + 1
-          if n % 25 == 0 then step() end
-          if n >= QuestHelp.NEED_POINTS then return end
+    if num(area) and area ~= home and type(points) == "table" then rest[#rest + 1] = area end
+  end
+  table.sort(rest)
+  for _, area in ipairs(rest) do out[#out + 1] = area end
+  return out
+end
+
+-- Adds an NPC's or object's spawn points to `clusters` (one list per
+-- target): points within AREA_UNITS of a cluster's middle join it. The
+-- quest's own zone (home) is read first, so NEED_POINTS never cuts it off.
+-- Returns true when NEED_POINTS cut some off.
+local function addSpawns(clusters, spawns, step, home)
+  if type(spawns) ~= "table" then return false end
+  local n, unit = 0, QuestHelp.AREA_UNITS
+  for _, area in ipairs(areasOf(spawns, home)) do
+    for _, pt in ipairs(spawns[area]) do
+      local x = type(pt) == "table" and num(pt[1])
+      local y = type(pt) == "table" and num(pt[2])
+      if x and y and x >= 0 and y >= 0 then
+        if n >= QuestHelp.NEED_POINTS then return true end
+        local near
+        for _, c in ipairs(clusters) do
+          if c.area == area and (c.x - x) ^ 2 + (c.y - y) ^ 2 <= unit * unit then near = c break end
         end
+        if near then
+          near.n = near.n + 1
+          near.x, near.y = near.x + (x - near.x) / near.n, near.y + (y - near.y) / near.n
+        else
+          clusters[#clusters + 1] = { area = area, x = x, y = y, n = 1 }
+        end
+        n = n + 1
+        if n % 25 == 0 then step() end
       end
     end
   end
+  return false
 end
 
 local function nameOf(entity, id)
@@ -2488,50 +2831,111 @@ local function nameOf(entity, id)
   return type(n) == "string" and n or nil
 end
 
--- One target: { key = "n123" / "o45" / "i678", name, kind = "kill" / "use"
--- / "collect", via = { keys of the creatures or objects it comes from },
--- viaNames, clusters }.
-local function creatureTarget(db, id, step)
+-- A creature's rank in QuestieDB: 0 normal, 1 elite, 2 rare elite, 3 boss,
+-- 4 rare. Rare: 2 or 4 (it may not be there when the player comes).
+local function rankOf(db, npc) return num(get(db.npc, npc, "rank")) or 0 end
+local function rareRank(rank) return rank == 2 or rank == 4 end
+
+-- Spawns another source of a target adds: its points (the quest's own zone
+-- first) and whether it is a rare creature (`rare`; an object never is).
+-- Returns whether NEED_POINTS cut some of its points off.
+local function addSource(t, spawns, step, home, rare)
+  t.sources = (t.sources or 0) + 1
+  if rare then t.rareSources = (t.rareSources or 0) + 1 end
+  return addSpawns(t.clusters, spawns, step, home)
+end
+
+-- One target: { key = "n123" / "o45" / "i678" / "e12" (a place to explore)
+-- / "x12:1" (a spot to use something at), name, kind = "kill" / "use" /
+-- "collect" / "explore", via = { keys of the creatures or objects it comes
+-- from }, viaNames, clusters, cut (its sources or spawn points were cut:
+-- NEED_SOURCES, NEED_POINTS), sources, rareSources, noSource (an item with
+-- no source in the world) }. home: the quest's own zone, read first.
+local function creatureTarget(db, id, step, home)
   local t = { key = "n" .. id, name = nameOf(db.npc, id), kind = "kill", clusters = {} }
-  addSpawns(t.clusters, get(db.npc, id, "spawns"), step)
+  if addSource(t, get(db.npc, id, "spawns"), step, home, rareRank(rankOf(db, id))) then t.cut = true end
   return t
 end
 
-local function objectTarget(db, id, step)
+local function objectTarget(db, id, step, home)
   local t = { key = "o" .. id, name = nameOf(db.object, id), kind = "use", clusters = {} }
-  addSpawns(t.clusters, get(db.object, id, "spawns"), step)
+  if addSource(t, get(db.object, id, "spawns"), step, home, false) then t.cut = true end
   return t
 end
 
-local function itemTarget(db, id, step)
-  local t = { key = "i" .. id, name = nameOf(db.item, id), kind = "collect", clusters = {}, via = {}, viaNames = {} }
-  local function source(entity, prefix, sid)
-    if #t.via >= QuestHelp.NEED_SOURCES then return end
-    t.via[#t.via + 1] = prefix .. sid
-    local n = nameOf(entity, sid)
-    if n then t.viaNames[#t.viaNames + 1] = n end
-    addSpawns(t.clusters, get(entity, sid, "spawns"), step)
+-- Does a creature or object spawn in area `home`?
+local function spawnsIn(entity, id, home)
+  local spawns = home and get(entity, id, "spawns")
+  local points = type(spawns) == "table" and spawns[home]
+  return type(points) == "table" and points[1] ~= nil
+end
+
+-- Of `list` ({ { entity, prefix, id } }), those that spawn in the quest's
+-- own zone (home) first, the first NEED_SCAN looked at: NEED_SOURCES are
+-- read, so that cut never drops the quest's own zone.
+local function homeFirst(sources, home)
+  if not home or #sources <= QuestHelp.NEED_SOURCES then return sources end
+  local here, rest = {}, {}
+  for i, s in ipairs(sources) do
+    if i <= QuestHelp.NEED_SCAN and spawnsIn(s[1], s[3], home) then here[#here + 1] = s else rest[#rest + 1] = s end
   end
-  for _, sid in ipairs(list(get(db.item, id, "npcDrops"))) do if num(sid) then source(db.npc, "n", sid) end end
-  for _, sid in ipairs(list(get(db.item, id, "objectDrops"))) do if num(sid) then source(db.object, "o", sid) end end
+  for _, s in ipairs(rest) do here[#here + 1] = s end
+  return here
+end
+
+local function itemTarget(db, id, step, home)
+  local t = { key = "i" .. id, name = nameOf(db.item, id), kind = "collect", clusters = {}, via = {}, viaNames = {} }
+  local sources = {}
+  for _, sid in ipairs(list(get(db.item, id, "npcDrops"))) do if num(sid) then sources[#sources + 1] = { db.npc, "n", sid } end end
+  for _, sid in ipairs(list(get(db.item, id, "objectDrops"))) do if num(sid) then sources[#sources + 1] = { db.object, "o", sid } end end
+  for i, s in ipairs(homeFirst(sources, home)) do
+    if i > QuestHelp.NEED_SOURCES then t.cut = true break end
+    t.via[#t.via + 1] = s[2] .. s[3]
+    local n = nameOf(s[1], s[3])
+    if n then t.viaNames[#t.viaNames + 1] = n end
+    if addSource(t, get(s[1], s[3], "spawns"), step, home, s[2] == "n" and rareRank(rankOf(db, s[3]))) then t.cut = true end
+  end
+  -- An item QuestieDB knows with no source in the world: no creature or
+  -- object drops it, no item holds it, no vendor sells it (Morrowgrain grows
+  -- from a seed). (Without the item entity, or an item it doesn't know:
+  -- nothing is said.)
+  if t.name and nameOf(db.item, id) and noSource(db, id) then t.noSource = true end
   return t
 end
 
 -- Kill credit: one objective that any of several creatures counts for.
-local function creditTarget(db, entry, step)
+local function creditTarget(db, entry, step, home)
   if type(entry) ~= "table" then return nil end
   local ids = list(entry[1])
   local base = num(entry[2]) or num(ids[1])
   if not base then return nil end
   local t = { key = "n" .. base, name = nameOf(db.npc, base) or (type(entry[3]) == "string" and entry[3] or nil), kind = "kill",
     clusters = {}, via = {} }
-  for i, sid in ipairs(ids) do
-    if i > QuestHelp.NEED_SOURCES then break end
-    if num(sid) then
-      if sid ~= base then t.via[#t.via + 1] = "n" .. sid end
-      addSpawns(t.clusters, get(db.npc, sid, "spawns"), step)
-    end
+  local sources = {}
+  for _, sid in ipairs(ids) do if num(sid) then sources[#sources + 1] = { db.npc, "n", sid } end end
+  for i, s in ipairs(homeFirst(sources, home)) do
+    if i > QuestHelp.NEED_SOURCES then t.cut = true break end
+    if s[3] ~= base then t.via[#t.via + 1] = "n" .. s[3] end
+    if addSource(t, get(db.npc, s[3], "spawns"), step, home, rareRank(rankOf(db, s[3]))) then t.cut = true end
   end
+  return t
+end
+
+-- A place to explore (the quest's triggerEnd, not an escort's: questShape),
+-- one of it, its name the trigger's text (else the quest's).
+local function exploreTarget(id, shape, name, step, home)
+  local text = type(shape.exploreText) == "string" and shape.exploreText ~= "" and shape.exploreText or name
+  local t = { key = "e" .. id, name = text, kind = "explore", clusters = {}, count = 1 }
+  addSpawns(t.clusters, shape.explore, step, home)
+  return t
+end
+
+-- A spot to use something at (an extraObjectives entry with a place), one of it.
+local function spotTarget(id, i, e, name, step, home)
+  if type(e) ~= "table" or not spotIn(e[1]) then return nil end
+  local text = type(e[3]) == "string" and e[3] ~= "" and e[3] or name
+  local t = { key = "x" .. id .. ":" .. i, name = text, kind = "use", clusters = {}, count = 1, spot = true }
+  addSpawns(t.clusters, e[1], step, home)
   return t
 end
 
@@ -2563,13 +2967,13 @@ local function questAreas(targets, zone)
     for _, c in ipairs(t.clusters) do
       if c.area == zone then
         if not biggest or c.n > biggest.n then biggest = c end
-        local home
+        local near
         for _, m in ipairs(merged) do
-          if (m.x - c.x) ^ 2 + (m.y - c.y) ^ 2 <= unit * unit then home = m break end
+          if (m.x - c.x) ^ 2 + (m.y - c.y) ^ 2 <= unit * unit then near = m break end
         end
-        if home then
-          local n = home.n + c.n
-          home.x, home.y, home.n = (home.x * home.n + c.x * c.n) / n, (home.y * home.n + c.y * c.n) / n, n
+        if near then
+          local n = near.n + c.n
+          near.x, near.y, near.n = (near.x * near.n + c.x * c.n) / n, (near.y * near.n + c.y * c.n) / n, n
         else
           merged[#merged + 1] = { x = c.x, y = c.y, n = c.n }
         end
@@ -2586,15 +2990,67 @@ local function questAreas(targets, zone)
   return out
 end
 
+-- Each target's spawn points (t.spawns: in the work zone, else in all; for
+-- the route's respawn floor), whether only rare creatures give it (t.rare),
+-- and the targets the work zone doesn't hold: a quest's work spread over
+-- several zones. Returns { { zone names it is found in } } for those (an
+-- empty list: its sources were cut and none read is placed, so nobody
+-- knows where), or nil. Reads the clusters: before questAreas.
+local function spreadOver(targets, zone)
+  local split
+  for _, t in ipairs(targets) do
+    local here, total, areas, seenArea = 0, 0, {}, {}
+    for _, c in ipairs(t.clusters) do
+      total = total + c.n
+      if c.area == zone then here = here + c.n
+      elseif not seenArea[c.area] then seenArea[c.area] = true; areas[#areas + 1] = c.area end
+    end
+    if total > 0 then t.spawns = here > 0 and here or total end
+    -- (Rare only when every source read is, and none was cut off unread.)
+    if (t.sources or 0) > 0 and t.rareSources == t.sources and not t.cut then t.rare = true end
+    if zone and here == 0 and (total > 0 or t.cut) then
+      table.sort(areas)
+      local names = {}
+      for _, a in ipairs(areas) do
+        local name = zoneName(a)
+        if name and #names < 3 then names[#names + 1] = name end
+      end
+      split = split or {}
+      split[#split + 1] = names
+    end
+    t.sources, t.rareSources, t.cut = nil, nil, t.cut or nil
+  end
+  return split
+end
+
+-- The keys of a startedBy or finishedBy ({ npcs, objects }): { ["n123"] = true, ["o45"] = true }.
+local function keysOf(by)
+  local out = {}
+  if type(by) ~= "table" then return out end
+  for _, npc in ipairs(list(by[1])) do if num(npc) then out["n" .. npc] = true end end
+  for _, object in ipairs(list(by[2])) do if num(object) then out["o" .. object] = true end end
+  return out
+end
+
 -- What one quest needs: { targets = { { key, name, kind, via, viaNames, at
--- = { zone, x, y } } }, areas = { { zone, x, y, n } } (largest first), zone,
--- next = the next quest of its chain and nextName, pre = its prerequisites,
--- finisher = { name, at } }. nil when QuestieDB doesn't know the quest.
+-- = { zone, x, y }, count, spawns, rare, noSource, cut, spot } }, areas = {
+-- { zone, x, y, n } } (largest first), zone, next = the next quest of its
+-- chain and nextName, pre = its prerequisites, finisher = { name, at },
+-- enders = the keys of who takes it back ({ ["n123"] = true }), endsAtGiver
+-- (one of them gives it too), escort, noEntries (no objective entries at all,
+-- no triggerEnd, no spot: nothing to do but hand it in, a delivery when
+-- someone else takes it back), explore (it has a place to explore), split
+-- (spreadOver), needsItems (requiredSourceItems its giver doesn't hand over
+-- and no objective gets: item ids) }. nil when QuestieDB doesn't know the quest.
 local function questNeeds(db, id, step)
   local Q = db.quest
-  if type(get(Q, id, "name")) ~= "string" then return nil end
+  local qname = get(Q, id, "name")
+  if type(qname) ~= "string" then return nil end
   local rawObj = get(Q, id, "objectives")
   local obj = type(rawObj) == "table" and rawObj or {}
+  local home = num(get(Q, id, "zoneOrSort"))
+  home = home and home > 0 and home or nil
+  local shape = questShape(db, id)
   local targets, seen = {}, {}
   local function add(t)
     if t and t.name and not seen[t.key] and #targets < QuestHelp.NEED_TARGETS then
@@ -2605,7 +3061,7 @@ local function questNeeds(db, id, step)
   local function each(group, make)
     for _, e in ipairs(list(group)) do
       local tid = entryId(e)
-      local t = tid and make(db, tid, step)
+      local t = tid and make(db, tid, step, home)
       if t then t.name = t.name or entryText(e) end
       add(t)
     end
@@ -2613,22 +3069,33 @@ local function questNeeds(db, id, step)
   each(obj[1], creatureTarget)
   each(obj[2], objectTarget)
   each(obj[3], itemTarget)
-  for _, e in ipairs(list(obj[5])) do add(creditTarget(db, e, step)) end
+  for _, e in ipairs(list(obj[5])) do add(creditTarget(db, e, step, home)) end
+  -- A place to explore, and spots to use something at: places of their own.
+  if shape.explore then add(exploreTarget(id, shape, qname, step, home)) end
+  for i, e in ipairs(list(get(Q, id, "extraObjectives"))) do add(spotTarget(id, i, e, qname, step, home)) end
   -- How many of each target, when QuestieDB's objectives text says ("Kill
   -- 10 Thistleshrub Dew Collectors"): the route's estimate of the work.
+  -- (A place to explore or a spot: one of it.)
   local text = get(Q, id, "objectivesText")
   if type(text) == "table" then text = table.concat(text, " ") end
   if type(text) == "string" and text ~= "" then
     local lower = text:lower()
-    for _, t in ipairs(targets) do t.count = QuestHelp.CountIn(lower, t.name, #targets == 1) end
+    local counted = {}
+    for _, t in ipairs(targets) do if t.kind ~= "explore" and not t.spot then counted[#counted + 1] = t end end
+    for _, t in ipairs(counted) do t.count = QuestHelp.CountIn(lower, t.name, #counted == 1) end
   end
-  local home = num(get(Q, id, "zoneOrSort"))
-  local zone = workZone(targets, home and home > 0 and home or nil)
-  local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil }
+  local zone = workZone(targets, home)
+  local split = spreadOver(targets, zone)
+  local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil, split = split }
   -- The quest's own zone in QuestieDB (zoneOrSort), by name: where its work
   -- is when no target has a place.
-  if home and home > 0 then need.home = zoneName(home) end
-  for _, t in ipairs(targets) do t.clusters = nil end
+  if home then need.home = zoneName(home) end
+  for _, t in ipairs(targets) do
+    t.clusters = nil
+    if t.kind == "explore" then need.explore = true end
+  end
+  need.escort = shape.escort or nil
+  need.noEntries = (not shape.entries and not shape.triggerEnd and not shape.spots) or nil
   -- For the diagnostics: what "objectives" was, and, with no target read,
   -- the types found at the places this reads, so a different layout shows.
   need.objType = type(rawObj)
@@ -2643,13 +3110,29 @@ local function questNeeds(db, id, step)
   end
   need.pre = pre
   need.finisher = finisher(db, id)
+  -- Who takes it back, and whether one of them gives it too.
+  need.enders = keysOf(get(Q, id, "finishedBy"))
+  for k in pairs(keysOf(get(Q, id, "startedBy"))) do if need.enders[k] then need.endsAtGiver = true end end
+  -- Items it needs that are no objective and that its giver doesn't hand
+  -- over (requiredSourceItems, sourceItemId): the route leaves it out unless
+  -- they are in the bags.
+  local given = num(get(Q, id, "sourceItemId"))
+  for _, item in ipairs(list(get(Q, id, "requiredSourceItems"))) do
+    if num(item) and item ~= given and not seen["i" .. item] then
+      need.needsItems = need.needsItems or {}
+      if #need.needsItems < 4 then need.needsItems[#need.needsItems + 1] = item end
+    end
+  end
   return need
 end
 
 -- The count a quest's objectives text gives for a target: a number of 1 to
 -- 99 right before its name (or the name's first word, "10 Gnolls" for
--- "Gnoll Poacher"); with `only` (the quest's one target), the text's first
--- such number. nil when it says none.
+-- "Gnoll Poacher"); 1 when "a", "an" or "the" stands there instead ("the
+-- Mithril Casing"; in Spanish "un", "una", "el", "la"); with `only` (the
+-- quest's one target), the text's first number; 1 when the text gives no
+-- number at all (one of each). nil when it says none for this target.
+QuestHelp.ONE_WORDS = { "a", "an", "the", "un", "una", "el", "la" }
 function QuestHelp.CountIn(text, name, only)
   if type(text) ~= "string" or type(name) ~= "string" then return nil end
   local function plain(s) return (s:lower():gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%0")) end
@@ -2658,7 +3141,13 @@ function QuestHelp.CountIn(text, name, only)
     local first = name:match("^(%S+)")
     if first and #first >= 4 then n = tonumber(text:match("(%d+)%s+" .. plain(first:sub(1, #first - 1)))) end
   end
+  if not n then
+    for _, w in ipairs(QuestHelp.ONE_WORDS) do
+      if text:find("%f[%w]" .. w .. "%s+" .. plain(name)) then n = 1 break end
+    end
+  end
   if not n and only then n = tonumber(text:match("(%d+)")) end
+  if not n and not text:find("%d") then n = 1 end
   if n and n >= 1 and n <= 99 then return n end
   return nil
 end
@@ -2669,6 +3158,12 @@ function QuestHelp.HasItemEntity()
   local db = database()
   local item = db and db.item
   return type(item) == "table" and type(item.Get) == "function" or false
+end
+
+-- An item's name in QuestieDB, or nil.
+function QuestHelp.ItemName(id)
+  local db = database()
+  return db and num(id) and nameOf(db.item, id) or nil
 end
 
 -- The keys a need's work touches: its targets' and the creatures or objects
@@ -2734,7 +3229,7 @@ function QuestHelp:ForRoute(yield, hereOnly)
   yield = yield or function() end
   local p = player(db)
   if not p.completed then return nil end
-  p.keepGrey = true
+  p.keepGrey, p.forRoute = true, true
   local area = currentArea(p)
   p.area = area
   local zones = {}
@@ -2769,7 +3264,7 @@ function QuestHelp:ZoneHere(yield)
   yield = yield or function() end
   local p = player(db)
   if not p.completed then return nil end
-  p.keepGrey = true
+  p.keepGrey, p.forRoute = true, true
   local area = currentArea(p)
   if not area then return nil end
   p.area = area
@@ -2844,8 +3339,8 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     local name = index.names[area]
     if name and names and names[name] then
       for i, id in ipairs(ids) do
-        -- The cheap reads first: the levels.
-        local level = num(get(Q, id, "questLevel")) or 0
+        -- The cheap reads first: the levels (the game's, when it showed it: questLevel).
+        local level = questLevel(Q, id)
         local minLevel = num(get(Q, id, "requiredLevel")) or 0
         local rel = level > 0 and level - p.level or 0
         local skip = minLevel > p.level or rel >= QuestHelp.RED or (high and rel > high)

@@ -323,6 +323,6 @@ test('the AI is told which quests are on the way and why; the request marks them
   assert.ok(msg.includes('"onWay":"green"'));
   const sys = buildRouteSystem('en');
   assert.match(sys, /Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon"\. A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it/);
-  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a dungeon quest\) or "above"/);
+  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a dungeon quest\), "above" \(.*\) or "rare"/);
   assert.match(sys, /raid and pvp: never planned/);
 });

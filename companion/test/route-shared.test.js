@@ -96,9 +96,10 @@ test('what a quest needs is read from QuestieDB: kill, collect through a dropped
     QUESTS[7212] = QUEST_ROW("Unknown Item", 15, 25, 7301, { objectives = { nil, nil, { { 9999, "Strange Scale" } } } })
     local raw = ns.QuestHelp:Needs({ 7202, 7210, 7211, 7212, 99999 })
     RESULT = ns.Json.Encode({ item = raw[7202], mixed = raw[7210], odd = raw[7211], unnamed = raw[7212].targets, unknown = raw[99999] == nil })`, {}, FIREMANE);
-  // An item: what it is called, the creature it drops from, and where that creature is.
+  // An item: what it is called, the creature it drops from, where that creature is, and its
+  // spawn points there (the route's respawn floor).
   assert.deepEqual(out.item.targets, [{ key: 'i7401', name: 'Firemane Flame', kind: 'collect', via: ['n7002'], viaNames: ['Firemane Flamecaller'],
-    at: { zone: 'Dustwallow Marsh', x: 62.2, y: 71.4 } }]);
+    at: { zone: 'Dustwallow Marsh', x: 62.2, y: 71.4 }, spawns: 5 }]);
   assert.deepEqual(out.item.areas, [{ zone: 'Dustwallow Marsh', x: 62.2, y: 71.4, n: 5 }]);
   assert.equal(out.item.zone, 'Dustwallow Marsh');
   assert.deepEqual(out.item.finisher, { name: 'Tharg', at: { zone: 'Dustwallow Marsh', x: 71, y: 80 } });
@@ -204,10 +205,11 @@ test('the caps and the level limit still hold with shared work', () => {
   assert.ok(out.groups[0].quests.every((q) => [7101, 7102, 7201, 7202].includes(q)), JSON.stringify(out.groups));
 });
 
-// The scouts' quest leads to another that needs the same scouts.
+// The scouts' quest leads to another that needs the same scouts (handed in to its giver: a
+// quest to pick up whose hand-in has no place is left out).
 const CHAIN = `
   QUESTS[7101].nextQuestInChain = 7204
-  QUESTS[7204] = QUEST_ROW("Scout Captain", 15, 25, 7301, { objectives = { { { 7001 } } }, preQuestSingle = { 7101 } })
+  QUESTS[7204] = QUEST_ROW("Scout Captain", 15, 25, 7301, { objectives = { { { 7001 } } }, preQuestSingle = { 7101 }, finishedBy = { { 7301 } } })
 `;
 
 test('a follow-up in a chain is predicted after its first part\'s hand-in, never grouped, and the details say it sends the player back', () => {

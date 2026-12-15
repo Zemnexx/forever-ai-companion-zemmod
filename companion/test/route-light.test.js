@@ -41,8 +41,11 @@ const TANARIS48 = `
   addNode(10, "Thunder Bluff, Mulgore", 1456, 0.47, 0.5)
   function GIVER(id, name, area, x, y) NPCS[id] = { name = name, friendlyToFaction = "H", spawns = { [area] = { { x, y } } } } end
   -- In the log: Cuergo's Gold (header "Treasure Map", no map point; its targets in Tanaris).
-  -- The stand-in gives every quest in the log 900 xp; Cuergo's Gold gives 4,500 here, as at level 48.
-  GetQuestLogRewardXP = function(id) return id == 2882 and 4500 or 900 end
+  -- What the game gives for the quests in the log at level 48: Cuergo's Gold 4,500, the level 47
+  -- ones across the sea 4,200. (The route learns from these numbers how far its estimate is off for
+  -- each kind of quest, Route.XpFactors: the stand-in's flat 900 would value every quest to pick up
+  -- at a fifth.)
+  GetQuestLogRewardXP = function(id) return id == 2882 and 4500 or 4200 end
   LOG[#LOG + 1] = { header = "Treasure Map" }
   LOG[#LOG + 1] = { id = 2882, title = "Cuergo's Gold", level = 45 }
   NPCS[8882] = { name = "Pirate", spawns = { [440] = { { 72, 47 }, { 73, 47 } } } }

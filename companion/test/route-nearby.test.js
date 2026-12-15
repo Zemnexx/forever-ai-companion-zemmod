@@ -204,13 +204,14 @@ test('a look never adds a pick-up without its work: no place for it, or its work
 });
 
 // A quest whose work is in Arathi Highlands (Eastern Kingdoms), from a giver at the camp.
+// (Each handed in to its giver: a quest to pick up whose hand-in has no place is left out.)
 const AWAY = `
   NPCS[8101] = { name = "Highland Raptor", spawns = { [45] = { { 50, 50 }, { 51, 50 } } } }
   NPCS[8102] = { name = "Bog Beast", spawns = { [45] = { { 50, 50 } }, [331] = { { 40, 40 } } } }
   GIVER(8800, "Traveller", 51, 50)
-  OFFER(800, "Raptors Abroad", 47, 8800, { objectives = { { { 8101 } } } })
+  OFFER(800, "Raptors Abroad", 47, 8800, { objectives = { { { 8101 } } }, finishedBy = { { 8800 } } })
   GIVER(8801, "Hunter", 51, 50.5)
-  OFFER(801, "Beasts Everywhere", 47, 8801, { objectives = { { { 8102 } } } })
+  OFFER(801, "Beasts Everywhere", 47, 8801, { objectives = { { { 8102 } } }, finishedBy = { { 8801 } } })
   -- A quest in the log with no map point, whose targets are all in Arathi.
   LOG[#LOG + 1] = { id = 810, title = "Lost Abroad", level = 47 }
   QUESTS[810] = QUEST_ROW("Lost Abroad", 331, 47, 8800, { objectives = { { { 8101 } } } })
@@ -234,12 +235,13 @@ test('work on another continent: a quest to pick up whose work is all there is n
     a.o810InPlan = r.stops.o810 ~= nil
     -- The rule itself: its work kept when a crossing reaches the other continent.
     local P = ns.Route.Place
-    local giver, work = P(1440, 51, 50), P(1417, 50, 50)
+    local giver, work, hand = P(1440, 51, 50), P(1417, 50, 50), P(1440, 51, 50)
     giver.id, giver.kind, giver.q = "p1", "pickup", 1
     work.id, work.kind, work.q = "o1", "objective", 1
+    hand.id, hand.kind, hand.q = "t1", "turnin", 1
     local here = P(1440, 50, 50)
-    local _, none = ns.Route.WithWork({ giver, work }, here, nil)
-    local kept = ns.Route.WithWork({ giver, work }, here, { crossings = { { from = P(1440, 60, 60), to = P(1417, 10, 10) } } })
+    local _, none = ns.Route.WithWork({ giver, work, hand }, here, nil)
+    local kept = ns.Route.WithWork({ giver, work, hand }, here, { crossings = { { from = P(1440, 60, 60), to = P(1417, 10, 10) } } })
     a.rule = { none[1] and none[1].why or false, #kept }
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + AWAY + extra);
   const en = run('enUS');
@@ -253,7 +255,7 @@ test('work on another continent: a quest to pick up whose work is all there is n
   assert.equal(en.beyond, 'Not in this route: 2 quests in Eastern Kingdoms.');
   assert.deepEqual(en.o810, { cont: 'Eastern Kingdoms', fromTargets: true, zone: 'Arathi Highlands' });
   assert.equal(en.o810InPlan, false);
-  assert.deepEqual(en.rule, ['away', 2], 'a crossing that reaches it makes it a quest like any other');
+  assert.deepEqual(en.rule, ['away', 3], 'a crossing that reaches it makes it a quest like any other');
   // Out of the zone's worth: the same count without it.
   const without = json(`
     local r = PLAN(true)
