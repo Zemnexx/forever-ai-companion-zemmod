@@ -97,21 +97,27 @@ test('a quest\'s kill experience: kill targets at their count, 1.5 kills per ite
   assert.equal(out.dbKill, 8 * 341, 'no count in its text: 8 kills (DEFAULT_COUNTS) at level 55');
 });
 
-test('the floor: the level\'s kill experience per kill minute, a quarter more until the work factor is learned (it holds that time); the rested pool doubles it over 45 minutes', () => {
+test('the floor: the level\'s kill experience per kill minute, 0.8 more until the work factor is learned (it holds that time); the rested pool doubles it over 45 minutes', () => {
   const out = json(`
     local F = ns.Route.Floor
     local a, parts = F(53, 1, 0)
-    local b = F(53, 1.8, 0)
+    local b = F(53, 2.2, 0)
     local c = F(53, 1.1, 0)
     local d = F(53, 1, 10000)
     local e = F(53, 1, 1000000)
-    RESULT = ns.Json.Encode({ a = a, parts = parts, b = b, c = c, d = d, e = e })`);
-  assert.equal(out.a, 620, '310 xp per 0.5 min');
-  assert.deepEqual(out.parts, { kill: 310, perKill: 0.5, rested: 0 });
-  assert.ok(Math.abs(out.b - 310 / 0.72) < 0.01, String(out.b));
-  assert.equal(out.c, 620, 'a work factor under 1.25: the overhead still stands');
-  assert.ok(Math.abs(out.d - (620 + 10000 / 45)) < 0.01, String(out.d));
-  assert.equal(out.e, 1240, 'a pool larger than 45 minutes of grinding: all of it doubled');
+    RESULT = ns.Json.Encode({ a = a, parts = parts, b = b, c = c, d = d, e = e, overhead = ns.Route.GRIND_OVERHEAD })`);
+  // The owner's measured pace, about 1.8 x the model: a kill every 0.72 minutes, not every 0.5.
+  assert.equal(out.overhead, 0.8);
+  const floor = 310 / 0.72;
+  assert.ok(Math.abs(out.a - floor) < 0.01, `${out.a}: 310 xp per 0.72 min`);
+  assert.equal(Math.round(out.a), 431);
+  assert.equal(out.parts.kill, 310);
+  assert.ok(Math.abs(out.parts.perKill - 0.72) < 1e-9, String(out.parts.perKill));
+  assert.equal(out.parts.rested, 0);
+  assert.ok(Math.abs(out.b - 310 / 0.88) < 0.01, `${out.b}: a work factor past 1.8 holds the time itself`);
+  assert.ok(Math.abs(out.c - floor) < 0.01, 'a work factor under 1.8: the overhead still stands');
+  assert.ok(Math.abs(out.d - (floor + 10000 / 45)) < 0.01, String(out.d));
+  assert.ok(Math.abs(out.e - 2 * floor) < 0.01, 'a pool larger than 45 minutes of grinding: all of it doubled');
 });
 
 test('a plan\'s value counts the kills (rested: doubled as far as the pool goes), apart from the quest rewards in /ia datos', () => {
@@ -132,13 +138,13 @@ test('a plan\'s value counts the kills (rested: doubled as far as the pool goes)
   assert.equal(plain.kill, 2 * 8 * 310);
   assert.equal(plain.xp, plain.reward + plain.kill);
   assert.match(plain.used, new RegExp(`^\\d+ min \\(45 to 180\\), ${plain.xp} xp \\(quests ${plain.reward}, kills ${plain.kill}\\), speed 11\\.0 yd/s \\(riding 75\\)$`));
-  assert.equal(plain.floor, '620 xp/min (killing creatures where you stand)');
+  assert.equal(plain.floor, '431 xp/min (killing creatures where you stand)');
   assert.ok(plain.value > (plain.reward / 2) / 5, 'the worth counts the kills');
   const rested = run(3000);
   assert.equal(rested.rested, 3000);
   assert.equal(rested.kill, plain.kill + 3000, 'the first 3,000 of kill experience doubled');
   assert.match(rested.used, /, kills \d+, rested pool 3000\), /);
-  assert.equal(rested.floor, `${Math.round(620 + 3000 / 45)} xp/min (killing creatures where you stand)`);
+  assert.equal(rested.floor, `${Math.round(310 / 0.72 + 3000 / 45)} xp/min (killing creatures where you stand)`);
   assert.ok(rested.value > plain.value);
 });
 
@@ -195,13 +201,13 @@ test('a plan shorter than 45 minutes says why, in the view and /ia datos, in bot
   `);
   const en = run('enUS');
   assert.ok(en.minutes < 45, String(en.minutes));
-  assert.deepEqual(en.short, { minutes: en.minutes, floor: 620, cap: 1, hard: 3, nextUp: 2 });
+  assert.deepEqual(en.short, { minutes: en.minutes, floor: 431, cap: 1, hard: 3, nextUp: 2 });
   assert.equal(en.hard, 3);
-  const line = `Planned ${en.minutes} min: nothing else within your level limit beats about 620 XP/min (killing mobs here). Your limit (+1) leaves out 3 quests; 2 of them are at +2.`;
+  const line = `Planned ${en.minutes} min: nothing else within your level limit beats about 431 XP/min (killing mobs here). Your limit (+1) leaves out 3 quests; 2 of them are at +2.`;
   assert.ok(en.view.includes(line), en.view);
   assert.equal(en.datos, line);
   const es = run('esES');
-  assert.ok(es.view.includes(`Plan de ${es.minutes} min: nada más dentro de tu límite de nivel supera unos 620 PX/min (matar criaturas aquí). Tu límite (+1) deja fuera 3 misiones; 2 de ellas están a +2.`), es.view);
+  assert.ok(es.view.includes(`Plan de ${es.minutes} min: nada más dentro de tu límite de nivel supera unos 431 PX/min (matar criaturas aquí). Tu límite (+1) deja fuera 3 misiones; 2 de ellas están a +2.`), es.view);
   // No level limit: no sentence about it.
   const any = json(FLIGHTS + `
     ns.Route:SetOption("levelCap", 0)
@@ -209,11 +215,17 @@ test('a plan shorter than 45 minutes says why, in the view and /ia datos, in bot
     RESULT = ns.Json.Encode({ text = ns.Route.ShortText(r) or false, minutes = r.minutes })`, {}, WORLD + `
     for i = 2, 3 do OFFER(100 + i, "Hub " .. i, 1440, 50 + i * 0.5, 50, 53) end
   `);
-  assert.equal(any.text, `Planned ${any.minutes} min: nothing else beats about 620 XP/min (killing mobs here).`);
+  assert.equal(any.text, `Planned ${any.minutes} min: nothing else beats about 431 XP/min (killing mobs here).`);
 });
 
-test('Review A\'s thin pool: the floor ends the tour, and the plan is shorter, in fewer zones, worth more per hour', () => {
-  const run = (floor) => json(FLIGHTS + `
+// The owner's measured pace: the work takes 1.8 x the model's minutes
+// (Route.Calibration, from five check-offs).
+const PACE = `
+  for i = 1, 5 do ns.Route.NoteCalibration("work", 18, 10) end
+`;
+
+test('Review A\'s thin pool: with the pace learned, the floor ends the tour, and the plan is shorter, in fewer zones, worth more per hour; before, it is not cut short', () => {
+  const run = (floor, pace = PACE) => json(FLIGHTS + pace + `
     ${floor ? '' : 'FLOOR_OFF()'}
     local r = PLAN(true)
     local path, changes = ns.Route.ZonePath(r)
@@ -226,6 +238,12 @@ test('Review A\'s thin pool: the floor ends the tour, and the plan is shorter, i
   assert.ok(on.rate > off.rate, `${on.rate} against ${off.rate}`);
   assert.ok(on.q.includes(102) && on.q.includes(103), 'the hub by the character');
   assert.equal(on.short, false, 'past 45 minutes');
+  // Before the pace is learned (work factor 1) the floor stands in for it
+  // (GRIND_OVERHEAD 0.8: about 430 xp/min at level 53): the first plan is
+  // not cut short of the model's quick work.
+  const first = run(true, '');
+  assert.equal(first.short, false);
+  assert.ok(first.minutes >= on.minutes, `${first.minutes} against ${on.minutes}`);
 });
 
 // Level 48 in the Barrens, 570 yd from the Ratchet dock (as route-cross.test.js).
@@ -327,7 +345,7 @@ test('a kept order is reordered the same way: a block that sits between two that
 });
 
 test('the last plan\'s quests: one that no longer passes the floor is dropped (said so), and they are kept up to the plan\'s length, not a quarter past it', () => {
-  const out = json(FLIGHTS + `
+  const out = json(FLIGHTS + PACE + `
     -- First without the floor: the plan tours the thin pool.
     FLOOR_OFF()
     local r = PLAN(true)
@@ -367,7 +385,7 @@ const LOOK = `
 `;
 
 test('looks on the way: a quest the plan left out is never added back; a new one joins only worth the plan\'s bar and handed in where the route goes', () => {
-  const out = json(FLIGHTS + `
+  const out = json(FLIGHTS + PACE + `
     ns.Route.POOL_MAX = 0
     ns.QuestHelp.ROUTE_HERE = 0
     -- (The bar in full from the first quest on: the floor and half the plan's rate.)

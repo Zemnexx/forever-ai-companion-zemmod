@@ -309,13 +309,13 @@ test('the AI\'s order in the game: changing zones more often than the route\'s o
     r.ai = { state = "asking", id = "ai1" }
     ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = ai } })
     local d = ns.Route:Diagnostics()
-    local a = { same = KINDS(r) == before, source = r.source, state = r.ai.state, zones = r.aiZones, rates = r.aiRates, worse = r.aiWorse or false,
+    local a = { same = KINDS(r) == before, source = r.source, state = r.ai.state, zones = r.aiZones, rates = r.aiRates, travel = r.aiTravel,
       dropped = r.dropped, notes = ns.RouteUI:ViewData().leftOut or "", diag = d.aiZoneChanges, zonePath = d.zonePath, zoneChanges = d.zoneChanges }
     -- The app said so already (its own check, with its own counts).
     r.ai = { state = "asking", id = "ai2" }
     ns.Route:OnResult({ id = "ai2", ok = true, model = "Test AI", data = { steps = own,
       xpRates = { ai = 111, own = 222, keptLocal = true, why = "zones" }, zoneChanges = { ai = 4, own = 1 } } })
-    a.app = { zones = r.aiZones, worse = r.aiWorse or false, text = ns.Route.AIZonesText(r) }
+    a.app = { zones = r.aiZones, travel = r.aiTravel.refused or false, text = ns.Route.AIZonesText(r) }
     -- The route's own order, given back: used.
     r.ai = { state = "asking", id = "ai3" }
     ns.Route:OnResult({ id = "ai3", ok = true, model = "Test AI", data = { steps = own } })
@@ -326,15 +326,15 @@ test('the AI\'s order in the game: changing zones more often than the route\'s o
   assert.equal(en.source, 'local');
   assert.equal(en.state, 'done');
   assert.deepEqual(en.zones, { ai: 3, own: 1, refused: true });
-  // Not for its rate: within AI_WORSE of the route's own.
-  assert.equal(en.worse, false);
-  assert.ok(en.rates.ai >= en.rates.own * 0.8 && en.rates.ai < en.rates.own, JSON.stringify(en.rates));
+  // For its zones (checked first), not its travel: no other refusal said.
+  assert.equal(en.travel.refused, undefined);
+  assert.ok(en.rates.ai <= en.rates.own, JSON.stringify(en.rates));
   assert.deepEqual(en.dropped, { 'addon: AI order changed zones more often, route\'s kept': 1 });
   assert.match(en.notes, /The AI's order changed zones more often \(3 times, the route's own 1\): the route's own order is used\./);
   assert.equal(en.diag, 'AI 3, route\'s own 1: route\'s own used');
   assert.equal(en.zonePath, 'The Barrens > Dustwallow Marsh');
   assert.equal(en.zoneChanges, 1);
-  assert.deepEqual(en.app, { zones: { ai: 4, own: 1, refused: true }, worse: false,
+  assert.deepEqual(en.app, { zones: { ai: 4, own: 1, refused: true }, travel: false,
     text: 'The AI\'s order changed zones more often (4 times, the route\'s own 1): the route\'s own order is used.' });
   assert.equal(en.fair.source, 'ai');
   assert.deepEqual(en.fair.zones, { ai: 1, own: 1 });
@@ -371,8 +371,6 @@ test('the AI\'s order in the app: changing zones more often than the addon\'s ow
   assert.deepEqual(bounce.zoneChanges, { ai: 3, own: 1 });
   assert.equal(bounce.xpRates.keptLocal, true);
   assert.equal(bounce.xpRates.why, 'zones');
-  // Not for its rate.
-  assert.ok(bounce.xpRates.ai >= bounce.xpRates.own * 0.8, JSON.stringify(bounce.xpRates));
   assert.ok(bounce.dropped.some((d) => d.why === 'AI order changed zones more often: the route\'s own kept'));
   assert.equal(order(bounce), 'p1,t1,p2,t2,p3,t3,p4,t4');
   // Another order within each zone: used.
@@ -380,13 +378,13 @@ test('the AI\'s order in the app: changing zones more often than the addon\'s ow
   assert.deepEqual(fair.zoneChanges, { ai: 1, own: 1 });
   assert.equal(fair.xpRates.keptLocal, undefined);
   assert.equal(order(fair), 'p2,p1,t1,t2,p4,p3,t3,t4');
-  // Far worse by the rate (the marsh 3,000 yd away): "worse" first.
+  // Far more travel too (the marsh 3,000 yd away): the zones are said, checked first.
   const far = checkPlan({ steps: steps(['p1', 't1', 'p3', 'p2', 't2', 't3', 'p4', 't4']) }, BORDER_PLAN(3000));
-  assert.equal(far.xpRates.why, 'worse');
-  assert.ok(far.dropped.some((d) => d.why === 'AI order worse: the route\'s own kept'));
-  assert.ok(!far.dropped.some((d) => /zones more often/.test(d.why)));
+  assert.equal(far.xpRates.why, 'zones');
+  assert.ok(far.travelMinutes.ai > far.travelMinutes.own + 2, JSON.stringify(far.travelMinutes));
+  assert.ok(!far.dropped.some((d) => /travels more/.test(d.why)));
   // The AI is told.
-  assert.match(buildRouteSystem('en'), /and neither is one that changes zones more often than "localOrder"\./);
+  assert.match(buildRouteSystem('en'), /when it changes zones more often than "localOrder"/);
   assert.match(buildRouteSystem('en'), /"flightTimes", when given: \[from id, to id, minutes\]/);
 });
 

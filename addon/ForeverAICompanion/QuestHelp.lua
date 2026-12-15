@@ -2040,8 +2040,9 @@ local formGates
 -- that the route thinks the character can pick up, not grey, and that the
 -- window does not list are recorded; those it lists lose any record. A
 -- record forms the faction gates it implies at once (formGates): it may be
--- gone by the next plan (any standing crossed, a level-up, a day).
--- Returns how many were recorded.
+-- gone by the next plan (any standing crossed, a level-up, a day). The
+-- route in use drops the pick-ups it has of those quests at once
+-- (Route:NotOffered). Returns how many were recorded.
 function QuestHelp:LearnNotOffered(offered)
   local kind, giver = windowGiver()
   local db = index and database()
@@ -2066,14 +2067,20 @@ function QuestHelp:LearnNotOffered(offered)
       end
     end
   end
-  local n = 0
+  local n, recorded = 0, {}
   for _, q in ipairs(ids) do
     if not offered[q] and not p.log[q] and not p.completed[q] and available(db, q, p, p.area) then
       if p.repPrint == nil then p.repPrint = QuestHelp.RepPrint() end
       store[q] = { npc = giver, level = p.level, rep = p.repPrint, at = clock() }
       formGates(db, q, giver, nil, store[q].at, "notOffered")
       n = n + 1
+      recorded[#recorded + 1] = q
     end
+  end
+  local R = ns.Route
+  if n > 0 and type(R) == "table" and type(R.NotOffered) == "function" then
+    local ok, err = pcall(R.NotOffered, R, recorded)
+    if not ok then self.lastError = tostring(err) end
   end
   -- (At most NOT_OFFERED_KEPT: the oldest go.)
   local all = {}

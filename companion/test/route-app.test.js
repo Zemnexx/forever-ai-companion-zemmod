@@ -163,9 +163,9 @@ test('the prompt states the rules, in the player\'s language', () => {
     /Group stops that share an area/,
     /Before leaving a town or camp/,
     /prefer a flight between two known flight points/,
-    /Never use it just to go back and hand quests in/,
-    /Plan about "planMinutes" minutes of play \("horizonMinutes" at most\)/,
-    /more than 20% less experience per hour within "horizonMinutes" than "localOrder" is not used/,
+    /Never use the hearthstone just to go back and hand quests in/,
+    /At most 60 steps: the current hub, then the hubs and chains the stops lead to/,
+    /it is not used when its travel \(the ways between its stops, flights, crossings and the hearthstone\) takes more than 2 minutes or 10% \(whichever is more\) longer than the travel of "localOrder" for the same stops, when it changes zones more often than "localOrder", or when it gives more than 10% less experience/,
     /a "predicted" pick-up comes right after the turn-in in its "opensAfter"/,
     /Only one JSON object/,
   ]) assert.match(en, rule);
@@ -250,8 +250,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.deepEqual(plan.localOrder[3], { kind: 'fly', from: 1, to: 2 });
   assert.equal(plan.level, 25);
   assert.equal(plan.at.zone, 'Ashenvale');
-  // The plan's length and AI_WORSE (20%) more: what the AI's order is measured within.
-  assert.ok(Math.abs(plan.horizonMinutes - plan.planMinutes * 1.2) <= 1.2, `${plan.horizonMinutes} ${plan.planMinutes}`);
+  // The plan's length: what the AI's order and the addon's own are rated over.
+  assert.ok(plan.horizonMinutes >= plan.planMinutes && plan.horizonMinutes - plan.planMinutes <= 1, `${plan.horizonMinutes} ${plan.planMinutes}`);
   assert.equal(plan.maxSteps, 60);
   assert.equal(plan.textSteps, 25);
   assert.equal(plan.travel.yardsPerSecond, 7);
@@ -287,7 +287,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
   assert.equal(answer.ext, 'route');
   assert.equal(order(answer.data), 'pickup:p100,turnin:t6571,turnin:t100,fly:1>2,pickup:p851,objective:o850,turnin:t850,turnin:t851');
   assert.deepEqual(dropped(answer.data), { 'unknown flight point': 1, 'order repaired': 1 });
-  assert.equal(answer.data.xpRates.keptLocal, undefined, 'the AI\'s order is not 20% worse');
+  assert.equal(answer.data.xpRates.keptLocal, undefined, 'the AI\'s order travels no more than the addon\'s own');
+  assert.ok(answer.data.travelMinutes.ai <= answer.data.travelMinutes.own + 2, JSON.stringify(answer.data.travelMinutes));
   assert.ok(answer.data.xpRates.ai > 0 && answer.data.xpRates.own > 0);
 
   // Back in the game: the mailbox is read and the route takes the AI's order.
@@ -437,8 +438,8 @@ test('a cut-off answer is recognized, asked once more for a shorter route, and l
 
 test('the prompt asks for the plan\'s length, at most 60 steps, "why" and "how" for the first 25, and a "how" that invents nothing', () => {
   const en = buildRouteSystem('en');
-  assert.match(en, /Plan about "planMinutes" minutes of play \("horizonMinutes" at most\), at most 60 steps/);
-  assert.match(en, /The stops are already limited to the plan's length \(about "planMinutes" minutes of play\)/);
+  assert.match(en, /At most 60 steps/);
+  assert.match(en, /The stops are already chosen: the quests worth the most experience per minute from here, by their worth, the creatures their work kills included, for about "planMinutes" minutes of play\. Your job is their order\./);
   assert.doesNotMatch(en, /two hours/);
   assert.match(en, /Give "why" and "how" only for the first 25 steps/);
   assert.doesNotMatch(en, /one hour|an hour of play/);
@@ -478,7 +479,7 @@ test('a ground leg into another zone that a known flight cuts by a third gets it
   assert.match(en, /"flightNearYou": the known one nearest the character; and each stop's "nearestFlight"/);
 });
 
-test('the AI gets the zone outlook and keeps its order; a zone done out of order is repaired', () => {
+test('the AI gets the zone outlook and keeps its order: no zone repair (the check counts the zone changes); the prompt prefers hubs, across the sea too', () => {
   const w = (zone, wx, wy) => ({ zone, c: 1, wx, wy });
   const plan = {
     at: w('Feralas', -2200, 18000),
@@ -492,15 +493,21 @@ test('the AI gets the zone outlook and keeps its order; a zone done out of order
     zoneOutlook: [{ zone: 'Thousand Needles', order: 1, inRoute: true }, { zone: 'Tanaris', order: 2, inRoute: true }],
   };
   const r = checkPlan({ steps: [{ kind: 'travel', zone: 'Tanaris' }, { stop: 'o3' }, { stop: 'o1' }, { stop: 'o2' }] }, plan);
-  // Thousand Needles first; the walk to Tanaris goes with its stop.
-  assert.equal(order(r), 'objective:o1,objective:o2,travel:Tanaris,objective:o3');
-  assert.deepEqual(dropped(r), { 'zone order repaired': 3 });
+  // The AI's zone order stays: sorting stops by their zone's rank made the
+  // route go back and forth (A > B > C > A became A > B > A > B > C > A).
+  assert.equal(order(r), 'travel:Tanaris,objective:o3,objective:o1,objective:o2');
+  assert.deepEqual(dropped(r), {});
   // Left out on purpose: no repair needed.
   const left = checkPlan({ steps: [{ stop: 'o3' }], leftOut: [{ stop: 'o1', why: 'Detour' }, { stop: 'o2', why: 'Detour' }] }, plan);
   assert.deepEqual(dropped(left), {});
   const en = buildRouteSystem('en');
   assert.match(en, /"zoneOutlook": the zones of this continent in the order the addon plans them/);
-  assert.match(en, /Finish a zone's stops \(pick-ups, objectives, hand-ins\) before leaving it, and do not come back to a zone you left unless a follow-up there only opens later\./);
-  assert.match(en, /Order the zones to keep travel short; among equal choices, lower-level zones first/);
+  assert.doesNotMatch(en, /do not come back to a zone/);
+  assert.doesNotMatch(en, /Improve it/);
+  assert.doesNotMatch(en, /not worth the trip/);
+  assert.match(en, /Order the whole route, every stop, preferring to finish a hub before leaving it: pick up its quests together, do their work, hand them in, then take the follow-ups there\./);
+  assert.match(en, /Come back to a zone you left only to hand a quest in on the way\./);
+  assert.match(en, /When the current hub runs dry, move on to the next one, across the sea too, by the "crossings" given: the stops on the other continent are new hubs, never drop them to stay where you are\. Among equal choices, lower-level zones first/);
+  assert.match(en, /Do not leave out stops for their worth: the addon already chose them by worth, the creatures their work kills included\. Leave a stop out only when your order can't hold it/);
   assert.match(en, /Name the next zone in the advice from "zoneOutlook"/);
 });

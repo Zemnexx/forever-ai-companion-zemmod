@@ -116,6 +116,28 @@ test('a panel an NPC opens straight away: its other quests are learned as not of
   assert.deepEqual(out.shared, [false, false]);
 });
 
+test('a list that doesn\'t show a quest the route picks up there: its pick-up, objective and hand-in are gone at once, saying why; the rest is re-sorted', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local a = { before = { IN_PLAN(r, 3851), IN_PLAN(r, 3852) } }
+    LIST("GOSSIP_SHOW", 43851, { 3851 })
+    local states = {}
+    for _, st in ipairs(r.steps) do
+      local s = st.stop and r.stops[st.stop]
+      if s and (s.q == 3851 or s.q == 3852) then states[st.stop] = tostring(st.state) .. (st.goneWhy and (":" .. st.goneWhy) or "") end
+    end
+    a.states, a.trigger = states, r.resorted and r.resorted.trigger
+    for i, st in ipairs(r.steps) do if st.stop == "p3852" then a.row = ns.RouteUI.RowSub(ns.Route:Rows()[i]) end end
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + EKKAL);
+  assert.deepEqual(out.before, [true, true]);
+  assert.equal(out.states.p3852, 'gone:notOffered');
+  assert.equal(out.states.o3852, 'gone:notOffered');
+  assert.equal(out.states.t3852, 'gone:notOffered');
+  assert.equal(out.states.p3851, 'nil', 'the one it shows stays');
+  assert.equal(out.trigger, 'not offered');
+  assert.match(out.row, /not offered by its giver/);
+});
+
 test('a panel reached from a list never counts as straight away: gossip (closed before or after), greeting, a reward panel read slowly; after the interaction, a panel straight away does', () => {
   const out = json(`
     local a = {}

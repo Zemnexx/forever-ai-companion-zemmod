@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
-import { checkPlan, validateSteer, steerExcludes, steerName, buildRouteSystem, buildRouteMessage, xpPerHour, AI_WORSE } from '../src/route.js';
+import { checkPlan, validateSteer, steerExcludes, steerName, buildRouteSystem, buildRouteMessage, xpPerHour, AI_LEFT_SHARE } from '../src/route.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
@@ -199,13 +199,15 @@ test('the owner\'s case, "avoid Blasted Lands": the AI\'s order without that zon
   assert.deepEqual(app.steer, { avoidZones: ['The Barrens'], applied: 'Avoiding The Barrens.' });
   assert.deepEqual(app.steerApplied, { ai: 12, own: 12 });
   // Without the steer, the AI's order that leaves the Barrens out (saying
-  // so) is refused: the unfiltered own is far better, and it goes back there.
+  // so) is refused: it leaves out far more than AI_LEFT_SHARE of the
+  // unfiltered own's experience, and it goes back there.
   const noBarrens = {
     steps: out.answer.filter((st) => !/^[pot]21/.test(st.stop)),
     leftOut: out.answer.filter((st) => /^[pot]21/.test(st.stop)).map((st) => ({ stop: st.stop, why: 'contested' })),
   };
   const plain = checkPlan(noBarrens, { ...plan, playerNotes: undefined });
   assert.equal(plain.xpRates.keptLocal, true);
+  assert.equal(plain.xpRates.why, 'leftOut');
   assert.ok(plain.steps.some((st) => /^[pot]21/.test(st.stop || '')), 'falls back to the Barrens');
   // With it, the AI's order without them is used.
   const steered = checkPlan({ ...noBarrens, steer: answer.steer }, plan);
@@ -226,15 +228,16 @@ test('an AI order that is refused falls back to the route\'s own order without w
     a.answer, a.leftOut = steps, leftOut
     r.ai = { state = "asking", id = "ai1" }
     ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = steps, leftOut = leftOut, steer = ${AVOID} } })
-    a.kinds, a.source, a.worse = KINDS(r), r.source, r.aiWorse or false
+    a.kinds, a.source, a.refused = KINDS(r), r.source, r.aiXp and r.aiXp.refused or false
     a.barrens = HAS(r, "^%a21")
     RESULT = ns.Json.Encode(a)`, {}, WORLD);
   assert.equal(out.source, 'local');
-  assert.ok(out.worse, 'refused: worse');
+  assert.ok(out.refused, 'refused: it leaves out Ashenvale\'s quests');
   assert.equal(out.barrens, false, 'the route\'s own order, without the Barrens');
   assert.match(out.kinds, /^pickup:p2001,.*turnin:t2003,.*pickup:p220/);
   const app = checkPlan({ steps: out.answer, leftOut: out.leftOut, steer: { avoidZones: ['The Barrens'] } }, out.payload);
   assert.equal(app.xpRates.keptLocal, true);
+  assert.equal(app.xpRates.why, 'leftOut');
   assert.ok(!app.steps.some((st) => /^[pot]21/.test(st.stop || '')), 'the app\'s fallback is the steered own order too');
   assert.ok(!app.steps.some((st) => st.kind === 'fly' && st.to === 2), 'nor its flight to the Crossroads');
 });
@@ -302,9 +305,9 @@ test('onlyZones keeps the route in those zones; avoidQuests skips quests; horizo
   assert.doesNotMatch(out.only, /fly:/);
   assert.equal(out.skipped, false);
   assert.equal(out.horizon, 30);
-  assert.equal(out.horizon2, 30);
-  assert.equal(out.payloadHorizon, 30);
-  assert.ok(out.minutes2 <= 31, String(out.minutes2));
+  // A plan under it: its length, the steer's play time at most.
+  assert.ok(out.horizon2 <= 30 && out.horizon2 - out.minutes2 >= 0 && out.horizon2 - out.minutes2 <= 1, `${out.horizon2} ${out.minutes2}`);
+  assert.equal(out.payloadHorizon, out.horizon2);
   assert.equal(out.skipped2, false);
   assert.equal(out.reason, 'left out by your steering (quest)');
 });
@@ -340,7 +343,7 @@ test('the AI\'s instructions describe the notes, the steer and its answer; the m
   const msg = buildRouteMessage({ stops: [], playerNotes: 'Avoid\u0007 *Blasted* Lands' });
   assert.match(msg, /"playerNotes":"Avoid Blasted Lands"/);
   assert.equal(typeof xpPerHour, 'function');
-  assert.equal(AI_WORSE, 0.2);
+  assert.equal(AI_LEFT_SHARE, 0.1);
 });
 
 // The owner's case of 1.29.2: "Skip quests from Field Captain Arunnel" while

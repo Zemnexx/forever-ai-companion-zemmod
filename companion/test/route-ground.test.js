@@ -593,7 +593,7 @@ test('the app\'s time model agrees with the addon\'s on ground legs, between zon
   const local = plan.localOrder.filter((st) => st.stop).map((st) => ({ stop: st.stop }));
   const withGround = checkPlan({ steps: local }, plan);
   const without = checkPlan({ steps: local }, { ...plan, travel: oldTravel });
-  assert.notEqual(withGround.xpRates.own, without.xpRates.own);
+  assert.notEqual(withGround.travelMinutes.own, without.travelMinutes.own);
   const message = buildRouteMessage(plan);
   assert.doesNotMatch(message, /"ground"/);
   assert.match(message, /"noLinkFactor":2/);

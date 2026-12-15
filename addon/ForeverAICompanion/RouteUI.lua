@@ -92,8 +92,10 @@ function RouteUI:ViewData()
   d.stale = Route:StaleText(r)
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
-  left[#left + 1] = Route.AIWorseText(r)
+  left[#left + 1] = Route.AITravelText(r)
   left[#left + 1] = Route.AIZonesText(r)
+  left[#left + 1] = Route.AILeftText(r)
+  left[#left + 1] = Route.AILateText(r)
   left[#left + 1] = Route.ChangedText(r)
   left[#left + 1] = Route.RefilledText(r)
   left[#left + 1] = Route.ChainDroppedText(r)
@@ -555,6 +557,9 @@ local function rowSub(row)
   if row.shared then parts[#parts + 1] = row.shared end
   if row.predicted then parts[#parts + 1] = row.predicted end
   if row.why then parts[#parts + 1] = row.why end
+  -- (Why a step is gone, or waits: Route:Row.)
+  if row.gone then parts[#parts + 1] = row.gone end
+  if row.wait then parts[#parts + 1] = row.wait end
   if row.addedLooked then parts[#parts + 1] = L.ROUTE_ADDED_LOOKED
   elseif row.added then parts[#parts + 1] = L.ROUTE_ADDED end
   if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end

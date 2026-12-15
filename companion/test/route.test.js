@@ -527,7 +527,9 @@ test('the plan: this continent only, within PLAN_MAX_MINUTES, MAX_STOPS and MAX_
     local r2 = PLAN(true)
     local n2 = 0
     for _ in pairs(r2.stops) do n2 = n2 + 1 end
-    a.capped = { steps = #r2.steps, stops = n2 }
+    a.capped = { steps = #r2.steps, stops = n2, whole = true }
+    -- (Whole quests: no pick-up or objective without its hand-in.)
+    for _, s in pairs(r2.stops) do if (s.kind == "pickup" or s.kind == "objective") and not r2.stops["t" .. s.q] then a.capped.whole = false end end
     RESULT = ns.Json.Encode(a)`);
   assert.deepEqual(out.max, [55, 60, 180]);
   assert.ok(out.steps <= 60, String(out.steps));
@@ -546,7 +548,9 @@ test('the plan: this continent only, within PLAN_MAX_MINUTES, MAX_STOPS and MAX_
   assert.match(out.leftOut, /Not in this route: 7 quests in Eastern Kingdoms/);
   assert.equal(out.notInRoute, out.beyond, 'the AI gets the same line');
   assert.equal(out.first, 'turnin:t2001,objective:o2002,turnin:t2002,travel:Tanaris');
-  assert.equal(out.capped.steps, 15);
+  // At most 15 steps, whole quests: one that does not fit goes whole, and the last steps may be fewer.
+  assert.ok(out.capped.steps <= 15 && out.capped.steps >= 12, String(out.capped.steps));
+  assert.equal(out.capped.whole, true);
   assert.ok(out.capped.stops <= 20, String(out.capped.stops));
 });
 
@@ -1767,7 +1771,8 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
   assert.deepEqual(out.asking, ['asking', '|cff66ccffAsking the AI...|r', '...']);
   assert.deepEqual(out.arrived, ['|cff66ccffThe AI\'s order arrived.|r', 'Plan']);
   assert.equal(out.later, false);
-  assert.equal(out.stale[0], 'Route 0/7', 'the header stays short');
+  // (The AI's order with its way worked out again: the flight to the Crossroads in it.)
+  assert.equal(out.stale[0], 'Route 0/8', 'the header stays short');
   assert.match(out.stale[1], /out of date/);
   assert.match(out.failed, /AI order not used \(The AI did not answer with a route[^)]*\.\.\.\): local order kept\./);
 });

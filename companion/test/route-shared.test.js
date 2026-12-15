@@ -353,10 +353,10 @@ test('the re-sort keeps the group\'s rule: never an objective of the group befor
 });
 
 // The AI left Krog's quest out; Tharg's is picked up and the Dragonmurk is next.
-// (Leaving a quest out costs this short plan more than AI_WORSE of its
-// experience per hour: the check is turned off, these tests are about the hint.)
+// (Leaving a quest out costs this short plan more than AI_LEFT_SHARE of its
+// experience: that check is turned off, these tests are about the hint.)
 const LEFT_OUT = `
-  ns.Route.AI_WORSE = 1
+  ns.Route.AI_LEFT_SHARE = 1
   local r = PLAN(true)
   r.ai = { state = "asking", id = "ai1" }
   ns.Route:OnResult({ id = "ai1", ok = true, data = { steps = {

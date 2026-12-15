@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
-import { checkPlan, xpPerHour, AI_WORSE } from '../src/route.js';
+import { checkPlan, xpPerHour, AI_TRAVEL_MIN, AI_TRAVEL_SHARE } from '../src/route.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
@@ -380,46 +380,48 @@ test('value: a quest in the log and the same quest to pick up differ only by the
   assert.ok(Math.abs(2400 / out.wb - 2400 / out.wa - out.pick) < 0.05, JSON.stringify(out));
 });
 
-test('the AI\'s order in the game: AI_WORSE less experience per hour and the route\'s own stays, saying so; a fair one is used', () => {
+test('the AI\'s order in the game: more travel than the route\'s own for the same stops and the route\'s own stays, saying so; a fair one is used', () => {
   const run = (locale) => json(FLIGHTS + GREEN7 + `
     -- (The poor two in the plan too, no FILL_SHARE bar: the AI's order goes back and forth to them.)
     ns.Route.FILL_SHARE = 0
     local r = PLAN(true)
     local before = KINDS(r)
     r.ai = { state = "asking", id = "ai1" }
-    -- Back and forth between the two hubs.
+    -- Back and forth between the two poor quests, at either end of Ashenvale
+    -- (the zones changed as often as the route's own; the rest added).
     local zig = {}
-    for _, q in ipairs({ 1101, 1001, 1102, 1002, 1103 }) do
-      for _, k in ipairs({ "pickup", "objective", "turnin" }) do zig[#zig + 1] = { kind = k, stop = k:sub(1, 1) .. q } end
-    end
+    for _, id in ipairs({ "p1001", "p1002", "o1001", "o1002", "t1001", "t1002" }) do zig[#zig + 1] = { kind = r.stops[id].kind, stop = id } end
     ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = zig, advice = "Zigzag." } })
-    local a = { same = KINDS(r) == before, worse = r.aiWorse, notes = ns.RouteUI:ViewData().leftOut or "", diag = ns.Route:Diagnostics().aiWorse,
-      source = r.source, state = r.ai.state }
+    local a = { same = KINDS(r) == before, travel = r.aiTravel, notes = ns.RouteUI:ViewData().leftOut or "", diag = ns.Route:Diagnostics().aiTravel,
+      source = r.source, state = r.ai.state, margin = ns.Route.TravelMargin(r.aiTravel.own) }
     -- The app said so already (its own check): the route's own stays, with the app's numbers.
     r.ai = { state = "asking", id = "ai2" }
-    ns.Route:OnResult({ id = "ai2", ok = true, model = "Test AI", data = { steps = zig, xpRates = { ai = 111, own = 222, keptLocal = true } } })
-    a.app = r.aiWorse
+    ns.Route:OnResult({ id = "ai2", ok = true, model = "Test AI", data = { steps = zig, xpRates = { ai = 111, own = 222, keptLocal = true, why = "travel" },
+      travelMinutes = { ai = 30, own = 20 } } })
+    a.app = r.aiTravel
     -- The route's own order, given back: used.
     r.ai = { state = "asking", id = "ai3" }
     local fair = {}
     for _, st in ipairs(r.steps) do if st.stop then fair[#fair + 1] = { kind = st.kind, stop = st.stop } end end
     ns.Route:OnResult({ id = "ai3", ok = true, model = "Test AI", data = { steps = fair } })
-    a.fair = { source = r.source, worse = r.aiWorse or false, rates = r.aiRates, diag = ns.Route:Diagnostics().aiRates }
+    a.fair = { source = r.source, refused = r.aiTravel.refused or false, travel = r.aiTravel, rates = r.aiRates, diag = ns.Route:Diagnostics().aiRates }
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD30 + HUBS);
   const en = run('enUS');
   assert.equal(en.same, true);
   assert.equal(en.source, 'local');
   assert.equal(en.state, 'done');
-  assert.ok(en.worse.ai < en.worse.own * 0.8, JSON.stringify(en.worse));
-  assert.match(en.notes, /The AI's order: about [\d,]+ XP\/hour; the route's own: [\d,]+; kept the route's\./);
-  assert.match(en.diag, /^AI \d+ xp\/h, route \d+ xp\/h: route's kept$/);
-  assert.deepEqual(en.app, { ai: 111, own: 222 });
+  assert.equal(en.travel.refused, true);
+  assert.ok(en.travel.ai > en.travel.own + en.margin, JSON.stringify(en.travel));
+  assert.match(en.notes, /The AI's order travelled more \(about \d+ min, the route's own \d+ for the same stops\): the route's own order is used\./);
+  assert.match(en.diag, /^AI [\d.]+ min, route's own [\d.]+ min for the same stops \(margin [\d.]+\): route's own used$/);
+  assert.deepEqual(en.app, { ai: 30, own: 20, refused: true });
   assert.equal(en.fair.source, 'ai');
-  assert.equal(en.fair.worse, false);
+  assert.equal(en.fair.refused, false);
+  assert.equal(en.fair.travel.ai, en.fair.travel.own);
   assert.equal(en.fair.rates.ai, en.fair.rates.own);
   assert.match(en.fair.diag, /^AI \d+ xp\/h, route \d+ xp\/h$/);
   const es = run('esES');
-  assert.match(es.notes, /El orden de la IA: unos [\d.]+ PX\/hora; el de la ruta: [\d.]+; se mantiene el de la ruta\./);
+  assert.match(es.notes, /El orden de la IA viajaba más \(unos \d+ min, el de la ruta \d+ para las mismas paradas\): se usa el orden de la ruta\./);
 });
 
 // The app's side: two hubs 6,000 yd apart, two quests at each.
@@ -427,13 +429,13 @@ const TRAVEL = {
   yardsPerSecond: 7, flightYardsPerSecond: 30, flightFixedMinutes: 1, roadFactor: 1.2, flyMinYards: 1500, flyCut: 1 / 3,
   flyCutSameZone: 0.5, hearthMinutes: 1, unplacedMinutes: 5,
 };
-const HUB_PLAN = () => {
+const HUB_PLAN = (zone2 = 'The Barrens') => {
   const at = (zone, wx) => ({ zone, c: 1, wx, wy: 0 });
   const quest = (q, wx, zone) => [
     { id: `p${q}`, kind: 'pickup', quest: q, title: `Q${q}`, xp: 2000, minutes: 0.5, ...at(zone, wx) },
     { id: `t${q}`, kind: 'turnin', quest: q, title: `Q${q}`, xp: 2000, minutes: 0.5, ...at(zone, wx + 10) },
   ];
-  const stops = [...quest(1, 100, 'Ashenvale'), ...quest(2, 120, 'Ashenvale'), ...quest(3, 6000, 'The Barrens'), ...quest(4, 6020, 'The Barrens')];
+  const stops = [...quest(1, 100, 'Ashenvale'), ...quest(2, 120, 'Ashenvale'), ...quest(3, 6000, zone2), ...quest(4, 6020, zone2)];
   return {
     at: at('Ashenvale', 0), stops, flights: [], horizonMinutes: 120, travel: TRAVEL,
     localOrder: stops.map((s) => ({ kind: s.kind, stop: s.id })),
@@ -441,17 +443,22 @@ const HUB_PLAN = () => {
 };
 const order = (r) => r.steps.map((s) => s.stop || s.kind).join(',');
 
-test('the AI\'s order in the app: AI_WORSE less experience per hour and the addon\'s own order goes back, marked; a fair one passes', () => {
-  assert.equal(AI_WORSE, 0.2);
-  const plan = HUB_PLAN();
+test('the AI\'s order in the app: more travel than the addon\'s own for the same stops and the addon\'s own order goes back, marked; a fair one passes', () => {
+  assert.equal(AI_TRAVEL_MIN, 2);
+  assert.equal(AI_TRAVEL_SHARE, 0.1);
+  // (Both hubs in one zone: the zone changes are the same, the travel is not.)
+  const plan = HUB_PLAN('Ashenvale');
   const zig = checkPlan({ steps: ['p1', 't1', 'p3', 't3', 'p2', 't2', 'p4', 't4'].map((stop) => ({ stop, why: 'Because.' })), advice: 'Zigzag.' }, plan);
   assert.equal(zig.xpRates.keptLocal, true);
-  assert.ok(zig.xpRates.ai < zig.xpRates.own * 0.8, JSON.stringify(zig.xpRates));
+  assert.equal(zig.xpRates.why, 'travel');
+  // About 6,000 yd more at 7 yd/s, x1.2: some 17 minutes more than the addon's own 17.
+  assert.ok(zig.travelMinutes.ai > zig.travelMinutes.own + Math.max(2, zig.travelMinutes.own * 0.1), JSON.stringify(zig.travelMinutes));
   assert.equal(order(zig), 'p1,t1,p2,t2,p3,t3,p4,t4');
-  assert.ok(zig.dropped.some((d) => d.why === 'AI order worse: the route\'s own kept'));
-  // Within one hub, another order: about the same, used.
+  assert.ok(zig.dropped.some((d) => d.why === 'AI order travels more: the route\'s own kept'));
+  // Within one hub, another order: about the same travel, used.
   const fair = checkPlan({ steps: ['p2', 'p1', 't1', 't2', 'p3', 'p4', 't4', 't3'].map((stop) => ({ stop })) }, plan);
   assert.equal(fair.xpRates.keptLocal, undefined);
+  assert.ok(fair.travelMinutes.ai - fair.travelMinutes.own < 1, JSON.stringify(fair.travelMinutes));
   assert.equal(order(fair), 'p2,p1,t1,t2,p3,p4,t4,t3');
   // The rates by the addon's model: the local order's walk is about 6,000 yd at 7 yd/s, x1.2.
   const stops = new Map(plan.stops.map((s) => [s.id, s]));
