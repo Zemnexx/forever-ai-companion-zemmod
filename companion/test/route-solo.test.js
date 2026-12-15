@@ -7,8 +7,11 @@
 // a dungeon quest's objectives the character standing in that dungeon), and
 // worth the plan's experience per minute, an elite's work taking
 // Route.ELITE_WORK times as long. A complete quest is handed in whatever its
-// kind. The option "Group, elite, dungeon and raid quests" is gone. Each zone
-// map is 4000 yd across: one map unit is 40 yd.
+// kind. The option "Group, elite, dungeon and raid quests" is gone. The game
+// knows a quest's tag only while the quest is in its cache: every tag it
+// reports is kept (QuestHelp.QuestTag), and an elite or group quest the plan
+// took for a normal one goes once its tag shows (Route:OfferShown,
+// Route:LeaveOutHard). Each zone map is 4000 yd across: one map unit is 40 yd.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -325,4 +328,205 @@ test('the AI is told which quests are on the way and why; the request marks them
   assert.match(sys, /Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon"\. A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it/);
   assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a dungeon quest\), "above" \(.*\) or "rare"/);
   assert.match(sys, /raid and pvp: never planned/);
+});
+
+// Elite and group quests the plan took for normal ones. By the character
+// (30, 50), the game knowing no tag when the plan is made:
+//   3601 Ley of the Land (31, 1 above): elite;
+//   3603 Ley Lines (31): its follow-up, predicted after its hand-in;
+//   3602 Hold the Line (30): a group tag (tagID 1);
+//   3604 Old Watch (26, 4 below): elite, easy.
+// QUEST_ID: the quest of the offer window (GetQuestID).
+const LEY = `
+  QUEST(3601, "Ley of the Land", 31, 32, 52, 36, 52, 8)
+  QUEST(3603, "Ley Lines", 31, 32, 52, 36, 54, 8)
+  QUESTS[3603].preQuestSingle = { 3601 }
+  QUEST(3602, "Hold the Line", 30, 32, 48, 36, 48, 8)
+  QUEST(3604, "Old Watch", 26, 31, 52, 35, 52, 8)
+  QUEST_ID = 0
+  GetQuestID = function() return QUEST_ID end
+  function STATE(r, id) for _, st in ipairs(r.steps) do if st.stop == id then return tostring(st.state) .. (st.goneWhy and (":" .. st.goneWhy) or "") end end return "absent" end
+  function ROW(r, id) for i, st in ipairs(r.steps) do if st.stop == id then return ns.RouteUI.RowSub(ns.Route:Rows()[i]) end end end
+  function SINCE(n) local out = {} for i = n + 1, #PRINTED do out[#out + 1] = PRINTED[i] end return out end
+`;
+
+test('quest tags the game reported are kept account-wide: Kind uses one when the game says nothing; the offer window, a giver\'s list and the quest log keep them; a quest in the log the game reads untagged loses its record', () => {
+  const out = json(`
+    local QH, a = ns.QuestHelp, {}
+    -- Read with the quest in the game's cache, then the cache is gone.
+    TAGS[3601] = { tagID = 0, isElite = true }
+    a.read = QH.Kind(3601)
+    TAGS[3601] = nil
+    a.kept = QH.Kind(3601)
+    local rec = ns.db.questTag[3601]
+    a.rec = { rec.elite, rec.kind or false, rec.at == time() }
+    TAGS[3602] = { tagID = 1 }
+    QH.Kind(3602)
+    TAGS[3602] = nil
+    a.group = QH.Kind(3602)
+    -- The offer window, a giver's list and the quest log.
+    TAGS[3604] = { tagID = 0, isElite = true }
+    QUEST_ID = 3604
+    FIRE("QUEST_DETAIL")
+    FIRE("QUEST_FINISHED")
+    TAGS[3604] = nil
+    C_GossipInfo = { GetAvailableQuests = function() return { { questID = 3605 } } end, GetActiveQuests = function() return {} end }
+    TAGS[3605] = { tagID = 81 }
+    FIRE("GOSSIP_SHOW")
+    FIRE("GOSSIP_CLOSED")
+    TAGS[3605] = nil
+    TAGS[3606] = { tagID = 1 }
+    ACCEPT(3606, "Group Work", 30)
+    TAGS[3606] = nil
+    a.seen = { QH.Kind(3604), QH.Kind(3605), QH.Kind(3606) }
+    a.line = ns.Route:Diagnostics().questTags
+    -- In the log the game knows the quest: no tag read there is none.
+    a.inLog = QH.Kind(3606, nil, { xp = 900 }) or false
+    a.gone = ns.db.questTag[3606] == nil
+    a.after = ns.Route:Diagnostics().questTags
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + LEY);
+  assert.equal(out.read, 'elite');
+  assert.equal(out.kept, 'elite', 'the game says nothing now: the tag it reported');
+  assert.deepEqual(out.rec, [true, false, true]);
+  assert.equal(out.group, 'group');
+  assert.deepEqual(out.seen, ['elite', 'dungeon', 'group'], 'from the offer window, a giver\'s list, the quest log');
+  assert.equal(out.line, '5 from the game (account), 4 elite or group');
+  assert.equal(out.inLog, false);
+  assert.equal(out.gone, true);
+  assert.equal(out.after, '4 from the game (account), 3 elite or group');
+  // At most TAGS_KEPT: the one seen longest ago goes (a tag read again is kept longer).
+  const cap = json(`
+    ns.QuestHelp.TAGS_KEPT = 2
+    for _, id in ipairs({ 3601, 3602, 3601, 3604 }) do
+      NOW = NOW + 10
+      TAGS[id] = { tagID = 0, isElite = true }
+      ns.QuestHelp.QuestTag(id)
+    end
+    local ids = {}
+    for id in pairs(ns.db.questTag) do ids[#ids + 1] = id end
+    table.sort(ids)
+    RESULT = ns.Json.Encode(ids)`, {}, WORLD + LEY);
+  assert.deepEqual(cap, [3601, 3604]);
+});
+
+test('an elite or group quest the plan took for a normal one, once in the log: its steps still to do are gone, saying why, with a line in the chat, in both languages', () => {
+  const run = (locale) => json(`
+    local r = PLAN(true)
+    local a = { before = { IN_PLAN(r, 3601), IN_PLAN(r, 3602), r.stops.p3603.predicted }, way = r.stops.o3601.onWay or false }
+    TAGS[3601] = { tagID = 0, isElite = true }
+    TAGS[3602] = { tagID = 1 }
+    local n = #PRINTED
+    ACCEPT(3601, "Ley of the Land", 31)
+    ACCEPT(3602, "Hold the Line", 30)
+    a.states = { STATE(r, "p3601"), STATE(r, "o3601"), STATE(r, "t3601"), STATE(r, "p3602"), STATE(r, "o3602"), STATE(r, "t3602"),
+      STATE(r, "p3603") }
+    a.rows = { ROW(r, "o3601"), ROW(r, "t3602"), ROW(r, "o3603") }
+    a.chat = SINCE(n)
+    -- The next updates of the log: nothing more.
+    n = #PRINTED
+    FIRE("QUEST_LOG_UPDATE")
+    a.again = #SINCE(n)
+    a.todo = {}
+    for _, st in ipairs(r.steps) do if not st.state then a.todo[#a.todo + 1] = st.stop or st.kind end end
+    a.line = ns.Route:Diagnostics().questTags
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + LEY);
+  const en = run('enUS');
+  assert.deepEqual(en.before, [true, true, true], 'planned as normal quests (the game knew no tag), with the follow-up');
+  assert.equal(en.way, false);
+  assert.deepEqual(en.states, ['done', 'gone:elite', 'gone:elite', 'done', 'gone:group', 'gone:group', 'gone:openerOut']);
+  assert.match(en.rows[0], /elite: not easy at your level \(\+1\)$/);
+  assert.match(en.rows[1], /group quest: not easy at your level \(\+0\)$/);
+  assert.match(en.rows[2], /the quest that opens it is left out of the route$/);
+  assert.deepEqual(en.chat, ['|cff66ccffForever AI:|r Route: Ley of the Land is an elite quest (+1): left out of the route.',
+    '|cff66ccffForever AI:|r Route: Hold the Line is a group quest (+0): left out of the route.']);
+  assert.equal(en.again, 0);
+  assert.ok(!en.todo.some((id) => /^[pot]360[123]$/.test(id)), en.todo.join());
+  assert.ok(en.todo.includes('o3604'), 'the rest of the plan stays');
+  assert.equal(en.line, '2 from the game (account), 2 elite or group; left out of this plan: 3601 elite +1 in the log, 3602 group +0 in the log');
+  const es = run('esES');
+  assert.match(es.rows[0], /de élite: no es fácil a tu nivel \(\+1\)$/);
+  assert.match(es.rows[1], /de grupo: no es fácil a tu nivel \(\+0\)$/);
+  assert.match(es.rows[2], /la misión que la abre queda fuera de la ruta$/);
+  assert.deepEqual(es.chat, ['|cff66ccffForever AI:|r Ruta: Ley of the Land es una misión de élite (+1): fuera de la ruta.',
+    '|cff66ccffForever AI:|r Ruta: Hold the Line es una misión de grupo (+0): fuera de la ruta.']);
+});
+
+test('the quest offer window: an elite pick-up of the route not easy at your level goes before it is accepted, with its work, saying why, with a line in the chat; a normal one stays; the next plan leaves it out by the kept tag', () => {
+  const run = (locale) => json(`
+    local r = PLAN(true)
+    local a = {}
+    local n = #PRINTED
+    -- A normal quest offered: nothing changes.
+    QUEST_ID = 3602
+    FIRE("QUEST_DETAIL")
+    FIRE("QUEST_FINISHED")
+    a.normal = { STATE(r, "p3602"), #SINCE(n) }
+    -- Ley of the Land: the game tags it elite in the offer window.
+    TAGS[3601] = { tagID = 0, isElite = true }
+    QUEST_ID = 3601
+    FIRE("QUEST_DETAIL")
+    a.states = { STATE(r, "p3601"), STATE(r, "o3601"), STATE(r, "t3601"), STATE(r, "p3603"), STATE(r, "o3603"), STATE(r, "t3603") }
+    a.trigger = r.resorted and r.resorted.trigger
+    a.chat = SINCE(n)
+    a.row = ROW(r, "p3601")
+    -- Accepted all the same: nothing more.
+    FIRE("QUEST_FINISHED")
+    n = #PRINTED
+    ACCEPT(3601, "Ley of the Land", 31)
+    a.accepted = { STATE(r, "p3601"), STATE(r, "o3601"), #SINCE(n) }
+    a.line = ns.Route:Diagnostics().questTags
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + LEY);
+  const en = run('enUS');
+  assert.deepEqual(en.normal, ['nil', 0]);
+  assert.deepEqual(en.states, ['gone:elite', 'gone:elite', 'gone:elite', 'gone:openerOut', 'gone:openerOut', 'gone:openerOut'],
+    'with its follow-up, predicted after its hand-in');
+  assert.equal(en.trigger, 'elite');
+  assert.deepEqual(en.chat, ['|cff66ccffForever AI:|r Route: Ley of the Land is an elite quest (+1): left out of the route.']);
+  assert.match(en.row, /elite: not easy at your level \(\+1\)$/);
+  assert.deepEqual(en.accepted, ['gone:elite', 'gone:elite', 0]);
+  assert.match(en.line, /; left out of this plan: 3601 elite \+1 at the offer window$/);
+  const es = run('esES');
+  assert.deepEqual(es.chat, ['|cff66ccffForever AI:|r Ruta: Ley of the Land es una misión de élite (+1): fuera de la ruta.']);
+  assert.match(es.row, /de élite: no es fácil a tu nivel \(\+1\)$/);
+  // The game's cache empty again (a new client build): the next plan leaves it out by the tag kept.
+  const next = json(`
+    TAGS[3601] = { tagID = 0, isElite = true }
+    QUEST_ID = 3601
+    FIRE("QUEST_DETAIL")
+    FIRE("QUEST_FINISHED")
+    TAGS[3601] = nil
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ inPlan = IN_PLAN(r, 3601), elite = r.excluded.elite or 0, why = ns.Route:RouteReason(r, 3601, 1) })`, {}, WORLD + LEY);
+  assert.deepEqual(next, { inPlan: false, elite: 1, why: 'elite and not easy (1 level above you, needs 4)' });
+});
+
+test('an easy elite (4 or more levels below) is unaffected, at the offer window and in the log; the rule goes by the game\'s tag and the game\'s level', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local a = { before = IN_PLAN(r, 3604) }
+    local n = #PRINTED
+    TAGS[3604] = { tagID = 0, isElite = true }
+    QUEST_ID = 3604
+    FIRE("QUEST_DETAIL")
+    FIRE("QUEST_FINISHED")
+    a.offer = { STATE(r, "p3604"), STATE(r, "o3604"), STATE(r, "t3604") }
+    ACCEPT(3604, "Old Watch", 26)
+    a.log = { STATE(r, "p3604"), STATE(r, "o3604"), STATE(r, "t3604") }
+    a.chat = #SINCE(n)
+    -- The rule itself: the kind and the levels above the character, or nil.
+    local function hard(id, lvl) local k, rel = ns.Route.HardTag(id, lvl) return tostring(k) .. " " .. tostring(rel) end
+    TAGS[3601], TAGS[3602] = { tagID = 0, isElite = true }, { tagID = 1 }
+    TAGS[3605], TAGS[3607], TAGS[3608] = { tagID = 81, isElite = true }, { tagID = 0, isElite = true }, { tagID = 1 }
+    a.rule = { hard(3601), hard(3602), hard(3605, 30), hard(3607, 27), hard(3608, 26), hard(3609, 31) }
+    -- The game's level (QuestHelp.NoteLevel) over Questie's: 27 for Old Watch, 3 below.
+    ns.QuestHelp.NoteLevel(3604, 27)
+    a.gameLevel = hard(3604)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + LEY);
+  assert.equal(out.before, true);
+  assert.deepEqual(out.offer, ['nil', 'nil', 'nil']);
+  assert.deepEqual(out.log, ['done', 'nil', 'nil']);
+  assert.equal(out.chat, 0);
+  assert.deepEqual(out.rule, ['elite 1', 'group 0', 'nil nil', 'elite -3', 'nil nil', 'nil nil'],
+    '+1, 0: not easy; a dungeon tag: not this rule; 3 below: not easy; 4 below: easy; no tag: nothing');
+  assert.equal(out.gameLevel, 'elite -3');
 });

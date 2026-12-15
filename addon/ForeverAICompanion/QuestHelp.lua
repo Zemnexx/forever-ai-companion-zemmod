@@ -281,6 +281,8 @@ local function questLog()
   local function add(id, title, header)
     if not id then return end
     local e = { title = title, zone = header, dest = destination(id) }
+    -- (The game knows the tag of a quest in the log: kept, QuestHelp.QuestTag.)
+    if QuestHelp.QuestTag then QuestHelp.QuestTag(id, true) end
     if C_QuestLog and C_QuestLog.GetDistanceSqToQuest then
       local ok, distSq, onContinent = pcall(C_QuestLog.GetDistanceSqToQuest, id)
       if ok and num(distSq) and onContinent then e.dist = sqrt(distSq) end
@@ -1983,6 +1985,101 @@ function QuestHelp.LearnedXpAll()
   return xpStore(false) or {}
 end
 
+-- Quest tags as the game reported them ----------------------------------------------------
+-- The game knows a quest's tag (elite, group, dungeon...) only while the
+-- quest's data is in its cache: in the log, or seen at a quest giver
+-- lately. After a new client build the cache starts empty, and a quest
+-- not in the log reads as having no tag, an elite one too (Ley of the
+-- Land, planned as a normal quest). Every tag the game reports (a read by
+-- QuestHelp.Kind, the quest log, the quest offer window, a giver's list)
+-- is kept account-wide (ns.db.questTag = { [id] = { elite, kind (the
+-- route's: "group", "dungeon", "raid", "pvp" or nil), at } }), and used
+-- when the game says nothing. A quest in the log the game reads as having
+-- no tag loses its record: the game knows the quests in the log. TAGS_KEPT
+-- at most: the ones seen longest ago go.
+QuestHelp.TAGS_KEPT = 5000
+local tagsCounted, tagsCountedIn
+
+local function tagStore(create)
+  local db = ns.db
+  if type(db) ~= "table" then return nil end
+  if type(db.questTag) ~= "table" then
+    if not create then return nil end
+    db.questTag = {}
+  end
+  return db.questTag
+end
+
+local function tagCount(store)
+  if tagsCountedIn ~= store then
+    tagsCounted, tagsCountedIn = 0, store
+    for _, rec in pairs(store) do if type(rec) == "table" then tagsCounted = tagsCounted + 1 end end
+  end
+  return tagsCounted
+end
+
+-- Keeps tag (C_QuestLog.GetQuestTagInfo's table) for quest id. Returns the record.
+local function keepTag(id, tag)
+  local store = tagStore(true)
+  if not store then return nil end
+  local elite, kind = tag.isElite and true or false, TAG_KIND[tag.tagID]
+  local had = store[id]
+  if type(had) == "table" then
+    had.elite, had.kind, had.at = elite, kind, clock()
+    return had
+  end
+  tagCount(store)
+  tagsCounted = tagsCounted + 1
+  store[id] = { elite = elite, kind = kind, at = clock() }
+  local rec = store[id]
+  if tagsCounted > QuestHelp.TAGS_KEPT then
+    local all = {}
+    for q, r in pairs(store) do
+      if type(r) == "table" then all[#all + 1] = { q = q, at = num(r.at) or 0 } else store[q] = nil end
+    end
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.q < b.q end)
+    for i = 1, #all - QuestHelp.TAGS_KEPT do store[all[i].q] = nil end
+    tagsCountedIn = nil
+  end
+  return rec
+end
+
+-- Quest id's tag: the game's, read now and kept, else the one the game
+-- reported before; { elite, kind, at } or nil. inLog: the quest is in the
+-- log, where the game knows it: no tag read there is no tag (the record
+-- goes).
+function QuestHelp.QuestTag(id, inLog)
+  id = num(id)
+  if not id or id <= 0 then return nil end
+  local answered = false
+  if C_QuestLog and C_QuestLog.GetQuestTagInfo then
+    local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)
+    if ok and type(tag) == "table" then return keepTag(id, tag) end
+    answered = ok
+  end
+  local store = tagStore(false)
+  local rec = store and store[id]
+  if type(rec) ~= "table" then return nil end
+  if answered and inLog then
+    store[id] = nil
+    if tagsCountedIn == store then tagsCounted = tagsCounted - 1 end
+    return nil
+  end
+  return rec
+end
+
+-- For the diagnostics: how many tags the game reported are kept, and how
+-- many of them are elite or group.
+function QuestHelp.TagsKnown()
+  local store = tagStore(false)
+  if not store then return 0, 0 end
+  local hard = 0
+  for _, rec in pairs(store) do
+    if type(rec) == "table" and (rec.kind == "group" or (rec.elite and not rec.kind)) then hard = hard + 1 end
+  end
+  return tagCount(store), hard
+end
+
 -- The quest window offering a quest (QUEST_DETAIL) shows what it gives:
 -- learned at once (QuestHelp.NoteXp).
 local function noteWindowXp()
@@ -1990,6 +2087,24 @@ local function noteWindowXp()
   local okId, id = pcall(GetQuestID)
   local okXp, xp = pcall(GetRewardXP)
   if okId and okXp then QuestHelp.NoteXp(id, xp) end
+end
+
+-- The quest window offering a quest (QUEST_DETAIL): the game has the
+-- quest's data then, its tag too (kept: QuestHelp.QuestTag), and the route
+-- leaves out at once a pick-up of its own that the tag shows it would never
+-- have planned (Route:OfferShown), before the player accepts it on the
+-- route's word.
+local function noteWindowTag()
+  if not GetQuestID then return end
+  local ok, id = pcall(GetQuestID)
+  id = ok and num(id) or nil
+  if not id or id <= 0 then return end
+  QuestHelp.QuestTag(id)
+  local R = ns.Route
+  if type(R) == "table" and type(R.OfferShown) == "function" then
+    local okRoute, err = pcall(R.OfferShown, R, id)
+    if not okRoute then QuestHelp.lastError = tostring(err) end
+  end
 end
 
 -- The record that quest `id`'s giver did not offer it, while it still
@@ -2107,7 +2222,8 @@ end
 -- A quest giver's window is open (GOSSIP_SHOW, QUEST_GREETING: the event,
 -- nil to read both): the quests it offers or takes back that come round
 -- again are noted (QuestHelp.Repeatable), the levels it shows are kept
--- (QuestHelp.NoteLevel), and the quests it does not offer are learned
+-- (QuestHelp.NoteLevel), so are the tags the game knows for them
+-- (QuestHelp.QuestTag), and the quests it does not offer are learned
 -- (QuestHelp:LearnNotOffered) when the window's list could be read whole.
 -- Returns how many repeatable quests were new.
 function QuestHelp:NoteOffered(event)
@@ -2116,6 +2232,8 @@ function QuestHelp:NoteOffered(event)
   local function note(id, repeatable, frequency, level)
     if num(id) then offered[id] = true end
     if num(id) and num(level) then QuestHelp.NoteLevel(id, level) end
+    -- (The game may know the quest's tag here: kept, QuestHelp.QuestTag.)
+    if num(id) then QuestHelp.QuestTag(id) end
     local as = recurring(frequency) or (repeatable == true and "repeatable") or nil
     if not (num(id) and id > 0) or not as then return end
     local store = seenStore(true)
@@ -2208,8 +2326,12 @@ function QuestHelp:OnWindow(event)
     if self.panelOpen then self.panelOpen, self.panelClosedAt = false, nowSeconds() end
     return
   end
-  -- A quest panel. (The one offering a quest shows what it gives: learned.)
-  if event == "QUEST_DETAIL" then noteWindowXp() end
+  -- A quest panel. (The one offering a quest shows what it gives and its
+  -- tag: learned, and a pick-up of the route its tag rules out goes.)
+  if event == "QUEST_DETAIL" then
+    noteWindowXp()
+    noteWindowTag()
+  end
   local guid = windowGuid()
   if not guid then return end
   local direct
@@ -2669,7 +2791,8 @@ end
 -- whatever else it is; a repeatable quest's first time is "repeatable" with
 -- the route's option "Skip repeatable quests" on, else no kind of its own;
 -- inLog: { frequency, xp } for a quest in the log), then the game's quest
--- tag (it knows the quests in the log, and may know others), then a
+-- tag (it knows the quests in the log, and may know others; when it says
+-- nothing, the tag it reported before: QuestHelp.QuestTag), then a
 -- battleground's quest (pvp), then the tag's elite flag and the quest log's
 -- suggested group size, then Questie's own checks when Questie is loaded,
 -- then its creatures to kill: an elite one makes it an elite quest
@@ -2679,12 +2802,10 @@ function QuestHelp.Kind(id, suggestedGroup, inLog)
   if as == "daily" or as == "weekly" or as == "repeat" then return as end
   if as == "first time" and QuestHelp.SkipRepeatables() then return "repeatable" end
   local elite = false
-  if C_QuestLog and C_QuestLog.GetQuestTagInfo then
-    local ok, tag = pcall(C_QuestLog.GetQuestTagInfo, id)
-    if ok and type(tag) == "table" then
-      if TAG_KIND[tag.tagID] then return TAG_KIND[tag.tagID] end
-      elite = tag.isElite and true or false
-    end
+  local tag = QuestHelp.QuestTag(id, inLog ~= nil)
+  if tag then
+    if tag.kind then return tag.kind end
+    elite = tag.elite and true or false
   end
   if num(id) and inBattleground(id) then return "pvp" end
   if elite then return "elite" end

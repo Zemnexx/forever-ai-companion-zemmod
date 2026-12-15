@@ -1094,6 +1094,23 @@ function Route.QuestXpText(factors)
   return string.format("%d learned (account); factors: %s", n, table.concat(parts, ", "))
 end
 
+-- "40 from the game (account), 3 elite or group; left out of this plan:
+-- 91685 group +1 at the offer window" (QuestHelp.QuestTag, Route.LeaveOut)
+-- for the diagnostics.
+function Route.QuestTagsText(r)
+  local QH = ns.QuestHelp
+  local n, hard = 0, 0
+  if QH and QH.TagsKnown then n, hard = QH.TagsKnown() end
+  local text = string.format("%d from the game (account), %d elite or group", n, hard)
+  local left = {}
+  for _, h in ipairs(type(r) == "table" and type(r.hardLeft) == "table" and r.hardLeft or {}) do
+    left[#left + 1] = string.format("%s %s %+d %s", tostring(h.q), tostring(h.kind), num(h.rel) or 0,
+      h.at == "offer" and "at the offer window" or "in the log")
+  end
+  if #left > 0 then text = text .. "; left out of this plan: " .. table.concat(left, ", ") end
+  return text
+end
+
 function Route.Difficulty(rel)
   rel = num(rel) or 0
   if rel <= 0 then return Route.DIFFICULTY[0] end
@@ -8247,8 +8264,10 @@ function Route:Check()
     end
   end
   -- (Failed, no longer complete, a delivery not complete: Route:CheckLog,
-  -- with what was just checked off.)
+  -- with what was just checked off; an elite or group quest the plan took
+  -- for a normal one: Route:LeaveOutHard.)
   local reorder = self:CheckLog(r, log)
+  local hard = self:LeaveOutHard(r, log)
   if #doneNow > 0 then
     -- Each quest step checked off is timed for the calibration (Route.TimeCheckOff).
     local firstQuest = true
@@ -8263,7 +8282,7 @@ function Route:Check()
     self:MarkActive()
     -- A quest step done ahead of the current one (which is still to do): the
     -- player went another way, so the rest is ordered again from here.
-    if ahead and curStep and not curStep.state then self:Resort("out of order"); reorder = false end
+    if ahead and curStep and not curStep.state then self:Resort("out of order"); reorder, hard = false, false end
     self:UpdateWaypoint()
     for _, st in ipairs(doneNow) do
       -- The route's own check-off of a hand-in: a look at what it made available.
@@ -8273,8 +8292,8 @@ function Route:Check()
     end
     self:Changed()
   end
-  if reorder then
-    if not self:Resort("quest log") then
+  if reorder or hard then
+    if not self:Resort(hard and "elite" or "quest log") then
       self:UpdateWaypoint()
       self:Changed()
     end
@@ -8439,13 +8458,41 @@ function Route:Unskip(i)
   return true
 end
 
+-- A line in the chat.
+local function say(msg)
+  if print then pcall(print, "|cff66ccffForever AI:|r " .. msg) end
+end
+
+-- The steps still to do of the quests in `out` ({ [quest id] = why }) are
+-- gone, saying why (st.goneWhy), and so are those of the follow-ups
+-- predicted after their hand-ins (follow: why, "opener" when not given;
+-- they open only after it). rel: { [quest id] = levels above the
+-- character }, kept with the steps (st.goneRel) for the reason's text, or nil.
+function Route.DropQuests(r, out, rel, follow)
+  local more = true
+  while more do
+    more = false
+    for _, s in pairs(r.stops) do
+      if s.kind == "pickup" and s.predicted and not out[s.q] then
+        local opener = s.afterTurnin and r.stops[s.afterTurnin]
+        if opener and out[opener.q] then out[s.q] = follow or "opener"; more = true end
+      end
+    end
+  end
+  local at = now()
+  for _, st in ipairs(r.steps) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    if s and out[s.q] then st.state, st.goneWhy, st.goneAt, st.goneRel = "gone", out[s.q], at, rel and rel[s.q] or nil end
+  end
+end
+
 -- Givers that don't offer -----------------------------------------------------------------
 -- A quest giver's window that does not list a quest the route has to pick
 -- up there (QuestHelp:LearnNotOffered records it for later plans): its
 -- pick-up still to do, its objective and hand-in, are gone (st.goneWhy
 -- "notOffered"), and so are the follow-ups predicted after its hand-in
--- ("opener"); then the rest is re-sorted. ids: the quests just recorded ({
--- id, ... }). Returns whether the route changed.
+-- ("opener": Route.DropQuests); then the rest is re-sorted. ids: the
+-- quests just recorded ({ id, ... }). Returns whether the route changed.
 function Route:NotOffered(ids)
   local r = self:Current()
   if not (r and type(ids) == "table") then return false end
@@ -8457,26 +8504,107 @@ function Route:NotOffered(ids)
     end
   end
   if not next(out) then return false end
-  -- (Its follow-ups: they open only after its hand-in.)
-  local more = true
-  while more do
-    more = false
-    for _, s in pairs(r.stops) do
-      if s.kind == "pickup" and s.predicted and not out[s.q] then
-        local opener = s.afterTurnin and r.stops[s.afterTurnin]
-        if opener and out[opener.q] then out[s.q] = "opener"; more = true end
-      end
-    end
-  end
-  local at = now()
-  for _, st in ipairs(r.steps) do
-    local s = not st.state and st.stop and r.stops[st.stop]
-    if s and out[s.q] then st.state, st.goneWhy, st.goneAt = "gone", out[s.q], at end
-  end
+  Route.DropQuests(r, out)
   if not self:Resort("not offered") then
     self:UpdateWaypoint()
     self:Changed()
   end
+  return true
+end
+
+-- Elite and group quests the plan took for normal ones ------------------------------------
+-- The game knows a quest's tag only while the quest's data is in its cache
+-- (QuestHelp.QuestTag keeps every tag it reports): with a fresh cache (a
+-- new client build), an elite quest not in the log was planned as a normal
+-- one. The plan would never have taken one that is not easy (Route.KindRule:
+-- fewer than ELITE_EASY_BELOW levels below the character), so once its tag
+-- shows, it goes:
+--   * at the quest offer window (QUEST_DETAIL, Route:OfferShown), before
+--     the player accepts it on the route's word: its pick-up still to do,
+--     its objective and hand-in;
+--   * once it is in the log (Route:LeaveOutHard, from Route:Check), not
+--     complete: its steps still to do (a complete quest is handed in,
+--     whatever its kind).
+-- With the follow-ups predicted after its hand-in (Route.DropQuests:
+-- "openerOut"), saying why (st.goneWhy "elite" or "group", st.goneRel its
+-- levels), a line in the chat, and the rest re-sorted. Easy ones keep the
+-- on-the-way rule they were planned by, and so does a quest in the log
+-- above the level limit. Each is listed for the diagnostics (r.hardLeft:
+-- { q, kind, rel, at = "offer" or "log" }).
+
+-- Quest id's tag (QuestHelp.QuestTag: the game's now, else the one it
+-- reported before; inLog: the quest is in the log) says it is an elite or
+-- group quest that is not easy at the character's level (the quest's level
+-- the game's, QuestHelp.QuestLevel, else lvl): its kind ("elite", "group")
+-- and its levels above the character; nil otherwise, or when either level
+-- is unknown.
+function Route.HardTag(id, lvl, inLog)
+  local QH = ns.QuestHelp
+  local tag = QH and QH.QuestTag and QH.QuestTag(id, inLog)
+  if type(tag) ~= "table" then return nil end
+  local kind = (tag.kind == "group" and "group") or (not tag.kind and tag.elite and "elite") or nil
+  if not kind then return nil end
+  local qlevel = (QH.QuestLevel and QH.QuestLevel(id)) or num(lvl)
+  local plevel = num(safe(UnitLevel, "player"))
+  if not (qlevel and qlevel > 0 and plevel) then return nil end
+  local _, _, notEasy = kindRule(kind, qlevel, plevel)
+  if not notEasy then return nil end
+  return kind, qlevel - plevel
+end
+
+-- Leaves the quests in `hard` ({ { q, kind, rel, title } }) out of plan r
+-- (at: "offer" or "log"): their steps still to do gone (Route.DropQuests),
+-- a line in the chat for each, listed in r.hardLeft (HARD_KEPT at most).
+Route.HARD_KEPT = 10
+function Route.LeaveOut(r, hard, at)
+  local out, rel = {}, {}
+  r.hardLeft = r.hardLeft or {}
+  for _, h in ipairs(hard) do
+    out[h.q], rel[h.q] = h.kind, h.rel
+    say(string.format(h.kind == "group" and L.ROUTE_HARD_GROUP_NOTE or L.ROUTE_HARD_ELITE_NOTE, tostring(h.title or ("#" .. h.q)), h.rel))
+    if #r.hardLeft < Route.HARD_KEPT then r.hardLeft[#r.hardLeft + 1] = { q = h.q, kind = h.kind, rel = h.rel, at = at } end
+  end
+  Route.DropQuests(r, out, rel, "openerOut")
+end
+
+-- The quest offer window shows quest id (QuestHelp:OnWindow, at
+-- QUEST_DETAIL): a pick-up of the route still to do that its tag rules out
+-- (Route.HardTag) goes at once (see above). Returns whether the route changed.
+function Route:OfferShown(id)
+  local r = self:Current()
+  local p = r and num(id) and r.stops["p" .. id]
+  if not p then return false end
+  local todo = false
+  for _, st in ipairs(r.steps) do if st.stop == p.id and not st.state then todo = true end end
+  if not todo then return false end
+  local kind, rel = Route.HardTag(id, p.lvl)
+  if not kind then return false end
+  Route.LeaveOut(r, { { q = id, kind = kind, rel = rel, title = p.title } }, "offer")
+  if not self:Resort("elite") then
+    self:UpdateWaypoint()
+    self:Changed()
+  end
+  return true
+end
+
+-- The quests in the log (log: Route.Log) with steps of plan r still to do,
+-- not complete nor failed, that their tag rules out (Route.HardTag) go
+-- (see above). Returns whether any went: Route:Check re-sorts.
+function Route:LeaveOutHard(r, log)
+  local seen, hard = {}, {}
+  for _, st in ipairs(r.steps) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    local q = s and not seen[s.q] and log[s.q]
+    if q then
+      seen[s.q] = true
+      if not q.complete and not q.failed then
+        local kind, rel = Route.HardTag(s.q, q.level, true)
+        if kind then hard[#hard + 1] = { q = s.q, kind = kind, rel = rel, title = q.title or s.title } end
+      end
+    end
+  end
+  if #hard == 0 then return false end
+  Route.LeaveOut(r, hard, "log")
   return true
 end
 
@@ -8775,10 +8903,6 @@ function Route:StartLook()
     end
   end)
   return true
-end
-
-local function say(msg)
-  if print then pcall(print, "|cff66ccffForever AI:|r " .. msg) end
 end
 
 -- The bar a quest joining a plan passes (as Route.Select's): the floor
@@ -9639,7 +9763,8 @@ function Route.DifficultyText(rel, qlevel)
 end
 
 -- One step as the view and the tracker show it.
-Route.GONE_TEXT = { failed = "ROUTE_GONE_FAILED", notOffered = "ROUTE_GONE_NOT_OFFERED", opener = "ROUTE_GONE_OPENER" }
+Route.GONE_TEXT = { failed = "ROUTE_GONE_FAILED", notOffered = "ROUTE_GONE_NOT_OFFERED", opener = "ROUTE_GONE_OPENER",
+  elite = "ROUTE_GONE_ELITE", group = "ROUTE_GONE_GROUP", openerOut = "ROUTE_GONE_OPENER_OUT" }
 function Route:Row(st, r, here, cur, i)
   local GONE_TEXT = Route.GONE_TEXT
   local s = st.stop and r.stops[st.stop]
@@ -9689,9 +9814,13 @@ function Route:Row(st, r, here, cur, i)
     row.distText = string.format(L.ROUTE_DIST_LINE, row.distText)
   end
   row.state = st.state or (i == cur and "current" or "todo")
-  -- Why a step is gone (Route:CheckLog, Route:NotOffered), and a hand-in waiting for its task.
+  -- Why a step is gone (Route:CheckLog, Route:NotOffered, Route.LeaveOut:
+  -- with the levels above the character), and a hand-in waiting for its task.
   local goneKey = st.state == "gone" and GONE_TEXT[st.goneWhy or ""]
-  if goneKey then row.gone = L[goneKey] end
+  if goneKey then
+    row.gone = L[goneKey]
+    if st.goneWhy == "elite" or st.goneWhy == "group" then row.gone = string.format(row.gone, num(st.goneRel) or 0) end
+  end
   if not st.state and s and s.waitTask then row.wait = L.ROUTE_TASK_FIRST end
   if st.state == "skipped" and st.skippedWith then
     local first = r.stops[st.skippedWith]
@@ -11267,6 +11396,9 @@ function Route:Diagnostics()
   -- the quest levels the game showed (QuestHelp.NoteLevel).
   d.questXp = Route.QuestXpText()
   d.questLevels = string.format("%d from the game (account)", ns.QuestHelp and ns.QuestHelp.LevelsKnown and ns.QuestHelp.LevelsKnown() or 0)
+  -- The quest tags the game reported (QuestHelp.QuestTag), and the quests
+  -- this plan left out once their tag showed (Route.LeaveOut).
+  d.questTags = Route.QuestTagsText(r)
   -- The time model's factors learned from real play (Route.Calibration), with or without a plan.
   d.calibration = Route.CalibrationText()
   if not r then d.plan = "none" return d end

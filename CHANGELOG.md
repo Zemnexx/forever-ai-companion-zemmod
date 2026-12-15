@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.26.0 (addon 1.32.0)
+## 2.26.0 (addon 1.32.1)
 
 From a review of the whole route (2026-12-15): plans became tours of single quests, took the player far off for little XP, and sometimes hung on steps that made no sense. Builds 1 to 3 of the review's work plan; hub-first planning (build 4) waits for the owner's test.
 
@@ -36,6 +36,14 @@ From a review of the whole route (2026-12-15): plans became tours of single ques
 - The AI still orders the whole route, now asked to finish a hub before leaving, to come back to a zone only to hand in on the way, and to move on to the next hub (across the sea too) when one runs dry.
 - Its order is used only when it rides no more than the addon's own (2 minutes or a tenth more), changes zones no more often, and gives no more than a tenth less experience. The old test (a fifth less experience per hour over the whole plan) let orders with nearly three times the riding through. Both sides price kills and the rested pool the same way.
 - The app's zone repair, which turned some orders into ping-pong between zones, is gone.
+
+### Fixed (addon 1.32.1, from the owner's next run)
+
+- **An elite quest planned as a normal one.** The route planned Ley of the Land (elite, one level above the player) as a normal quest. It knows a quest is elite from the game's quest tag, which the game reports reliably only for quests it has loaded, or from Questie's data, which has no tag for Forever's own quests; after a client update nothing said "elite". Now:
+  - **Quest tags are remembered for every character** once the game reports one (the quest log, a quest giver's list, the quest's offer window), and used when the game says nothing.
+  - **The offer window warns first:** when the window of a route pick-up shows an elite or group quest that isn't easy for you (4 levels below), the pick-up and its work leave the route, with a line in the chat ("Ley of the Land is an elite quest (+1): left out of the route.").
+  - **One that gets into your log anyway** loses its remaining steps ("elite: not easy at your level (+1)"), and so do the follow-ups planned after it.
+  - `/ia datos`: a `questTags` line (tags known, and quests left out this way).
 
 Tested against a stand-in only. In the stand-in's thin-pool case a plan went from 79 minutes, 4 zone changes and 27,500 XP/h to 46 minutes, 2 zone changes and 49,000 XP/h (kills included). Not known yet from the game: how Forever reports a delivery's completion, the escort wording, and the experience at each hand-in; `/ia datos` shows each.
 
