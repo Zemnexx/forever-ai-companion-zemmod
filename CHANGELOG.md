@@ -1,5 +1,44 @@
 # Changelog
 
+## 2.26.0 (addon 1.32.0)
+
+From a review of the whole route (2026-12-15): plans became tours of single quests, took the player far off for little XP, and sometimes hung on steps that made no sense. Builds 1 to 3 of the review's work plan; hub-first planning (build 4) waits for the owner's test.
+
+### Changed: what a plan is worth
+
+- **Plans run 45 minutes to 3 hours,** as long as there is good experience to be had, instead of always filling two hours. Every choice must beat what killing creatures where you stand would earn per minute, from the first choice on (the first hour used to take anything that fit). Under 45 minutes the bar is relaxed a little; a plan that still comes out short says why: "Planned 30 min: nothing else within your level limit beats about 430 XP/min (killing mobs here). Your limit (+1) leaves out 28 quests; 9 of them are at +2."
+- **Kills count.** A quest's value is its reward plus the experience of the creatures its objectives make you kill (the original game's rule by level, doubled while rested, the rested pool counted once per plan).
+- **Real experience, learned.** The experience a quest really gives is kept for all your characters: from its offer window, from your quest log, and from each hand-in. A quest never seen is valued by its kind: talk and delivery quests start at a fifth of a full quest (Encroaching Corruption was valued at 5,275 XP and gives 530), learned per kind once three are known.
+- **The game's quest levels,** learned from your quest log and quest givers' windows and kept for all your characters, are used before Questie's (Forever changed many levels).
+- **Calibrated to how you play.** How long your objectives and rides really take is learned from your timed steps, so the minutes the route plans are your minutes. Idle time is left out strictly for this: a quiet stretch of 45 seconds is cut whole, the AFK flag counts at once, time at a vendor, auction house, bank, mailbox or trainer counts nothing, and doubtful timings (AFK, a long quiet stretch, a loading screen, far off the estimate) are thrown out.
+- **Crossings for real work.** Taking a zeppelin or boat needs at least 3 quests with work across the sea; hand-ins go along but never pull the route across on their own. A good hub across the sea is still planned when your side runs dry. The hearthstone counts as 10 minutes.
+- **Fewer one-offs added later.** Hand-ins near the plan join only when they give experience and are worth the time. Quests met on the way join only when worth the plan's bar, and never one the plan just left out. After the plan is filled, its areas are reordered to cut travel, and quests kept from the last plan are checked again.
+
+### Changed: what goes into a plan
+
+- **Talk, delivery and "report to" quests** are planned as pick-up and hand-in again (1.31.0 dropped them, and the chain behind them). **Escorts** are never picked up. **Exploration** quests get their place, and "use the item here" spots become targets.
+- **Quests spread over several zones** are only planned when the plan goes to all their zones, and the travel between their areas counts.
+- **Rare creatures:** a quest that needs a drop only rare creatures give is not picked up. Targets with few spawn points get a respawn time, a target named without a number counts one, and quests with elite targets count as elite.
+- **No place, no quest:** a quest whose giver or hand-in NPC has no known place stays out, and so does one needing an item it doesn't hand over and you don't have. A quest whose items have no source in the world (Morrowgrain) only gets its hand-in once complete.
+- **Abandoned and failed quests** stay out like skipped ones.
+- New counts in the left-out line (escort, spread over zones, rare, needs an item, no world source), and `/ia datos` lines `questXp`, `questLevels`, `calibration` and the short-plan note.
+
+### Fixed: steps that hang
+
+- **A failed quest** leaves the route with a reason ("failed: abandon it and pick it up again"); a quest that is no longer complete gets its objective back instead of a hand-in the game won't take.
+- **A quest giver that doesn't offer a quest** removes it from the current route at once, with its work.
+- **A delivery accepted incomplete** keeps its hand-in until its task is done.
+- **A late AI answer** keeps your done, skipped and abandoned steps as they are; if you have moved on since asking, only its reasons and directions are used.
+- **Cutting a long plan** never splits a quest from its work or hand-in, and steps added after the plan stay with their hub.
+
+### Changed: the AI's order
+
+- The AI still orders the whole route, now asked to finish a hub before leaving, to come back to a zone only to hand in on the way, and to move on to the next hub (across the sea too) when one runs dry.
+- Its order is used only when it rides no more than the addon's own (2 minutes or a tenth more), changes zones no more often, and gives no more than a tenth less experience. The old test (a fifth less experience per hour over the whole plan) let orders with nearly three times the riding through. Both sides price kills and the rested pool the same way.
+- The app's zone repair, which turned some orders into ping-pong between zones, is gone.
+
+Tested against a stand-in only. In the stand-in's thin-pool case a plan went from 79 minutes, 4 zone changes and 27,500 XP/h to 46 minutes, 2 zone changes and 49,000 XP/h (kills included). Not known yet from the game: how Forever reports a delivery's completion, the escort wording, and the experience at each hand-in; `/ia datos` shows each.
+
 ## 2.25.0 (addon 1.31.0)
 
 ### Changed
