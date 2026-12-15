@@ -97,15 +97,20 @@ test('the owner\'s case: the quests in the log here, the hand-in close by and th
   assert.deepEqual(out.zones.slice(0, 3), [['Tanaris', true, 'here'], ['Thousand Needles', true, 'lower'], ['Feralas', true, 'higher']]);
   assert.equal(out.waiting, false);
   for (const id of ['o10', 'o5863', 'o2605', 't1187', 'o7003']) assert.ok(out.ids.includes(id), `${id} in ${out.ids.join()}`);
-  // The hand-in close by comes right after the work in Tanaris: one zone change,
-  // where handing it in first and coming back would make two.
-  assert.equal(out.blocks.t1187, Math.max(out.blocks.o10, out.blocks.o5863, out.blocks.o2605) + 1);
+  // The hand-in close by (1,245 yd) comes first, then Tanaris' three quests
+  // in the log together (a zone batch), which end by Gadgetzan's flight
+  // point: about 5 minutes less than handing it in after the work and riding
+  // back to fly (47 minutes against 53).
+  assert.equal(out.blocks.t1187, 1);
+  assert.equal(Math.min(out.blocks.o10, out.blocks.o5863, out.blocks.o2605), 2);
   assert.equal(out.near, true);
-  // Not just pick-ups: the first steps are the work at hand.
+  // Not just pick-ups: the first steps are the hand-in and the work at hand.
   assert.ok(out.ids.slice(0, 4).every((id) => !id.startsWith('p')), out.ids.join());
-  // Far Tweaking is handed in close to Razzeric's Tweaking: worth it. The hand-in out of the two hours is named in one line.
-  assert.ok(out.ids.includes('t1188'));
-  assert.match(out.left, /To hand in elsewhere: Zukk'ash Report in Orgrimmar\./);
+  // Far Tweaking, handed in 450 yd from Razzeric's Tweaking, gives 900 for
+  // 2 minutes there, under the bar of a plan this dense (75% of about 830
+  // XP a minute): handed in elsewhere, named with the one out of the plan in one line.
+  assert.ok(!out.ids.includes('t1188'));
+  assert.match(out.left, /To hand in elsewhere: Zukk'ash Report in Orgrimmar, Far Tweaking in Thousand Needles\./);
   assert.ok(!out.ids.includes('t7732'));
   // The AI is told which quests are started, and not to put those late.
   assert.deepEqual(out.started, ['o5863', 't5863']);
@@ -144,7 +149,7 @@ test('the owner\'s case: the diagnostics say what QuestieDB gave, the pairs foun
   assert.ok(out.shares.length <= 8);
   assert.ok(out.shares.includes('3123+9001: Rogue Vale Screecher (not linked: 9001 other continent)'), out.shares.join('\n'));
   assert.ok(out.shares.includes('7003+7734: Miniaturization Residue'), out.shares.join('\n'));
-  assert.equal(out.handInElsewhere, "1: Zukk'ash Report in Orgrimmar");
+  assert.equal(out.handInElsewhere, "2: Zukk'ash Report in Orgrimmar, Far Tweaking in Thousand Needles");
   assert.equal(out.nearHandIns, 't1187');
   assert.equal(out.waitRule, undefined, 'nothing waits');
 });

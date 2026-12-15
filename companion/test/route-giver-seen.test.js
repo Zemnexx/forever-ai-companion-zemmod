@@ -215,9 +215,17 @@ const FURZE = `
     FIRE(event)
   end
   function SEEN(npc) local s = ns.Core:CharData().npcUnfriendly return s and s[npc] and s[npc].reaction or false end
+  -- (A first reading, kept apart until another one 10 minutes later makes the record.)
+  function FIRST(npc) local s = ns.Core:CharData().npcUnfriendlyFirst return s and s[npc] and s[npc].reaction or false end
+  -- Looked at twice, the second time QuestHelp.UNFRIENDLY_AGAIN later: a record.
+  function LOOK2(event, unit, npc, reaction, name)
+    LOOK(event, unit, npc, reaction, name)
+    NOW = NOW + ns.QuestHelp.UNFRIENDLY_AGAIN
+    LOOK(event, unit, npc, reaction, name)
+  end
 `;
 
-test('an NPC seen Unfriendly: recorded and its quests left out (every giver); Neutral again or a standing crossed, back (not reputation gained within a standing); nothing read in combat or when secret', () => {
+test('an NPC seen Unfriendly twice, 10 minutes apart: recorded and its quests left out (every giver), never a complete quest\'s hand-in on it alone; Neutral again or a standing crossed, back (not reputation gained within a standing); nothing read in combat or when secret', () => {
   const out = json(`
     local a = {}
     local function state()
@@ -225,48 +233,59 @@ test('an NPC seen Unfriendly: recorded and its quests left out (every giver); Ne
       return { furze = IN_PLAN(r, 3860), two = IN_PLAN(r, 3862), hides = IN_PLAN(r, 3875), rep = r.excluded.rep or 0 }
     end
     a.before = state()
-    -- Furze targeted at Unfriendly (3), the beast pointed at (Hostile, no quests), the other side's giver (Hostile).
+    -- Furze targeted at Unfriendly (3), the beast pointed at (Hostile, no quests), the other side's giver (Hostile), the ender (Hated).
     LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
     LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 53860, 2, "Beast")
     LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 43870, 2, "Alliance Giver")
     LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 43875, 1, "Grumpy Ender")
-    a.seen = { SEEN(43860), SEEN(53860), SEEN(43870), SEEN(43875) }
+    -- One reading is no record: kept apart, nothing left out.
+    a.once = { SEEN(43860), FIRST(43860), FIRST(43875), FIRST(53860), FIRST(43870), state().furze }
+    -- Read again 5 minutes later: still none; 10 minutes after the first: recorded.
+    NOW = NOW + 300
+    LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
+    LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 43875, 1, "Grumpy Ender")
+    a.soon = { SEEN(43860), SEEN(43875) }
+    NOW = NOW + 300
+    LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
+    LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 43875, 1, "Grumpy Ender")
+    a.seen = { SEEN(43860), SEEN(53860), SEEN(43870), SEEN(43875), FIRST(43860) }
     a.unfriendly = state()
     local r = ns.Route:Current()
     a.why = ns.Route:RouteReason(r, 3860, 0)
-    a.whyEnder = ns.Route:RouteReason(r, 3875, 0)
     a.line = ns.Route:Diagnostics().reputation
     -- Neutral again (4): the record goes.
     LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 4, "Furze")
     a.neutral = { SEEN(43860), state().furze }
-    -- Seen Unfriendly again; reputation gained within Neutral (any hand-in): the record holds; Friendly reached: it no longer does.
-    LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
+    -- Seen Unfriendly again (twice); reputation gained within Neutral (any hand-in): the record holds; Friendly reached: it no longer does.
+    LOOK2("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
     a.again = state().furze
     REP[529] = 1500
     a.within = { SEEN(43860), state().furze }
     REP[529] = 3000
     a.rep = state().furze
-    ns.Core:CharData().npcUnfriendly = nil
+    ns.Core:CharData().npcUnfriendly, ns.Core:CharData().npcUnfriendlyFirst = nil, nil
     -- In combat: nothing read.
     local reads = READS
     InCombatLockdown = function() return true end
     LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
     InCombatLockdown = function() return false end
-    a.combat = { SEEN(43860), READS - reads }
+    a.combat = { FIRST(43860), READS - reads }
     -- The game keeps the unit's identity secret: nothing read.
     C_Secrets = { HasSecretRestrictions = function() return true end, ShouldUnitIdentityBeSecret = function(unit) return unit == "target" end }
     LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
-    a.secret = { SEEN(43860), READS - reads }
+    a.secret = { FIRST(43860), READS - reads }
     -- (Not secret for the mouseover: read.)
     LOOK("UPDATE_MOUSEOVER_UNIT", "mouseover", 43860, 3, "Furze")
-    a.mouseover = { SEEN(43860), READS - reads }
+    a.mouseover = { FIRST(43860), READS - reads }
     RESULT = ns.Json.Encode(a)`, {}, WORLD + FURZE);
   assert.deepEqual(out.before, { furze: true, two: true, hides: true, rep: 0 });
-  assert.deepEqual(out.seen, [3, false, false, 1], 'only quest givers and enders of the character\'s side');
-  assert.deepEqual(out.unfriendly, { furze: false, two: true, hides: false, rep: 2 }, '3862 has another giver who deals with you');
+  assert.deepEqual(out.once, [false, 3, 1, false, false, true], 'only quest givers and enders of the character\'s side, and only kept apart');
+  assert.deepEqual(out.soon, [false, false], 'a second reading under 10 minutes later is no record');
+  assert.deepEqual(out.seen, [3, false, false, 1, false]);
+  // 3862 has another giver who deals with you; Hide Delivery is complete: its hand-in stays.
+  assert.deepEqual(out.unfriendly, { furze: false, two: true, hides: true, rep: 1 });
   assert.equal(out.why, 'its giver Furze is unfriendly to you (seen in the game)');
-  assert.equal(out.whyEnder, 'its hand-in NPC Grumpy Ender is unfriendly to you (seen in the game)');
-  assert.match(out.line, /left out: 2 \(3860 giver Furze: seen unfriendly in the game \(reaction 3\); 3875 ender Grumpy Ender: seen unfriendly in the game \(reaction 1\)\)/);
+  assert.match(out.line, /left out: 1 \(3860 giver Furze: seen unfriendly in the game \(reaction 3\)\)/);
   assert.match(out.line, /unfriendly seen: 2 \((43860 Furze, reaction 3|43875 Grumpy Ender, reaction 1) at \d{4}-\d\d-\d\d \d\d:\d\d \(its quests' rewards: none in Questie\); /);
   assert.deepEqual(out.neutral, [false, true]);
   assert.equal(out.again, false);
@@ -275,6 +294,45 @@ test('an NPC seen Unfriendly: recorded and its quests left out (every giver); Ne
   assert.deepEqual(out.combat, [false, 0]);
   assert.deepEqual(out.secret, [false, 0]);
   assert.deepEqual(out.mouseover, [3, 1]);
+});
+
+test('an NPC seen unfriendly: the first reading shows in the diagnostics; a record goes 3 days after its last reading; never one for an NPC whose faction is known and you stand Neutral or better with it; a record made on one reading before counts as a first reading', () => {
+  const out = json(`
+    local a = {}
+    local function state()
+      local r = PLAN(true)
+      return { furze = IN_PLAN(r, 3860), timber = IN_PLAN(r, 3885), rep = r.excluded.rep or 0 }
+    end
+    LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
+    a.once = ns.Route:Diagnostics().reputation
+    NOW = NOW + ns.QuestHelp.UNFRIENDLY_AGAIN
+    LOOK("PLAYER_TARGET_CHANGED", "target", 43860, 3, "Furze")
+    a.recorded = { SEEN(43860), state().furze }
+    -- Not read again for 3 days: it goes.
+    NOW = NOW + 3 * 86400 + 60
+    a.expired = { state().furze, SEEN(43860) }
+    -- A giver of a template FactionData knows (414: Timbermaw Hold, 576), Neutral (0) with it: no record, no first reading.
+    REP[576] = 0
+    LOOK2("PLAYER_TARGET_CHANGED", "target", 43885, 3, "Timber Giver")
+    a.neutral = { SEEN(43885), FIRST(43885), state().timber }
+    -- Unfriendly with it (-3000): recorded as any other.
+    REP[576] = -3000
+    LOOK2("PLAYER_TARGET_CHANGED", "target", 43885, 2, "Timber Giver")
+    a.below = { SEEN(43885), state().timber }
+    -- A record from before two readings were needed (no first reading kept): a first reading now.
+    ns.Core:CharData().npcUnfriendly = { [43860] = { name = "Furze", reaction = 3, rep = ns.QuestHelp.RepPrint(), at = time() } }
+    ns.Core:CharData().npcUnfriendlyFirst = nil
+    a.old = { state().furze, SEEN(43860), FIRST(43860) }
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + FURZE + `
+    QUEST(3885, "Timber Task", 30, 51, 54, 53, 54, 414)
+    NPCS[43885].questStarts = { 3885 }
+  `);
+  assert.match(out.once, /unfriendly seen: none, 1 more seen once;/);
+  assert.deepEqual(out.recorded, [3, false]);
+  assert.deepEqual(out.expired, [true, false]);
+  assert.deepEqual(out.neutral, [false, false, true]);
+  assert.deepEqual(out.below, [2, false]);
+  assert.deepEqual(out.old, [true, false, 3]);
 });
 
 test('the texts in both languages: a giver or hand-in NPC seen unfriendly', () => {
@@ -374,7 +432,7 @@ test('the standings fingerprint: reputation gained within a standing keeps it, a
   assert.notEqual(out.oldCrossed, out.old);
 });
 
-test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) records a hostile quest giver; an NPC seen again at the same reaction is not looked up in QuestieDB again; nothing in combat', () => {
+test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) records a hostile quest giver (two readings, as a target); an NPC seen again at the same reaction is not looked up in QuestieDB again; nothing in combat', () => {
   const out = json(`
     local a = {}
     -- Every QuestieDB lookup of an NPC, counted.
@@ -387,7 +445,10 @@ test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) rec
       FIRE("NAME_PLATE_UNIT_ADDED", unit)
       return GETS - g
     end
-    a.furze = { plate("nameplate1", 43860, 3), SEEN(43860) }
+    a.furze = { plate("nameplate1", 43860, 3), FIRST(43860) }
+    -- (A record from a second reading 10 minutes later.)
+    NOW = NOW + ns.QuestHelp.UNFRIENDLY_AGAIN
+    a.second = { plate("nameplate1", 43860, 3), SEEN(43860) }
     local r = PLAN(true)
     a.planned = IN_PLAN(r, 3860)
     -- The same NPC's nameplate again (out of view and back), and a beast's twice.
@@ -397,6 +458,8 @@ test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) rec
     -- (the faction gates a new record forms read only its quests' rewards: QuestDB, not NpcDB).
     plate("nameplate1", 43860, 4)
     a.cleared = SEEN(43860)
+    plate("nameplate1", 43860, 3)
+    NOW = NOW + ns.QuestHelp.UNFRIENDLY_AGAIN
     a.back = { plate("nameplate1", 43860, 3), SEEN(43860) }
     -- Another reaction: looked up again.
     a.other = plate("nameplate1", 43860, 2) > 0
@@ -412,7 +475,8 @@ test('a nameplate shown (NAME_PLATE_UNIT_ADDED, its unit the first argument) rec
     a.error = ns.QuestHelp.lastError or false
     RESULT = ns.Json.Encode(a)`, {}, WORLD + FURZE);
   assert.ok(out.furze[0] > 0, 'looked up the first time');
-  assert.equal(out.furze[1], 3);
+  assert.equal(out.furze[1], 3, 'a first reading');
+  assert.deepEqual(out.second, [0, 3], 'the second, 10 minutes later: recorded, not looked up again');
   assert.equal(out.planned, false, 'its quest left out, as for a target');
   assert.deepEqual(out.again, [0, 3]);
   assert.ok(out.beast[0] > 0);

@@ -350,7 +350,7 @@ const LEY = `
   function SINCE(n) local out = {} for i = n + 1, #PRINTED do out[#out + 1] = PRINTED[i] end return out end
 `;
 
-test('quest tags the game reported are kept account-wide: Kind uses one when the game says nothing; the offer window, a giver\'s list and the quest log keep them; a quest in the log the game reads untagged loses its record', () => {
+test('quest tags the game reported are kept account-wide: Kind uses one when the game says nothing; the offer window, a giver\'s list and the quest log keep them; a quest in the log the game reads untagged loses its record only when it has the quest\'s data, the entry its title, and the empty read repeats a minute later', () => {
   const out = json(`
     local QH, a = ns.QuestHelp, {}
     -- Read with the quest in the game's cache, then the cache is gone.
@@ -380,10 +380,35 @@ test('quest tags the game reported are kept account-wide: Kind uses one when the
     TAGS[3606] = nil
     a.seen = { QH.Kind(3604), QH.Kind(3605), QH.Kind(3606) }
     a.line = ns.Route:Diagnostics().questTags
-    -- In the log the game knows the quest: no tag read there is none.
-    a.inLog = QH.Kind(3606, nil, { xp = 900 }) or false
+    -- In the log, no tag read: kept while the game may not have the quest's
+    -- data yet (no HaveQuestData in this client, nor a title)...
+    a.noData = QH.Kind(3606, nil, { xp = 900 }) or false
+    a.noTitle = { QH.QuestTag(3606, true) ~= nil }
+    -- ...then with HaveQuestData and the log entry's title: the first empty
+    -- read keeps it, one 30 seconds later too, one 60 seconds after the first drops it.
+    HaveQuestData = function(id) return id == 3606 end
+    local kept1 = QH.Kind(3606, nil, { xp = 900, title = "Group Work" }) or false
+    NOW = NOW + 30
+    local kept2 = QH.Kind(3606, nil, { xp = 900, title = "Group Work" }) or false
+    NOW = NOW + 30
+    a.inLog = { kept1, kept2, QH.Kind(3606, nil, { xp = 900, title = "Group Work" }) or false }
     a.gone = ns.db.questTag[3606] == nil
     a.after = ns.Route:Diagnostics().questTags
+    -- The game's tag between two empty reads starts it over; no data, never.
+    HaveQuestData = function() return true end
+    TAGS[3604] = { tagID = 0, isElite = true }
+    QH.QuestTag(3604, "Old Watch")
+    TAGS[3604] = nil
+    QH.QuestTag(3604, "Old Watch")
+    NOW = NOW + 40
+    TAGS[3604] = { tagID = 0, isElite = true }
+    QH.QuestTag(3604, "Old Watch")
+    TAGS[3604] = nil
+    NOW = NOW + 40
+    a.over = QH.QuestTag(3604, "Old Watch") ~= nil
+    NOW = NOW + 60
+    HaveQuestData = function() return false end
+    a.noHave = QH.QuestTag(3604, "Old Watch") ~= nil
     RESULT = ns.Json.Encode(a)`, {}, WORLD + LEY);
   assert.equal(out.read, 'elite');
   assert.equal(out.kept, 'elite', 'the game says nothing now: the tag it reported');
@@ -391,8 +416,12 @@ test('quest tags the game reported are kept account-wide: Kind uses one when the
   assert.equal(out.group, 'group');
   assert.deepEqual(out.seen, ['elite', 'dungeon', 'group'], 'from the offer window, a giver\'s list, the quest log');
   assert.equal(out.line, '5 from the game (account), 4 elite or group');
-  assert.equal(out.inLog, false);
+  assert.equal(out.noData, 'group', 'a client without HaveQuestData never drops it');
+  assert.deepEqual(out.noTitle, [true]);
+  assert.deepEqual(out.inLog, ['group', 'group', false]);
   assert.equal(out.gone, true);
+  assert.equal(out.over, true, 'the tag between two empty reads starts it over');
+  assert.equal(out.noHave, true);
   assert.equal(out.after, '4 from the game (account), 3 elite or group');
   // At most TAGS_KEPT: the one seen longest ago goes (a tag read again is kept longer).
   const cap = json(`

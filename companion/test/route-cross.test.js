@@ -368,10 +368,15 @@ test('the request with both continents stays small; the answer\'s room, the time
   assert.equal(out.payload.stops.length, 55);
   assert.equal(out.crossings.length, 6);
   assert.match(out.crossings[1], /^boat-ratchet-bootybay boat: Ratchet The Barrens \(63\.7, 38\.6\) -> Booty Bay Stranglethorn Vale \(25\.9, 73\.1\)$/);
-  // The request: the system prompt and the message, about 4 characters a token.
+  // The request: the system prompt and the message, about 4 characters a
+  // token. (About 40,100 since the plan takes the Barrens' best quests
+  // together before it crosses, Route.BATCH_MAX: their stops say more.)
   const message = buildRouteMessage(out.payload, { name: 'Thrall', level: 48 });
   const chars = message.length + buildRouteSystem('en').length;
-  assert.ok(chars < 40000, `${chars} characters`);
+  assert.ok(chars < 41000, `${chars} characters`);
+  // (The check's limits go to the app, not to the AI.)
+  assert.equal(typeof out.payload.check, 'object');
+  assert.doesNotMatch(message, /"check"/);
   // The answer: 60 steps, 25 with a reason (10 words) and directions (35 words), 20 left out, the advice.
   const answer = JSON.stringify({
     steps: Array.from({ length: 60 }, (_, i) => (i < 25
@@ -412,18 +417,28 @@ const LOCK = SEA + `
   for i, x in ipairs(stv) do ADD_QUEST(8200 + i, "Stranglethorn Job " .. i, 1434, 0.30 + i * 0.03, 0.60, false, 45); XP[8200 + i] = x end
 `;
 // The last plan as 1.20.0 made it (no crossings), then a plan again with them.
+// The plans are weighed by the one rate (Route.OrderRate), each one's
+// minutes left unused at the floor of the level, as in the game (this
+// world's own bar is off: FLOOR_OFF): every rate worked out is kept, RATES.
 const LAST_PLAN = `
   local saved = ns.Route.CROSSINGS
   ns.Route.CROSSINGS = {}
   local old = PLAN(true)
   ns.Route.CROSSINGS = saved
   RATES = {}
-  local xpPerHour = ns.Route.XpPerHour
-  ns.Route.XpPerHour = function(...) local v = xpPerHour(...); RATES[#RATES + 1] = v; return v end
+  local orderRate = ns.Route.OrderRate
+  ns.Route.OrderRate = function(steps, r, ctx, length, from)
+    local v = orderRate(steps, r, ctx, length, from, (REAL_FLOOR(48, 1, 0)))
+    RATES[#RATES + 1] = v
+    return v
+  end
 `;
 
+// (Plans of 90 minutes at most: the kept plan's quests spread thin leave it
+// no room for the crossing.)
+const SHORTER = 'ns.Route.PLAN_MAX_MINUTES = 90\n';
 test('the whole plan is weighed: a fresh plan far better than the kept one replaces it, and the note gives both rates', () => {
-  const out = json(LAST_PLAN + `
+  const out = json(SHORTER + LAST_PLAN + `
     local a = { old = old.xpPerHour, oldCross = COUNT(old, "cross") }
     local r = PLAN(true)
     a.rate, a.cross, a.kinds, a.rates = r.xpPerHour, COUNT(r, "cross"), KINDS(r), RATES
@@ -436,35 +451,36 @@ test('the whole plan is weighed: a fresh plan far better than the kept one repla
   const [fresh, kept] = out.rates;
   assert.ok(fresh > kept * 1.25, `${fresh} against ${kept}`);
   assert.deepEqual(out.better, { fresh, kept });
-  assert.equal(out.rate, fresh);
   assert.equal(out.cross, 1);
   assert.match(out.kinds, /cross:boat-ratchet-bootybay,turnin:t810\d.*objective:o820\d/);
   const th = (n) => n.toLocaleString('en-US');
   assert.ok(out.changed.startsWith(`Changed since the last plan: a better plan: about ${th(fresh)} XP/hour against ${th(kept)}; added `), out.changed);
   assert.match(out.diag, new RegExp(`^fresh plan ${fresh} xp/h, last plan ${kept} xp/h: fresh used, \\+`));
-  const es = json(LAST_PLAN + `
+  const es = json(SHORTER + LAST_PLAN + `
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ changed = ns.Route.ChangedText(r) })`, { LOCALE: 'esES' }, LOCK);
   assert.match(es.changed, /^Cambios desde el último plan: un plan mejor: unos [\d.,]+ PX\/hora frente a [\d.,]+; añadidas /);
 });
 
 test('the whole plan is weighed: a fresh plan about 10% better does not replace the last plan', () => {
-  // Less across the sea: the fresh plan crosses for about 19% more per hour.
-  // (Plans of 80 minutes at most: the last plan's 53 leave no room for the
-  // crossing, so the plan that keeps them stays as it was.)
+  // Less across the sea: the fresh plan crosses for about 15% more by the
+  // one rate. (Plans of 80 minutes at most: the last plan's leave no room
+  // for the crossing, so the plan that keeps them stays as it was.)
   const out = json(`ns.Route.PLAN_MAX_MINUTES = 80
-    for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.5); XP[8200 + i] = math.floor(XP[8200 + i] * 0.5) end` + LAST_PLAN + `
+    for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.75); XP[8200 + i] = math.floor(XP[8200 + i] * 0.75) end` + LAST_PLAN + `
     local a = { first = KINDS(old), oldRate = old.xpPerHour }
     local r = PLAN(true)
     a.rates, a.rate, a.cross, a.kinds = RATES, r.xpPerHour, COUNT(r, "cross"), KINDS(r)
     a.better = r.changed and r.changed.better or false
     a.changed = ns.Route.ChangedText(r) or false
+    -- (The last plan itself by the one rate, as the kept one was weighed: after them in RATES.)
+    a.lastRate = ns.Route.PlanRate(old, 80)
     RESULT = ns.Json.Encode(a)`, {}, LOCK);
   const [fresh, kept] = out.rates;
   assert.ok(fresh > kept * 1.05 && fresh <= kept * 1.25, `${fresh} against ${kept}`);
-  assert.equal(kept, out.oldRate, 'the kept plan keeps its rate');
+  assert.equal(kept, out.lastRate, 'the kept plan keeps its rate');
   assert.equal(out.better, false);
-  assert.equal(out.rate, kept);
+  assert.equal(out.rate, out.oldRate, 'and its own experience per hour');
   assert.equal(out.cross, 0);
   assert.equal(out.kinds, out.first, 'the last plan, step for step');
   assert.equal(out.changed, false);
@@ -498,8 +514,11 @@ test('an idle replan, five times over, gives the same steps and rate, with nothi
 // hours at most, PLAN_MAX_MINUTES 120, and the thin pool taken to the end
 // of them, FILL_SHARE 0; with today's bar the plan ends at about 51
 // minutes, with room for anything.)
+// (And as plans were made before zone batches, Route.BATCH_ZONES 0: with
+// them the plan takes another set of quests, with room left.)
 const FULL = `ns.Route.FILL_SHARE = 0
   ns.Route.PLAN_MAX_MINUTES = 120
+  ns.Route.BATCH_ZONES = 0
 `;
 test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2 for Errand 2, at the same spot', () => {
   const out = json(FULL + `ns.Route.CROSSINGS = {}

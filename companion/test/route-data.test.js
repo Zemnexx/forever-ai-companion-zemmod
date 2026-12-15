@@ -196,6 +196,41 @@ test('quests never seen: a factor per kind (deliveries 0.2, exploration 0.5, oth
   assert.match(out.diag, /^3 learned \(account\); factors: /);
 });
 
+test('quest experience records: the one seen nearest full experience is kept (the fewest levels past the trivial range), stamped with the client build; one seen more than 2 levels past is neither rescaled nor learned from', () => {
+  const out = json(`
+    local R, QH = ns.Route, ns.QuestHelp
+    local a = {}
+    GetBuildInfo = function() return "1.15.8", "71427", "Dec 1 2026", 11508 end
+    local function rec(id) local x = QH.LearnedXp(id); return x and { x.xp, x.level, x.build or false } or false end
+    -- (The quests are level 30; the trivial range 8: up to level 38 is full experience.)
+    QH.NoteXp(4001, 2000, 30)
+    a.first = rec(4001)
+    -- An alt 7 levels past the range: a reduced number, not kept over it.
+    a.alt = { QH.NoteXp(4001, 1000, 45), rec(4001) }
+    -- Another at full experience: the newer kept.
+    a.full = { QH.NoteXp(4001, 2100, 33), rec(4001) }
+    -- 1 past: not over one at full experience.
+    a.one = { QH.NoteXp(4001, 1700, 39), rec(4001) }
+    -- Seen only 3 past (level 41): neither rescaled nor learned from.
+    QH.NoteXp(4002, 1000, 41)
+    a.far = { R.QuestXp(4002, 30, 30) }
+    -- 2 past (level 40): rescaled.
+    QH.NoteXp(4003, 1200, 40)
+    a.near = { R.QuestXp(4003, 30, 30) }
+    -- The factors: three kill quests learned at full experience, three far past, which don't count.
+    for id = 4004, 4006 do QH.NoteXp(id, 950, 30) end
+    a.factors = R.XpFactors().kill
+    RESULT = ns.Json.Encode(a)`, {}, CAMP + XP);
+  assert.deepEqual(out.first, [2000, 30, '71427']);
+  assert.deepEqual(out.alt, [false, [2000, 30, '71427']]);
+  assert.deepEqual(out.full, [true, [2100, 33, '71427']]);
+  assert.deepEqual(out.one, [false, [2100, 33, '71427']]);
+  assert.deepEqual(out.far, [1895, 'estimate']);
+  assert.deepEqual(out.near, [2000, 'rescaled'], '1,200 at 60% (2 past), 2,000 in full');
+  // 4001 (2,100), 4003 (1,200 at 40: 2 past), 4004 to 4006 (950): 4002 (3 past) left out.
+  assert.equal(out.factors.n, 5);
+});
+
 test('the game\'s quest levels: kept from a giver\'s list, a greeting window and the log, for every character; they decide over Questie\'s (the level limit here)', () => {
   const out = json(`
     local QH = ns.QuestHelp

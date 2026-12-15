@@ -282,7 +282,7 @@ local function questLog()
     if not id then return end
     local e = { title = title, zone = header, dest = destination(id) }
     -- (The game knows the tag of a quest in the log: kept, QuestHelp.QuestTag.)
-    if QuestHelp.QuestTag then QuestHelp.QuestTag(id, true) end
+    if QuestHelp.QuestTag then QuestHelp.QuestTag(id, type(title) == "string" and title or true) end
     if C_QuestLog and C_QuestLog.GetDistanceSqToQuest then
       local ok, distSq, onContinent = pcall(C_QuestLog.GetDistanceSqToQuest, id)
       if ok and num(distSq) and onContinent then e.dist = sqrt(distSq) end
@@ -626,10 +626,11 @@ end
 
 -- Does NPC npc refuse the character for their reputation with its faction?
 -- { npc, faction, have, base (true: the faction's base, the game gave no
--- standing) }, or nil.
-local function npcRefuses(db, npc, raceId, classId)
+-- standing) }, or nil. noSeen: an NPC seen unfriendly (and no more) does
+-- not count.
+local function npcRefuses(db, npc, raceId, classId, noSeen)
   -- Seen in the game not to deal with the character (QuestHelp:NoteReaction).
-  local seen = QuestHelp.SeenUnfriendly and QuestHelp.SeenUnfriendly(npc)
+  local seen = not noSeen and QuestHelp.SeenUnfriendly and QuestHelp.SeenUnfriendly(npc)
   if seen then return { npc = npc, seen = true, reaction = seen.reaction, seenName = seen.name } end
   local fd = ns.FactionData
   if type(fd) ~= "table" or type(fd.templates) ~= "table" then return nil end
@@ -643,11 +644,11 @@ local function npcRefuses(db, npc, raceId, classId)
 end
 
 -- Every NPC of `npcs` refuses: the first one's refusal, with its name; nil
--- when one deals with the character, or there is none.
-local function allRefuse(db, npcs, raceId, classId)
+-- when one deals with the character, or there is none. noSeen: as npcRefuses.
+local function allRefuse(db, npcs, raceId, classId, noSeen)
   local first
   for _, npc in ipairs(npcs) do
-    local r = npcRefuses(db, npc, raceId, classId)
+    local r = npcRefuses(db, npc, raceId, classId, noSeen)
     if not r then return nil end
     first = first or r
   end
@@ -780,7 +781,9 @@ end
 
 -- For a quest in the log (Route:Build): a reputation its quest giver or
 -- ender needs that the character has lost, or nil (unknown standing: none).
-function QuestHelp.RepGate(id)
+-- complete: the quest is complete; its hand-in is never left out on an NPC
+-- seen unfriendly alone (QuestHelp:NoteReaction), only by its faction.
+function QuestHelp.RepGate(id, complete)
   local db = database()
   if not db or not num(id) then return nil end
   local gate = repGate(db, id, false)
@@ -791,7 +794,7 @@ function QuestHelp.RepGate(id)
   local npcs = questNpcs(db, get(db.quest, id, "finishedBy"), side)
   if not npcs then return nil end
   local raceId, classId = raceAndClass()
-  local r = allRefuse(db, npcs, raceId, classId)
+  local r = allRefuse(db, npcs, raceId, classId, complete and true or nil)
   if r then r.ender = true end
   return r
 end
@@ -1952,10 +1955,13 @@ local function clock() return time and time() or 0 end
 -- quest window's GetRewardXP when it is offered, GetQuestLogRewardXP for a
 -- quest in the log), kept account-wide (ns.db.questXp = { [id] = { xp,
 -- level (the character's then), qlevel (the quest's), kind (QuestHelp.XpKind),
--- at } }): every character values the quest by it, rescaled for its level
--- (Route.QuestXp), and the route learns from them how far its estimate is
--- off for each kind of quest (Route.XpFactors). XP_KEPT at most: the ones
--- seen longest ago go.
+-- at, build (the client's: GetBuildInfo) } }): every character values the
+-- quest by it, rescaled for its level (Route.QuestXp), and the route learns
+-- from them how far its estimate is off for each kind of quest
+-- (Route.XpFactors). Of two sightings, the one nearest full experience is
+-- kept: the fewest levels past the game's trivial range (QuestHelp.XpGap; an
+-- alt far above the quest gives a reduced number nothing measured rescales
+-- well). XP_KEPT at most: the ones seen longest ago go.
 QuestHelp.XP_KEPT = 2000
 local xpCounted, xpCountedIn
 
@@ -1977,9 +1983,27 @@ local function xpCount(store)
   return xpCounted
 end
 
+-- Levels past the game's trivial range (QuestHelp.TrivialRange) a record
+-- was seen at: its character's level less the quest's, less the range, 0 at
+-- full experience; nil when the quest's level is not known.
+function QuestHelp.XpGap(level, qlevel)
+  level, qlevel = num(level), num(qlevel)
+  if not (level and qlevel) then return nil end
+  return math.max(0, floor((level - qlevel) - (QuestHelp.TrivialRange())))
+end
+
+-- The client's build (GetBuildInfo's second), or nil.
+local function clientBuild()
+  if not GetBuildInfo then return nil end
+  local ok, _, build = pcall(GetBuildInfo)
+  return ok and (type(build) == "string" or num(build)) and build or nil
+end
+
 -- Notes that quest id gives `xp` to a character of `level` (the
 -- character's by default). Only a number above 0 (a quest done before, or
--- one at the level cap, gives none). Returns true when kept.
+-- one at the level cap, gives none). One seen farther past the trivial
+-- range than the record kept doesn't replace it (QuestHelp.XpGap). Returns
+-- true when kept.
 function QuestHelp.NoteXp(id, xp, level)
   id, xp = num(id), num(xp)
   if not id or id <= 0 or not xp or xp <= 0 then return false end
@@ -1994,10 +2018,18 @@ function QuestHelp.NoteXp(id, xp, level)
     had.at = clock()
     had.qlevel = had.qlevel or qlevel
     had.kind = had.kind or QuestHelp.XpKind(id)
+    had.build = had.build or clientBuild()
     return true
   end
+  if type(had) == "table" then
+    local old, new = QuestHelp.XpGap(had.level, had.qlevel or qlevel), QuestHelp.XpGap(level, qlevel or had.qlevel)
+    if old and new and new > old then
+      had.at = clock()
+      return false
+    end
+  end
   if type(had) ~= "table" then xpCount(store); xpCounted = xpCounted + 1 end
-  store[id] = { xp = xp, level = level, qlevel = qlevel, kind = QuestHelp.XpKind(id), at = clock() }
+  store[id] = { xp = xp, level = level, qlevel = qlevel, kind = QuestHelp.XpKind(id), at = clock(), build = clientBuild() }
   if xpCounted > QuestHelp.XP_KEPT then
     local all = {}
     for q, rec in pairs(store) do
@@ -2033,10 +2065,17 @@ end
 -- is kept account-wide (ns.db.questTag = { [id] = { elite, kind (the
 -- route's: "group", "dungeon", "raid", "pvp" or nil), at } }), and used
 -- when the game says nothing. A quest in the log the game reads as having
--- no tag loses its record: the game knows the quests in the log. TAGS_KEPT
--- at most: the ones seen longest ago go.
+-- no tag loses its record, but only when the game surely has the quest's
+-- data: HaveQuestData says so (a client without it never loses one), the
+-- log entry has its title, and the empty read comes again TAG_EMPTY_SECONDS
+-- or more after the first (a passing empty read after a client update, the
+-- cache still filling, is not taken for "no tag"; one with the tag between
+-- starts over). TAGS_KEPT at most: the ones seen longest ago go.
 QuestHelp.TAGS_KEPT = 5000
+QuestHelp.TAG_EMPTY_SECONDS = 60
 local tagsCounted, tagsCountedIn
+-- (The first empty read of each quest in the log this session, by GetTime: { [id] = seconds }.)
+local tagEmptyAt = {}
 
 local function tagStore(create)
   local db = ns.db
@@ -2058,6 +2097,7 @@ end
 
 -- Keeps tag (C_QuestLog.GetQuestTagInfo's table) for quest id. Returns the record.
 local function keepTag(id, tag)
+  tagEmptyAt[id] = nil
   local store = tagStore(true)
   if not store then return nil end
   local elite, kind = tag.isElite and true or false, TAG_KIND[tag.tagID]
@@ -2082,10 +2122,22 @@ local function keepTag(id, tag)
   return rec
 end
 
+-- Does the game have quest id's data (HaveQuestData)? Never on doubt: a
+-- client without the function, or one that fails, says no.
+function QuestHelp.HaveQuestData(id)
+  local fn = HaveQuestData or (C_QuestLog and C_QuestLog.HaveQuestData)
+  if type(fn) ~= "function" then return false end
+  local ok, yes = pcall(fn, id)
+  return ok and yes == true
+end
+
 -- Quest id's tag: the game's, read now and kept, else the one the game
 -- reported before; { elite, kind, at } or nil. inLog: the quest is in the
--- log, where the game knows it: no tag read there is no tag (the record
--- goes).
+-- log, where the game knows it: its entry's title (or true, the title not
+-- given). No tag read there is no tag only when the game has the quest's
+-- data (QuestHelp.HaveQuestData), the entry has its title and the empty
+-- read repeats TAG_EMPTY_SECONDS or more after the first: then the record
+-- goes; until then it holds.
 function QuestHelp.QuestTag(id, inLog)
   id = num(id)
   if not id or id <= 0 then return nil end
@@ -2098,10 +2150,19 @@ function QuestHelp.QuestTag(id, inLog)
   local store = tagStore(false)
   local rec = store and store[id]
   if type(rec) ~= "table" then return nil end
-  if answered and inLog then
-    store[id] = nil
-    if tagsCountedIn == store then tagsCounted = tagsCounted - 1 end
-    return nil
+  local title = type(inLog) == "string" and inLog:match("%S") and inLog or nil
+  if answered and title and QuestHelp.HaveQuestData(id) then
+    local okT, t = pcall(GetTime)
+    t = okT and num(t) or nil
+    local first = tagEmptyAt[id]
+    if t and not first then
+      tagEmptyAt[id] = t
+    elseif t and first and t - first >= QuestHelp.TAG_EMPTY_SECONDS then
+      tagEmptyAt[id] = nil
+      store[id] = nil
+      if tagsCountedIn == store then tagsCounted = tagsCounted - 1 end
+      return nil
+    end
   end
   return rec
 end
@@ -2394,25 +2455,49 @@ end
 -- UPDATE_MOUSEOVER_UNIT), or whose nameplate comes into view
 -- (NAME_PLATE_UNIT_ADDED), whose reaction to them (UnitReaction) is
 -- Unfriendly or worse (3 or lower) won't give or take quests: kept per
--- character (npcUnfriendly: { [npc id] = { name, reaction, rep, at } }),
--- only for an NPC QuestieDB knows as a quest giver or ender, not of the
--- other side (friendlyToFaction), while the reputation fingerprint
--- (QuestHelp.RepPrint) is unchanged; Neutral or better (4 or higher) drops
--- the record. At most UNFRIENDLY_KEPT (the oldest go). Never read in combat,
--- nor when the game keeps the unit's identity secret (Collect.UnitHidden).
--- The giver rule (giverRep, and the hand-in NPCs of QuestHelp.RepGate)
--- counts such an NPC as one that refuses: this catches the givers whose
--- faction isn't in the data.
+-- character (npcUnfriendly: { [npc id] = { name, reaction, rep, at (the
+-- last reading), first (the first) } }), only for an NPC QuestieDB knows as
+-- a quest giver or ender, not of the other side (friendlyToFaction). One
+-- reading is not enough (an NPC hostile during an event, a creature id
+-- reused elsewhere, the character charmed when a nameplate shows): the
+-- first is kept apart (npcUnfriendlyFirst: { [npc id] = { name, reaction,
+-- rep, at } }), and the record is made by another reading
+-- UNFRIENDLY_AGAIN seconds or more later, the standings unchanged. Never
+-- for an NPC whose faction FactionData knows while the character stands
+-- Neutral or better with it (the game's value, else the faction's base):
+-- its reaction is not about reputation. A record holds while the
+-- reputation fingerprint (QuestHelp.RepPrint) is unchanged, and
+-- UNFRIENDLY_DAYS at most since it was last read; Neutral or better (4 or
+-- higher) drops it, and the first reading too. At most UNFRIENDLY_KEPT of
+-- each (the oldest go). Never read in combat, nor when the game keeps the
+-- unit's identity secret (Collect.UnitHidden). The giver rule (giverRep,
+-- and the hand-in NPCs of QuestHelp.RepGate) counts such an NPC as one that
+-- refuses: this catches the givers whose faction isn't in the data; a
+-- complete quest's hand-in is never dropped on such a record alone.
 QuestHelp.UNFRIENDLY_KEPT = 100
+QuestHelp.UNFRIENDLY_AGAIN = 600   -- seconds: a second reading this long after the first makes the record
+QuestHelp.UNFRIENDLY_DAYS = 3      -- a record not read again for this many days goes
 
-local function unfriendlyStore(create)
+-- The records (npcUnfriendly), or the first readings (first: npcUnfriendlyFirst).
+local function unfriendlyStore(create, first)
   local data = ns.Core and ns.Core.CharData and ns.Core:CharData()
   if type(data) ~= "table" then return nil end
-  if type(data.npcUnfriendly) ~= "table" then
+  local key = first and "npcUnfriendlyFirst" or "npcUnfriendly"
+  if type(data[key]) ~= "table" then
     if not create then return nil end
-    data.npcUnfriendly = {}
+    data[key] = {}
   end
-  return data.npcUnfriendly
+  return data[key]
+end
+
+-- Keeps at most UNFRIENDLY_KEPT entries of a store, the oldest out.
+local function keepNewest(store)
+  local all = {}
+  for npc, rec in pairs(store) do if type(rec) == "table" then all[#all + 1] = { npc = npc, at = num(rec.at) or 0 } end end
+  if #all > QuestHelp.UNFRIENDLY_KEPT then
+    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.npc < b.npc end)
+    for i = 1, #all - QuestHelp.UNFRIENDLY_KEPT do store[all[i].npc] = nil end
+  end
 end
 
 local function secretValue(v) return issecretvalue and issecretvalue(v) or false end
@@ -2447,8 +2532,11 @@ function QuestHelp:NoteReaction(unit)
   local okR, reaction = pcall(UnitReaction, unit, "player")
   if not okR or secretValue(reaction) or not num(reaction) then return nil end
   if reaction >= 4 then
-    local store = unfriendlyStore(false)
-    if store and store[id] then store[id] = nil; return "cleared" end
+    local store, firstStore = unfriendlyStore(false), unfriendlyStore(false, true)
+    local had = (store and store[id]) or (firstStore and firstStore[id])
+    if store then store[id] = nil end
+    if firstStore then firstStore[id] = nil end
+    if had then return "cleared" end
     return nil
   end
   -- Only an NPC that gives or takes quests (QuestieDB's word on it kept for
@@ -2468,7 +2556,11 @@ function QuestHelp:NoteReaction(unit)
       if type(friendly) == "string" and side and not friendly:find(side, 1, true) then quest = false end
     end
     local dbName = quest and get(db.npc, id, "name") or nil
-    local fresh = { reaction = reaction, quest = quest, name = type(dbName) == "string" and dbName or nil, starts = {} }
+    -- (Its faction, when FactionData knows its template: QuestieDB's factionID.)
+    local fd = ns.FactionData
+    local template = quest and num(get(db.npc, id, "factionID"))
+    local faction = template and type(fd) == "table" and type(fd.templates) == "table" and fd.templates[template] or nil
+    local fresh = { reaction = reaction, quest = quest, name = type(dbName) == "string" and dbName or nil, starts = {}, faction = faction }
     for _, q in ipairs(quest and starts or {}) do if num(q) then fresh.starts[#fresh.starts + 1] = q end end
     if index then
       if not known then
@@ -2480,47 +2572,91 @@ function QuestHelp:NoteReaction(unit)
     known = fresh
   end
   if not known.quest then return nil end
-  local store = unfriendlyStore(true)
-  if not store then return nil end
+  -- Its faction known (FactionData) and the character Neutral or better
+  -- with it: its reaction is not about reputation, nothing kept.
+  if known.faction then
+    local have = repValue(known.faction)
+    if have == nil then
+      local raceId, classId = raceAndClass()
+      have = QuestHelp.FactionBase(known.faction, raceId, classId)
+    end
+    if num(have) and have >= 0 then
+      local store, firstStore = unfriendlyStore(false), unfriendlyStore(false, true)
+      if store then store[id] = nil end
+      if firstStore then firstStore[id] = nil end
+      return nil
+    end
+  end
+  local store, firstStore = unfriendlyStore(true), unfriendlyStore(true, true)
+  if not (store and firstStore) then return nil end
   local name
   if UnitName then
     local okN, n = pcall(UnitName, unit)
     if okN and type(n) == "string" and not secretValue(n) then name = n end
   end
-  local fp = QuestHelp.RepPrint()
+  name = name or known.name
+  local fp, t = QuestHelp.RepPrint(), clock()
   local before = store[id]
-  local held = type(before) == "table" and (before.rep or false) == (fp or false)
-  store[id] = { name = name or known.name, reaction = reaction, rep = fp, at = clock() }
-  -- A record new (or one that no longer held, renewed): the faction gates
-  -- it implies form at once, for every quest the NPC starts (formGates; its
-  -- quests as QuestieDB gave them with the verdict). One that held already
-  -- formed them when it was made.
-  if not held and #known.starts > 0 then
+  -- A record still holding (the same standings, read lately): read again.
+  if type(before) == "table" and num(before.first) and (before.rep or false) == (fp or false)
+    and t - (num(before.at) or 0) <= QuestHelp.UNFRIENDLY_DAYS * 86400 then
+    before.name, before.reaction, before.at = name, reaction, t
+    return "recorded"
+  end
+  store[id] = nil
+  -- The first reading, kept apart; another UNFRIENDLY_AGAIN seconds or
+  -- more later, the standings the same, makes the record.
+  local first = firstStore[id]
+  if not (type(first) == "table" and (first.rep or false) == (fp or false) and t - (num(first.at) or t) <= QuestHelp.UNFRIENDLY_DAYS * 86400) then
+    firstStore[id] = { name = name, reaction = reaction, rep = fp, at = t }
+    keepNewest(firstStore)
+    return "first"
+  end
+  if t - (num(first.at) or t) < QuestHelp.UNFRIENDLY_AGAIN then return "first" end
+  firstStore[id] = nil
+  store[id] = { name = name, reaction = reaction, rep = fp, at = t, first = first.at }
+  -- The record new: the faction gates it implies form at once, for every
+  -- quest the NPC starts (formGates; its quests as QuestieDB gave them with
+  -- the verdict).
+  if #known.starts > 0 then
     local db = database()
-    for _, q in ipairs(known.starts) do formGates(db, q, id, store[id].name, store[id].at, "seen") end
+    for _, q in ipairs(known.starts) do formGates(db, q, id, name, t, "seen") end
   end
-  local all = {}
-  for npc, rec in pairs(store) do if type(rec) == "table" then all[#all + 1] = { npc = npc, at = num(rec.at) or 0 } end end
-  if #all > self.UNFRIENDLY_KEPT then
-    table.sort(all, function(a, b) if a.at ~= b.at then return a.at < b.at end return a.npc < b.npc end)
-    for i = 1, #all - self.UNFRIENDLY_KEPT do store[all[i].npc] = nil end
-  end
+  keepNewest(store)
   return "recorded"
 end
 
 -- The record that NPC npc won't deal with the character, while the
--- standings are as they were then (a record that no longer holds is
--- dropped), or nil. fp: the fingerprint, when already worked out.
+-- standings are as they were then and it was read within UNFRIENDLY_DAYS (a
+-- record that no longer holds is dropped), or nil. A record made on one
+-- reading (before two were needed: no `first`) counts as a first reading.
+-- fp: the fingerprint, when already worked out.
 function QuestHelp.SeenUnfriendly(npc, fp)
   local store = unfriendlyStore(false)
   local rec = store and store[npc]
   if type(rec) ~= "table" then return nil end
+  if not num(rec.first) then
+    store[npc] = nil
+    local firstStore = unfriendlyStore(true, true)
+    if firstStore and not firstStore[npc] then firstStore[npc] = { name = rec.name, reaction = rec.reaction, rep = rec.rep, at = rec.at } end
+    return nil
+  end
   if fp == nil then fp = QuestHelp.RepPrint() end
-  if (rec.rep or false) ~= (fp or false) then
+  if (rec.rep or false) ~= (fp or false) or clock() - (num(rec.at) or 0) > QuestHelp.UNFRIENDLY_DAYS * 86400 then
     store[npc] = nil
     return nil
   end
   return rec
+end
+
+-- How many NPCs were seen unfriendly once, waiting for a second reading
+-- (for the diagnostics).
+function QuestHelp.SeenUnfriendlyOnce()
+  local n = 0
+  for _, rec in pairs(unfriendlyStore(false, true) or {}) do
+    if type(rec) == "table" and clock() - (num(rec.at) or 0) <= QuestHelp.UNFRIENDLY_DAYS * 86400 then n = n + 1 end
+  end
+  return n
 end
 
 -- The records still holding: { { npc, name, reaction, at } }, newest first.
@@ -2539,7 +2675,8 @@ end
 -- A faction that refused the character once ------------------------------------------------
 -- A giver that refused a quest rewarding reputation with faction F (a
 -- not-offered record learned at its window, QuestHelp:LearnNotOffered; or an
--- NPC seen unfriendly, QuestHelp:NoteReaction, that starts such a quest),
+-- NPC seen unfriendly, QuestHelp:NoteReaction, that starts such a quest: a
+-- record of two readings, as any; a gate one reading made before goes),
 -- while the character stands below Neutral with F (the game's value, else
 -- the faction's base, QuestHelp.FactionBase; unknown: nothing), makes a
 -- gate for F: F's other quests probably need a better standing too. A
@@ -2586,7 +2723,8 @@ formGates = function(db, quest, npc, name, at, via)
     local store = gateStore(false)
     local had = store and store[f]
     if level and value < 0 and not (type(had) == "table" and had.level == level) then
-      local g = { level = level, from = quest, npc = npc, name = name, at = num(at) or clock(), via = via }
+      -- (One from an NPC seen unfriendly: made from a record of two readings, `two`.)
+      local g = { level = level, from = quest, npc = npc, name = name, at = num(at) or clock(), via = via, two = via == "seen" or nil }
       local s = gateStore(true)
       if s then s[f] = g end
       formed[f] = g
@@ -2607,7 +2745,8 @@ function QuestHelp.FactionGates(p)
   local store = gateStore(false)
   for f, g in pairs(store or {}) do
     local level = num(f) and type(g) == "table" and standingWith(f, raceId, classId)
-    if level and level == g.level then out[f] = g else store[f] = nil end
+    -- (A gate an NPC seen unfriendly once made, before a record took two readings: it goes.)
+    if level and level == g.level and not (g.via == "seen" and not g.two) then out[f] = g else store[f] = nil end
   end
   local db = database()
   if db then
@@ -2828,7 +2967,7 @@ end
 -- normal one. The repeat kinds first (QuestHelp.Repeatable: never planned,
 -- whatever else it is; a repeatable quest's first time is "repeatable" with
 -- the route's option "Skip repeatable quests" on, else no kind of its own;
--- inLog: { frequency, xp } for a quest in the log), then the game's quest
+-- inLog: { frequency, xp, title } for a quest in the log), then the game's quest
 -- tag (it knows the quests in the log, and may know others; when it says
 -- nothing, the tag it reported before: QuestHelp.QuestTag), then a
 -- battleground's quest (pvp), then the tag's elite flag and the quest log's
@@ -2840,7 +2979,7 @@ function QuestHelp.Kind(id, suggestedGroup, inLog)
   if as == "daily" or as == "weekly" or as == "repeat" then return as end
   if as == "first time" and QuestHelp.SkipRepeatables() then return "repeatable" end
   local elite = false
-  local tag = QuestHelp.QuestTag(id, inLog ~= nil)
+  local tag = QuestHelp.QuestTag(id, inLog ~= nil and (type(inLog) == "table" and type(inLog.title) == "string" and inLog.title or true) or nil)
   if tag then
     if tag.kind then return tag.kind end
     elite = tag.elite and true or false

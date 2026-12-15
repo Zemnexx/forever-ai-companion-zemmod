@@ -14,6 +14,8 @@ import { createPlugins } from '../src/plugins.js';
 import { runInLang } from '../src/i18n.js';
 import {
   ADVICE_MAX, HEARTH_MIN_YARDS, MAX_STEPS, REASON_MAX, buildRouteMessage, buildRouteSystem, checkPlan, createRoute, extractJson,
+  CHECK_DEFAULTS, checkLimits, orderRate, TEXT_STEPS, AI_TRAVEL_MIN, AI_TRAVEL_SHARE, AI_LEFT_SHARE, HEARTH_READY_MIN, CROSS_MAX,
+  STEER_MIN_MINUTES, STEER_MAX_MINUTES, STEER_LIST_MAX, STEER_NAME_MIN, STEER_NAME_MAX, ELITE_EASY_BELOW, FLY_MIN, FLY_CUT, FLIGHTS_SHOWN,
 } from '../src/route.js';
 import { runLua } from './helpers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
@@ -510,4 +512,76 @@ test('the AI gets the zone outlook and keeps its order: no zone repair (the chec
   assert.match(en, /When the current hub runs dry, move on to the next one, across the sea too, by the "crossings" given: the stops on the other continent are new hubs, never drop them to stay where you are\. Among equal choices, lower-level zones first/);
   assert.match(en, /Do not leave out stops for their worth: the addon already chose them by worth, the creatures their work kills included\. Leave a stop out only when your order can't hold it/);
   assert.match(en, /Name the next zone in the advice from "zoneOutlook"/);
+});
+
+test('the AI check\'s limits have one source: each Route constant the app mirrors equals its export, and the addon sends them ("check") for the app to use', () => {
+  const out = JSON.parse(runLua(BOOT + `
+    local R = ns.Route
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ check = R:Payload(r).check, floor = r.floor,
+      consts = { MAX_STEPS = R.MAX_STEPS, TEXT_STEPS = R.TEXT_STEPS, AI_TRAVEL_MIN = R.AI_TRAVEL_MIN, AI_TRAVEL_SHARE = R.AI_TRAVEL_SHARE,
+        AI_LEFT_SHARE = R.AI_LEFT_SHARE, HEARTH_MIN = R.HEARTH_MIN, HEARTH_READY_MIN = R.HEARTH_READY_MIN, CROSS_MAX = R.CROSS_MAX,
+        STEER_MIN_MINUTES = R.STEER_MIN_MINUTES, STEER_MAX_MINUTES = R.STEER_MAX_MINUTES, STEER_LIST_MAX = R.STEER_LIST_MAX,
+        STEER_NAME_MIN = R.STEER_NAME_MIN, STEER_NAME_MAX = R.STEER_NAME_MAX, ELITE_EASY_BELOW = R.ELITE_EASY_BELOW,
+        FLY_MIN = R.FLY_MIN, FLY_CUT = R.FLY_CUT, MAX_FLIGHTS = R.MAX_FLIGHTS } })`, {}, ROUTE_FILES, ROUTE_PRELUDE));
+  // Each constant, by name, against the app's own (FLY_CUT, a third, to the two decimals the addon's JSON gives).
+  const { FLY_CUT: flyCut, ...consts } = out.consts;
+  assert.ok(Math.abs(flyCut - FLY_CUT) < 0.005, String(flyCut));
+  assert.deepEqual(consts, {
+    MAX_STEPS, TEXT_STEPS, AI_TRAVEL_MIN, AI_TRAVEL_SHARE, AI_LEFT_SHARE, HEARTH_MIN: HEARTH_MIN_YARDS, HEARTH_READY_MIN, CROSS_MAX,
+    STEER_MIN_MINUTES, STEER_MAX_MINUTES, STEER_LIST_MAX, STEER_NAME_MIN, STEER_NAME_MAX, ELITE_EASY_BELOW, FLY_MIN,
+    MAX_FLIGHTS: FLIGHTS_SHOWN,
+  });
+  // The request's "check": every limit the app's check would otherwise keep a copy of, and the plan's floor.
+  const { floor, ...limits } = out.check;
+  const { floor: noFloor, ...defaults } = CHECK_DEFAULTS;
+  assert.deepEqual(limits, defaults);
+  assert.equal(noFloor, 0, 'an older addon sends no floor');
+  assert.equal(floor, out.floor);
+  assert.deepEqual(checkLimits({ check: out.check }), out.check);
+});
+
+test('the app checks by the addon\'s limits when it sends them, its own for an older addon; the AI is told the same numbers and never shown "check"', () => {
+  const base = PLAN();
+  // At most 4 steps by the addon's word (an older addon: MAX_STEPS).
+  const answer = { steps: base.localOrder.filter((st) => st.stop).map((st) => ({ stop: st.stop, why: 'Because.', how: 'This way.' })) };
+  const old = checkPlan(answer, base);
+  const four = checkPlan(answer, { ...base, check: { maxSteps: 4, textSteps: 1 } });
+  assert.ok(old.steps.length > 4);
+  assert.ok(four.steps.length <= 4, order(four));
+  assert.ok(dropped(four)['too many steps'] > 0);
+  assert.equal(four.steps[0].why, 'Because.');
+  assert.ok(four.steps.slice(1).every((st) => st.why === undefined && st.how === undefined), 'why and how for the first textSteps only');
+  // A hearthstone 10 minutes from ready: not ready by the app's 5, ready by an addon's 15.
+  const cool = { ...base, hearth: { ...base.hearth, cooldownMin: 10 } };
+  const hearth = { steps: [{ stop: 't6571' }, { kind: 'hearth' }, { stop: 'p50' }, { stop: 't51' }] };
+  assert.equal(dropped(checkPlan(hearth, cool))['hearthstone not ready'], 1);
+  assert.equal(dropped(checkPlan(hearth, { ...cool, check: { hearthReadyMin: 15 } }))['hearthstone not ready'], undefined);
+  // The steer's play time, bounded by the addon's numbers.
+  const steer = { steps: [{ stop: 't6571' }], steer: { horizonMinutes: 300 } };
+  const notes = { ...base, playerNotes: 'I have five hours.' };
+  assert.equal(checkPlan(steer, notes).steer.horizonMinutes, STEER_MAX_MINUTES);
+  assert.equal(checkPlan(steer, { ...notes, check: { steerMaxMinutes: 300 } }).steer.horizonMinutes, 300);
+  // The rules the AI reads carry the addon's numbers; the message never shows "check".
+  assert.match(buildRouteSystem('en', checkLimits({ check: { maxSteps: 80, textSteps: 30 } })), /At most 80 steps/);
+  assert.match(buildRouteSystem('en'), new RegExp(`At most ${MAX_STEPS} steps`));
+  const message = buildRouteMessage({ ...base, check: { maxSteps: 80, floor: 431 } });
+  assert.doesNotMatch(message, /"check"/);
+  assert.doesNotMatch(message, /"floor"/);
+});
+
+test('one rate for "which order is better", as the addon\'s Route.OrderRate: the experience within the plan\'s length and the floor\'s for the minutes it leaves unused, over that length', () => {
+  const base = { ...PLAN(), travel: { yardsPerSecond: 7 }, horizonMinutes: 120 };
+  for (const s of base.stops) s.xp = 1000;
+  const stops = new Map(base.stops.map((s) => [s.id, s]));
+  const flights = new Map(base.flights.map((f) => [f.id, f]));
+  const none = orderRate(base.localOrder, base, stops, flights);
+  const withFloor = orderRate(base.localOrder, { ...base, check: { floor: 300 } }, stops, flights);
+  // The order takes less than its 120 minutes: what it leaves unused counts at 300 a minute.
+  assert.ok(none > 0);
+  assert.ok(withFloor > none);
+  assert.ok(withFloor < 300 * 60 + none, `${withFloor} against ${none}`);
+  // Longer than the length: nothing unused, the floor changes nothing.
+  const short = { ...base, horizonMinutes: 1 };
+  assert.equal(orderRate(base.localOrder, { ...short, check: { floor: 300 } }, stops, flights), orderRate(base.localOrder, short, stops, flights));
 });

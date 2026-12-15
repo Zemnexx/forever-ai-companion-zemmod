@@ -340,6 +340,35 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
   assert.deepEqual(out.thin, ['o1', 'o2', 'o3', 'p1', 'p3', 't1', 't2', 't3']);
 });
 
+test('the planner, a plan short of its least with a floor: a giver close by whose work is a lone quest far away is left out for that (Route.Select\'s lone rule), and the reason says so', () => {
+  const out = json(`
+    local P = ns.Route.Place
+    local here = P(1440, 50, 50)
+    local function s(id, kind, x, y, xp, extra)
+      local p = P(1440, x, y)
+      p.id, p.kind, p.q, p.title, p.lvl, p.rel, p.xp = id, kind, tonumber(id:sub(2)), id, 47, 0, xp
+      for k, v in pairs(extra or {}) do p[k] = v end
+      return p
+    end
+    -- As above: quest 3's giver 40 yd away, its work 2,500 yd off; here worth 4,000.
+    local work, back = { forPickup = true, outsidePool = true }, { afterObjective = true, outsidePool = true }
+    local list = {
+      s("o2", "objective", 52, 50, 900), s("t2", "turnin", 53, 50, 900),
+      s("p3", "pickup", 50, 51, 4000, { outsidePool = true }), s("o3", "objective", 95, 95, 4000, work), s("t3", "turnin", 50, 51, 4000, back),
+    }
+    local kept, _, info = ns.Route.Select(list, here, { level = 47, floor = 50, speed = 11 })
+    local ids = {}
+    for _, k in ipairs(kept) do ids[#ids + 1] = k.id end
+    table.sort(ids)
+    ns.Route.lastBuild = { excludedIds = {}, stops = list, nearLeft = info.nearLeft, kept = {}, reached = {}, offered = {} }
+    RESULT = ns.Json.Encode({ kept = ids, left = info.nearLeft[3] or false,
+      why = ns.Route:RouteReason({ at = here, minMinutes = 45, stops = {} }, 3, 0) or false })`);
+  assert.deepEqual(out.kept, ['o2', 't2']);
+  assert.equal(out.left.lone, true);
+  assert.ok(out.left.travel > 3, JSON.stringify(out.left));
+  assert.match(out.why, /^giver 40 yd away, but its work is a lone quest [\d.]+ min of travel away: a plan under 45 minutes goes that far only for a hub \(2 quests in one zone\)$/);
+});
+
 test('a quest giver right by the character whose work is across the zone is not worth the detour: left out, with why; with its work by the giver, it is in', () => {
   const run = (far) => json(`
     -- (The fill's bar from the first quest on: see above.)

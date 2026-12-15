@@ -78,6 +78,8 @@ const WORLD = `
   function GUID(npc) return "Creature-0-1-0-1-" .. npc .. "-0000ABCD" end
   function LIST(npc, offered) UNITS.npc, OFFERED = GUID(npc), offered; FIRE("GOSSIP_SHOW") end
   function LOOK(npc, reaction, name) UNITS.target, REACTION.target, UNIT_NAME = GUID(npc), reaction, name; FIRE("PLAYER_TARGET_CHANGED") end
+  -- Looked at twice, QuestHelp.UNFRIENDLY_AGAIN apart: a record (one reading is none, nor a gate).
+  function LOOK2(npc, reaction, name) LOOK(npc, reaction, name); NOW = NOW + ns.QuestHelp.UNFRIENDLY_AGAIN; LOOK(npc, reaction, name) end
   function STATE()
     local r = PLAN(true)
     return { report = IN_PLAN(r, 3851), furze = IN_PLAN(r, 3860), graal = IN_PLAN(r, 3870), nafien = IN_PLAN(r, 3880),
@@ -139,7 +141,7 @@ test('Report to Rageroar not offered at Hostile makes a gate for Timbermaw Hold:
   assert.match(out.lineAfter, /; gates: none$/);
 });
 
-test('no gate at Neutral, nor when QuestieDB has no reputationReward for the quest refused (the diagnostics show it has none); a gate from an NPC seen unfriendly that starts such a quest', () => {
+test('no gate at Neutral, nor when QuestieDB has no reputationReward for the quest refused (the diagnostics show it has none); a gate from an NPC seen unfriendly twice, 10 minutes apart, that starts such a quest (once: none)', () => {
   const run = (setup) => json(`
     ns.Route.GIVERS_KEPT = 30
     ${setup}
@@ -158,13 +160,32 @@ test('no gate at Neutral, nor when QuestieDB has no reputationReward for the que
   assert.match(noData.line, /givers: .*3860 \(rewards: none in Questie, after: none in Questie\) giver 43860 Furze: factionID 0 \(unknown\)/);
   assert.match(noData.line, /not offered: 1 \(3851 by 43851 at [^;]*\(rewards: none in Questie\)\)/, 'why no gate formed');
   assert.match(noData.line, /; gates: none$/);
-  // Ekkal seen Hostile: his quest out by the giver rule, the others of Timbermaw Hold by a gate.
-  const seen = run('LOOK(43851, 2, "Ekkal")');
+  // Ekkal seen Hostile once: no record, no gate.
+  const once = run('LOOK(43851, 2, "Ekkal")');
+  assert.equal(once.gate, false);
+  assert.deepEqual([once.state.report, once.state.furze, once.state.graal], [true, true, true]);
+  // Seen Hostile again 10 minutes later: his quest out by the giver rule, the others of Timbermaw Hold by a gate.
+  const seen = run('LOOK2(43851, 2, "Ekkal")');
   assert.deepEqual(seen.gate, { level: 2, from: 3851, npc: 43851, name: 'Ekkal', via: 'seen' });
   assert.deepEqual(seen.state, { report: false, furze: false, graal: false, nafien: true, dawn: true, duty: true, rep: 3, notOffered: 0 });
   assert.equal(seen.why, 'probably needs a better standing with Timbermaw Hold: Ekkal was unfriendly to you at Hostile');
   assert.match(seen.line, /; gates: Timbermaw Hold at Hostile \(43851 Ekkal seen unfriendly \d{4}-\d\d-\d\d \d\d:\d\d\): 3860, 3870$/);
   assert.match(seen.line, /unfriendly seen: 1 \(43851 Ekkal, reaction 2 at [^;]*\(its quests reward Timbermaw Hold\)\)/);
+});
+
+test('a gate an NPC seen unfriendly once made (before a record took two readings) goes at the next plan; one made from a record of two readings holds', () => {
+  const out = json(`
+    local gate = { level = 2, from = 3851, npc = 43851, name = "Ekkal", at = time(), via = "seen" }
+    ns.Core:CharData().factionGates = { [576] = gate }
+    local a = { old = STATE(), oldGate = GATE() }
+    gate.two = true
+    ns.Core:CharData().factionGates = { [576] = gate }
+    a.two, a.twoGate = STATE(), GATE()
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.oldGate, false);
+  assert.deepEqual([out.old.furze, out.old.graal], [true, true]);
+  assert.deepEqual(out.twoGate, { level: 2, from: 3851, npc: 43851, name: 'Ekkal', via: 'seen' });
+  assert.deepEqual([out.two.furze, out.two.graal], [false, false]);
 });
 
 test('the reputation line says what QuestieDB has of each planned pick-up: the factions it rewards, a reputation it needs, its prerequisites, and a factionID of 0 or none as unknown', () => {
@@ -216,9 +237,9 @@ test('a gate forms when the refusal is learned: the record dropped before the ne
     a.record = ns.Core:CharData().questsNotOffered[3851] ~= nil
     a.gate = GATE()
     a.why = ns.Route:RouteReason(ns.Route:Current(), 3860, 0)
-    -- Ekkal seen Hostile, no plan made since; then Argent Dawn crosses to Honored.
+    -- Ekkal seen Hostile (twice), no plan made since; then Argent Dawn crosses to Honored.
     ns.Core:CharData().factionGates = nil
-    LOOK(43851, 2, "Ekkal")
+    LOOK2(43851, 2, "Ekkal")
     a.seenFormed = GATE()
     REP[529] = 9000
     a.seenState = STATE()

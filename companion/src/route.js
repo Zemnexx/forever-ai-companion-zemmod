@@ -45,6 +45,31 @@ export const STEER_NAME_MAX = 40;      // ...and at most: a longer one is cut, w
 export const ELITE_EASY_BELOW = 4;     // an elite or group quest this many levels below the character is easy (as Route.ELITE_EASY_BELOW)
 export const FLIGHTS_SHOWN = 30;       // known flight points the AI is shown, the nearest the character, when the addon sends no "maxFlights" (as Route.MAX_FLIGHTS)
 
+// The AI check's limits the addon sends once ("check": Route.CheckForApp),
+// as it sends the travel numbers: maxSteps, textSteps, the AI order's
+// margins, the hearthstone's, the steer's, crossMax, and the plan's floor
+// (experience per minute, for the one rate: orderRate). The app's own
+// values above stand in for an addon that does not send one (an older one).
+export const CHECK_DEFAULTS = {
+  maxSteps: MAX_STEPS, textSteps: TEXT_STEPS, aiTravelMin: AI_TRAVEL_MIN, aiTravelShare: AI_TRAVEL_SHARE, aiLeftShare: AI_LEFT_SHARE,
+  hearthMinYards: HEARTH_MIN_YARDS, hearthReadyMin: HEARTH_READY_MIN, steerMinMinutes: STEER_MIN_MINUTES, steerMaxMinutes: STEER_MAX_MINUTES,
+  steerListMax: STEER_LIST_MAX, steerNameMin: STEER_NAME_MIN, steerNameMax: STEER_NAME_MAX, crossMax: CROSS_MAX, floor: 0,
+};
+
+// The limits a plan is checked by: the addon's ("check"), each a number
+// 0 or more, else the app's own (CHECK_DEFAULTS).
+export function checkLimits(plan) {
+  const out = { ...CHECK_DEFAULTS };
+  const sent = plan?.check;
+  if (sent && typeof sent === 'object') {
+    for (const k of Object.keys(out)) {
+      const v = Number(sent[k]);
+      if (sent[k] != null && Number.isFinite(v) && v >= 0) out[k] = v;
+    }
+  }
+  return out;
+}
+
 const QUEST_KINDS = new Set(['pickup', 'objective', 'turnin']);
 
 // The AI's answer is one JSON object, but not every provider can be made to
@@ -181,13 +206,13 @@ const asciiLower = (s) => String(s).replace(/[A-Z]/g, (c) => c.toLowerCase());
 
 // A quest giver's name or a quest title as the steer keeps it (as
 // Route.SteerName): the game's escape sequences and control characters out,
-// spaces collapsed and trimmed, STEER_NAME_MAX characters at most. null for
-// what is not a string.
-export function steerName(v) {
+// spaces collapsed and trimmed, `max` characters at most (STEER_NAME_MAX, or
+// the addon's: checkLimits). null for what is not a string.
+export function steerName(v, max = STEER_NAME_MAX) {
   if (typeof v !== 'string') return null;
   let s = v.replace(/\|c[0-9a-fA-F]{8}/g, '').replace(/\|r/g, '').replace(/\|/g, '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   const chars = Array.from(s);
-  if (chars.length > STEER_NAME_MAX) s = chars.slice(0, STEER_NAME_MAX).join('').replace(/ $/, '');
+  if (chars.length > max) s = chars.slice(0, max).join('').replace(/ $/, '');
   return s;
 }
 
@@ -199,11 +224,13 @@ export function steerName(v) {
 // (steerName) are not checked against the request: they apply to quests not
 // in it yet; one shorter than STEER_NAME_MIN characters is dropped, the same
 // one twice (in any capitals) kept once. The rules the addon already had for
-// these notes ("steer" in the request) come first. Returns { steer, dropped
-// (what did not hold) } or null: no notes, no steer.
+// these notes ("steer" in the request) come first. The limits are the
+// addon's when it sends them (checkLimits). Returns { steer, dropped (what
+// did not hold) } or null: no notes, no steer.
 export function validateSteer(answer, plan, stops, zones) {
   const notes = typeof plan?.playerNotes === 'string' && plan.playerNotes.trim() ? plan.playerNotes : null;
   if (!notes) return null;
+  const lim = checkLimits(plan);
   const raw = plan?.steer && typeof plan.steer === 'object' ? plan.steer : answer?.steer;
   if (!raw || typeof raw !== 'object') return null;
   const names = new Map(zones);
@@ -217,7 +244,7 @@ export function validateSteer(answer, plan, stops, zones) {
     const out = [];
     for (const z of list(raw[key])) {
       const name = typeof z === 'string' ? names.get(z.trim().toLowerCase()) : null;
-      if (name && !out.includes(name) && out.length < STEER_LIST_MAX) out.push(name);
+      if (name && !out.includes(name) && out.length < lim.steerListMax) out.push(name);
       else if (!name) dropped.push(`${key}: ${plainText(String(z), 40) || '?'}`);
     }
     if (out.length) steer[key] = out;
@@ -226,10 +253,10 @@ export function validateSteer(answer, plan, stops, zones) {
     const out = [];
     const seen = new Set();
     for (const v of list(raw[key])) {
-      const name = steerName(v);
+      const name = steerName(v, lim.steerNameMax);
       if (name === null) dropped.push(`${key}: ? (not a name)`);
-      else if (Array.from(name).length < STEER_NAME_MIN) dropped.push(`${key}: ${name || '?'} (too short)`);
-      else if (!seen.has(asciiLower(name)) && out.length < STEER_LIST_MAX) {
+      else if (Array.from(name).length < lim.steerNameMin) dropped.push(`${key}: ${name || '?'} (too short)`);
+      else if (!seen.has(asciiLower(name)) && out.length < lim.steerListMax) {
         seen.add(asciiLower(name));
         out.push(name);
       }
@@ -239,14 +266,14 @@ export function validateSteer(answer, plan, stops, zones) {
   const qs = [];
   for (const q of list(raw.avoidQuests)) {
     const id = Number(q);
-    if (Number.isFinite(id) && quests.has(id) && !qs.includes(id) && qs.length < STEER_LIST_MAX) qs.push(id);
+    if (Number.isFinite(id) && quests.has(id) && !qs.includes(id) && qs.length < lim.steerListMax) qs.push(id);
     else if (!(Number.isFinite(id) && qs.includes(id))) dropped.push(`avoidQuests: ${plainText(String(q), 20) || '?'}`);
   }
   if (qs.length) steer.avoidQuests = qs.sort((a, b) => a - b);
   if (raw.horizonMinutes != null) {
     const m = Number(raw.horizonMinutes);
     if (Number.isFinite(m)) {
-      const b = Math.max(STEER_MIN_MINUTES, Math.min(STEER_MAX_MINUTES, Math.floor(m + 0.5)));
+      const b = Math.max(lim.steerMinMinutes, Math.min(lim.steerMaxMinutes, Math.floor(m + 0.5)));
       if (b !== m) dropped.push(`horizonMinutes: ${m}, bounded to ${b}`);
       steer.horizonMinutes = b;
     } else {
@@ -345,10 +372,12 @@ function placeOf(st, plan, stops, flights, crossings) {
 // world positions to measure; without them it is not kept); what follows it
 // at the bind point must not be only turn-ins (handing quests in is left to
 // the player) nor nothing; and once per route (its cooldown is an hour).
+// (The limits: the addon's when it sends them, checkLimits.)
 export function hearthProblem(steps, i, plan, stops, flights, usedBefore, crossings) {
   const h = plan.hearth;
+  const lim = checkLimits(plan);
   if (usedBefore) return 'hearthstone used already';
-  if (!h || h.missing || typeof h.cooldownMin !== 'number' || h.cooldownMin > HEARTH_READY_MIN) return 'hearthstone not ready';
+  if (!h || h.missing || typeof h.cooldownMin !== 'number' || h.cooldownMin > lim.hearthReadyMin) return 'hearthstone not ready';
   if (!h.zone) return 'bind place unknown';
   let from = null;
   for (let j = i - 1; j >= 0 && !from; j--) {
@@ -369,7 +398,7 @@ export function hearthProblem(steps, i, plan, stops, flights, usedBefore, crossi
   }
   if (from?.zone && from.zone === h.zone) return 'not a long skip';
   const d = yards(from, h);
-  if (d == null || d < HEARTH_MIN_YARDS) return 'not a long skip';
+  if (d == null || d < lim.hearthMinYards) return 'not a long skip';
   let quests = 0;
   let turnins = 0;
   for (let j = i + 1; j < steps.length; j++) {
@@ -811,7 +840,8 @@ export function zoneChanges(steps, plan, stops) {
 // The hearthstone as a crossing: ready, and its place known.
 function readyHearth(plan) {
   const h = plan?.hearth;
-  return h && !h.missing && typeof h.cooldownMin === 'number' && h.cooldownMin <= HEARTH_READY_MIN && h.wx != null && h.c != null ? h : null;
+  return h && !h.missing && typeof h.cooldownMin === 'number' && h.cooldownMin <= checkLimits(plan).hearthReadyMin && h.wx != null && h.c != null
+    ? h : null;
 }
 
 // The stops of each quest the addon sent: quest -> [stop ids]. A quest's
@@ -834,15 +864,19 @@ function wholeIn(steps, stops) {
   return whole;
 }
 
-// Experience per hour of an order of steps over the horizon: from where the
-// character stands, each stop's travel and work ("minutes") in turn, a
-// hearthstone step jumping to where it is bound; a quest's experience counts
-// at its last stop in the order, only when the order holds all of its stops,
-// and only within the horizon; the creatures an objective kills ("killXp")
+// The one rate two orders are weighed by (as Route.OrderRate in the
+// addon), in experience per hour: from where the character stands, each
+// stop's travel and work ("minutes") in turn, a hearthstone step jumping to
+// where it is bound; a quest's experience counts at its last stop in the
+// order, only when the order holds all of its stops, and only within the
+// horizon (the plan's length); the creatures an objective kills ("killXp")
 // at that objective, doubled as far as the rested pool ("rested") goes (as
-// Route.OrderMinutes). Over the horizon's hours when there is one (an order
-// shorter than it counts the rest as nothing), else over its own minutes.
-export function xpPerHour(steps, plan, stops, flights, crossings = crossingsOf(plan)) {
+// Route.OrderMinutes); and the minutes of the horizon the order leaves
+// unused at the floor (the addon's "check".floor, experience per minute;
+// none from an older addon):
+//   (XP within the horizon + floor x the unused minutes) / the horizon.
+// Without a horizon, over the order's own minutes.
+export function orderRate(steps, plan, stops, flights, crossings = crossingsOf(plan)) {
   const tr = travelModel(plan);
   const cross = { crossings, hearth: readyHearth(plan) };
   const horizon = Number(plan?.horizonMinutes) > 0 ? Number(plan.horizonMinutes) : null;
@@ -877,8 +911,11 @@ export function xpPerHour(steps, plan, stops, flights, crossings = crossingsOf(p
     }
   });
   const m = horizon || minutes;
-  return m > 0 ? Math.floor(inside / m * 60 + 0.5) : 0;
+  const unused = horizon ? Math.max(0, horizon - minutes) : 0;
+  return m > 0 ? Math.floor((inside + checkLimits(plan).floor * unused) / m * 60 + 0.5) : 0;
 }
+// (Its older name.)
+export const xpPerHour = orderRate;
 
 // The stops of an order of steps, in turn.
 const stopSeq = (steps, stops) => steps.map((st) => st?.stop && stops.get(st.stop)).filter(Boolean);
@@ -922,8 +959,9 @@ export function orderXp(seq, plan, stops) {
   return Math.floor(xp + 0.5);
 }
 
-// How much more travel than the addon's own the AI's order may take.
-export const travelMargin = (own) => Math.max(AI_TRAVEL_MIN, AI_TRAVEL_SHARE * own);
+// How much more travel than the addon's own the AI's order may take (lim:
+// checkLimits, the app's own numbers when not given).
+export const travelMargin = (own, lim = CHECK_DEFAULTS) => Math.max(lim.aiTravelMin, lim.aiTravelShare * own);
 
 // At most MAX_STEPS steps, whole quests (as Route.CutWhole): past the limit,
 // a quest any of whose stops in the order would be cut goes whole (never a
@@ -945,8 +983,8 @@ export function cutWhole(steps, stops, max = MAX_STEPS) {
 
 // Checks the AI's answer against what was sent. Returns { steps, leftOut,
 // advice, dropped: [{ why, n }], xpRates, travelMinutes, zoneChanges, xp }:
-// xpRates = { ai, own } (experience per hour of the AI's order and of the
-// addon's own over the horizon), with keptLocal: true when the addon's own
+// xpRates = { ai, own } (the one rate of the AI's order and of the addon's
+// own: orderRate, over the horizon), with keptLocal: true when the addon's own
 // order is returned instead, and why, the first that holds: "zones" (it
 // changed zones more often than the addon's own for the same stops),
 // "travel" (it took more than the addon's own travel for the same stops and
@@ -954,6 +992,8 @@ export function cutWhole(steps, stops, max = MAX_STEPS) {
 // experience: orderXp);
 // travelMinutes, zoneChanges and xp = { ai, own }.
 export function checkPlan(answer, plan) {
+  // (The addon's limits when it sends them: checkLimits.)
+  const lim = checkLimits(plan);
   const stops = new Map(list(plan?.stops).filter((s) => s && typeof s.id === 'string').map((s) => [s.id, s]));
   const flights = new Map(list(plan?.flights).filter((f) => f && Number.isFinite(Number(f.id))).map((f) => [Number(f.id), f]));
   const crossings = crossingsOf(plan);
@@ -981,7 +1021,7 @@ export function checkPlan(answer, plan) {
   const how = (s) => plainText(s?.how, HOW_MAX) || undefined;
   const seen = new Set();
   let steps = [];
-  for (const s of list(answer?.steps).slice(0, MAX_STEPS * 3)) {
+  for (const s of list(answer?.steps).slice(0, lim.maxSteps * 3)) {
     if (!s || typeof s !== 'object') { drop('not a step'); continue; }
     const kind = String(s.kind ?? '').toLowerCase();
     if (s.stop !== undefined && s.stop !== null) {
@@ -1089,12 +1129,12 @@ export function checkPlan(answer, plan) {
     if (flownOn.added) drop('flight added', flownOn.added);
   }
   // At most MAX_STEPS steps, whole quests.
-  const cut = cutWhole(out, stops);
+  const cut = cutWhole(out, stops, lim.maxSteps);
   if (cut.cut) drop('too many steps', cut.cut);
   let final = cut.steps;
   // "why" and "how" for the first TEXT_STEPS steps only: past them the
   // addon shows its own text.
-  final.forEach((st, i) => { if (i >= TEXT_STEPS) { delete st.why; delete st.how; } });
+  final.forEach((st, i) => { if (i >= lim.textSteps) { delete st.why; delete st.how; } });
   // The AI's order against the addon's own (Route:OnResult does the same):
   // its travel for the same stops (the addon's own without what the AI left
   // out), its zone changes, and the experience of the quests it does.
@@ -1137,12 +1177,12 @@ export function checkPlan(answer, plan) {
     travel = { ai: round1(travelRaw.ai), own: round1(travelRaw.own) };
     zoneCount = { ai: zoneChanges(asSteps(aiSeq), plan, stops), own: zoneChanges(asSteps(ownLike), plan, stops) };
     xpOf = { ai: orderXp(aiSeq, plan, stops), own: orderXp(ownSeq, plan, stops) };
-    xpRates = { ai: xpPerHour(final, rated, stops, flights, crossings), own: xpPerHour(ownSteered, rated, stops, flights, crossings) };
+    xpRates = { ai: orderRate(final, rated, stops, flights, crossings), own: orderRate(ownSteered, rated, stops, flights, crossings) };
     let why = null;
     if (ownSeq.length) {
       if (zoneCount.ai > zoneCount.own) why = 'zones';
-      else if (travelRaw.ai > travelRaw.own + travelMargin(travelRaw.own) + 1e-9) why = 'travel';
-      else if (xpOf.ai < xpOf.own * (1 - AI_LEFT_SHARE) - 1e-9) why = 'leftOut';
+      else if (travelRaw.ai > travelRaw.own + travelMargin(travelRaw.own, lim) + 1e-9) why = 'travel';
+      else if (xpOf.ai < xpOf.own * (1 - lim.aiLeftShare) - 1e-9) why = 'leftOut';
     }
     if (why) {
       xpRates.keptLocal = true;
@@ -1152,7 +1192,7 @@ export function checkPlan(answer, plan) {
         zones: 'AI order changed zones more often: the route\'s own kept',
         leftOut: 'AI order leaves out too much: the route\'s own kept',
       }[why]);
-      final = cutWhole(ownSteered, stops).steps;
+      final = cutWhole(ownSteered, stops, lim.maxSteps).steps;
     }
   }
   if (steering?.dropped.length) drop('steering rule dropped', steering.dropped.length);
@@ -1177,7 +1217,8 @@ const LANGUAGE = {
 };
 
 // The instructions for the AI.
-export function buildRouteSystem(lang = 'en') {
+export function buildRouteSystem(lang = 'en', limits = CHECK_DEFAULTS) {
+  const lim = { ...CHECK_DEFAULTS, ...limits };
   return `You plan a short questing route for a player of World of Warcraft: Forever (the original 2004 game, level cap 60). The game addon sends you, as JSON:
 - "at": where the character stands (zone; x, y on the zone map from 0 to 100; c, wx, wy: continent and position in yards in the world, when known; "continent": its name), and "level";
 - "stops": the places the route can visit. Each has an "id", a "kind" ("pickup": a quest available now, at its quest giver; "objective": where a quest in the log is done; "turnin": where it is handed in), the "quest" id, "title", "level", "zone", x, y and the world position, sometimes "giver"; "levelsAbove": the quest's level minus the character's; "xp": the experience it gives ("xpEstimated": true when it is not the game's own number at this level: estimated from its level and its kind of quest, or the game's number for another level, rescaled); "worth": the experience per minute the addon worked out for its quest, the creatures its work kills included (higher is better); "killXp": the experience of the creatures an objective's work kills; "minutes": the work there in minutes (killing, collecting, talking), travel not included; "predicted": true for a follow-up quest that is not available yet: it opens when the turn-in "opensAfter" (a stop id) is done; "complete": true for a quest ready to hand in; "started": true for a quest in the log with some of its objectives already done; "onWay": why a quest is in the route only because all its places are close to the route's other stops (for "elite", "dungeon", "above" and "rare": close to the character or to the objectives of the other quests; an "above" or "rare" quest's hand-in may be close to any stop) and it is worth the time: "green" (a green quest to pick up, 5 or more levels below the character, less experience), "elite" (an elite or group quest easy for the character, ${ELITE_EASY_BELOW} or more levels below), "dungeon" (a dungeon quest), "above" (a quest in the log above the player's level limit, taken only because it is right there) or "rare" (a quest in the log whose work needs a rare creature, which may not be there: taken only because it is right there); "continent": only for a stop on the other continent than the character's;
@@ -1214,15 +1255,15 @@ The stops are already chosen: the quests worth the most experience per minute fr
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".
 - The distances in the data are straight lines, and zones only connect through certain passes: the way on the ground is longer. When a known flight point is in or near the destination's zone and the leg is long, the route MUST have a "fly" step to it rather than a ground leg.
-- Cross to the other continent only by the "crossings" given: a "cross" step with its id, put between the last stop on one continent and the first on the other, leaving from where the route stands. Its "minutes" count, and so does the way to where it leaves: cross once this side's work is done, at most ${CROSS_MAX} times (there and back). The hearthstone, when it is bound on the other continent and ready, may take the place of one crossing.
+- Cross to the other continent only by the "crossings" given: a "cross" step with its id, put between the last stop on one continent and the first on the other, leaving from where the route stands. Its "minutes" count, and so does the way to where it leaves: cross once this side's work is done, at most ${lim.crossMax} times (there and back). The hearthstone, when it is bound on the other continent and ready, may take the place of one crossing.
 - The addon works out the way between your stops again by its time model (a flight where it is quicker, the crossings, the hearthstone to the other continent when it is bound there and "cooldownMin" is 0): your "fly", "cross", "hearth" and "travel" steps say the way you mean, and their "how" is kept where the addon's way is the same. Never use the hearthstone just to go back and hand quests in: that is the player's choice.
-- At most ${MAX_STEPS} steps: the current hub, then the hubs and chains the stops lead to. If it is time to move on to another zone after this, say which in the advice.
-- Your order is checked with "travel": it is not used when its travel (the ways between its stops, flights, crossings and the hearthstone) takes more than ${AI_TRAVEL_MIN} minutes or ${Math.round(AI_TRAVEL_SHARE * 100)}% (whichever is more) longer than the travel of "localOrder" for the same stops, when it changes zones more often than "localOrder", or when it gives more than ${Math.round(AI_LEFT_SHARE * 100)}% less experience. Shorter travel and a hub's quests done together win.
+- At most ${lim.maxSteps} steps: the current hub, then the hubs and chains the stops lead to. If it is time to move on to another zone after this, say which in the advice.
+- Your order is checked with "travel": it is not used when its travel (the ways between its stops, flights, crossings and the hearthstone) takes more than ${lim.aiTravelMin} minutes or ${Math.round(lim.aiTravelShare * 100)}% (whichever is more) longer than the travel of "localOrder" for the same stops, when it changes zones more often than "localOrder", or when it gives more than ${Math.round(lim.aiLeftShare * 100)}% less experience. Shorter travel and a hub's quests done together win.
 - Use the chains: a "predicted" pick-up comes right after the turn-in in its "opensAfter", at the same quest giver or close by. Never invent a follow-up that is not in the stops.
 - In "how", say "fly" only for a flight step, and "on foot or mount" for ground travel; never a bare "ride" for a leg a flight covers. When a stop's nearest flight point is one the character does not know (not in "flights"), "how" may say to pick it up on arrival.
 - For every step, "how": one or two short sentences on the way there from the step before: which road or landmark to follow, a flight between two known flight points, a boat or zeppelin and where it leaves from, an entrance that is easy to miss. Flight points only from "flights", boats and zeppelins only from "crossings". A portal only when you are sure it exists in the original game. No invented NPCs or places: when unsure, give the direction and what to look for.
-- Do not leave out stops for their worth: the addon already chose them by worth, the creatures their work kills included. Leave a stop out only when your order can't hold it (for example past ${MAX_STEPS} steps), in "leftOut" with a short reason; a quest goes whole (its pick-up, objective and hand-in together; a quest in the log's objective with its hand-in). A stop you neither use nor leave out is added at the end by the addon.
-- With "playerNotes", answer with a "steer" too: "avoidZones" (zones to leave out) and "onlyZones" (only when the player asks to stay within some zones), with names exactly as "zoneNames" or the stops give them; "avoidGivers" (the names of quest givers whose quests the player wants to skip, as the player or the stops write them) and "avoidTitles" (the titles of quests the player wants to skip, or the part of a title several quests share, such as "Feralas Mission"), each at least ${STEER_NAME_MIN} characters: fill them from the notes even when none of those quests is in the stops, because the addon applies them to every later plan, to quests that are not in this one; "avoidQuests" (the ids of quests in the stops the player wants to skip: only quests in the stops; to skip quests by their giver or their title, later ones too, use "avoidGivers" or "avoidTitles"); "horizonMinutes" (only when the player says how long they will play, ${STEER_MIN_MINUTES} to ${STEER_MAX_MINUTES}); and "applied": one short sentence saying what is skipped and avoided, and what a route can't do (for example "Skipping quests from Field Captain Arunnel. Avoiding Blasted Lands. The route can't see other players."). Leave out any field the notes don't ask for. A wish about what to do first ("do Searing Gorge first") goes into your order of steps, not into "steer". Without "playerNotes", no "steer". The addon leaves every stop the steer excludes out of your order and out of its own, and plans at most the steer's "horizonMinutes" of play.
+- Do not leave out stops for their worth: the addon already chose them by worth, the creatures their work kills included. Leave a stop out only when your order can't hold it (for example past ${lim.maxSteps} steps), in "leftOut" with a short reason; a quest goes whole (its pick-up, objective and hand-in together; a quest in the log's objective with its hand-in). A stop you neither use nor leave out is added at the end by the addon.
+- With "playerNotes", answer with a "steer" too: "avoidZones" (zones to leave out) and "onlyZones" (only when the player asks to stay within some zones), with names exactly as "zoneNames" or the stops give them; "avoidGivers" (the names of quest givers whose quests the player wants to skip, as the player or the stops write them) and "avoidTitles" (the titles of quests the player wants to skip, or the part of a title several quests share, such as "Feralas Mission"), each at least ${lim.steerNameMin} characters: fill them from the notes even when none of those quests is in the stops, because the addon applies them to every later plan, to quests that are not in this one; "avoidQuests" (the ids of quests in the stops the player wants to skip: only quests in the stops; to skip quests by their giver or their title, later ones too, use "avoidGivers" or "avoidTitles"); "horizonMinutes" (only when the player says how long they will play, ${lim.steerMinMinutes} to ${lim.steerMaxMinutes}); and "applied": one short sentence saying what is skipped and avoided, and what a route can't do (for example "Skipping quests from Field Captain Arunnel. Avoiding Blasted Lands. The route can't see other players."). Leave out any field the notes don't ask for. A wish about what to do first ("do Searing Gorge first") goes into your order of steps, not into "steer". Without "playerNotes", no "steer". The addon leaves every stop the steer excludes out of your order and out of its own, and plans at most the steer's "horizonMinutes" of play.
 - ${LANGUAGE[lang] || LANGUAGE.en}
 
 ## Answer
@@ -1235,7 +1276,7 @@ Steps, in order:
 - {"kind":"hearth","why":"...","how":"..."}
 - {"kind":"cross","crossing":"<crossing id>","why":"...","how":"..."}
 - {"kind":"travel","zone":"<a zone name from the data>","why":"...","how":"..."}
-"why": 10 words at most, saying why this step comes here. "how": 35 words at most. Give "why" and "how" only for the first ${TEXT_STEPS} steps; after them, only "kind" and "stop" (or "from" and "to", "crossing", or "zone"): the addon shows its own text there. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
+"why": 10 words at most, saying why this step comes here. "how": 35 words at most. Give "why" and "how" only for the first ${lim.textSteps} steps; after them, only "kind" and "stop" (or "from" and "to", "crossing", or "zone"): the addon shows its own text there. "leftOut" reasons: 10 words at most. "advice": one or two sentences, for example when to move on and to which zone.`;
 }
 
 // The message with the data.
@@ -1280,6 +1321,11 @@ export function buildRouteMessage(plan, character = {}) {
     const { maxFlights, ...rest } = shown;
     shown = Array.isArray(plan?.flights)
       ? { ...rest, flights: nearestShown(plan.flights, plan.at, Number(maxFlights) > 0 ? Number(maxFlights) : FLIGHTS_SHOWN) } : rest;
+  }
+  // (The check's limits, "check", are for the check only: never shown.)
+  if (shown?.check !== undefined) {
+    const { check, ...rest } = shown;
+    shown = rest;
   }
   // (The player's own words: plain text, as long as the addon lets them be.)
   if (typeof plan?.playerNotes === 'string') shown = { ...shown, playerNotes: plainText(plan.playerNotes, 300) || undefined };
@@ -1349,7 +1395,8 @@ export function createRoute({ ask = askProvider } = {}) {
       if (!plan || typeof plan !== 'object' || !Array.isArray(plan.stops)) throw err('routeNoPlan');
       const lang = env.lang || 'en';
       const cfg = routeConfig(env.cfg || {});
-      const system = buildRouteSystem(lang);
+      // (The addon's own limits in the rules: checkLimits.)
+      const system = buildRouteSystem(lang, checkLimits(plan));
       const message = buildRouteMessage(plan, req.context?.character || {});
       let usage = null;
       let cutOff = false;
