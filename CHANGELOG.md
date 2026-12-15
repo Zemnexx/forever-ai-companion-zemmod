@@ -1,5 +1,64 @@
 # Changelog
 
+## 2.27.0 (addon 1.33.0)
+
+From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
+
+### Fixed: travel times
+
+- **Your real speed.** The route took your speed from your riding skill (about 11 yards a second on a normal mount). That leaves out talents and items, such as a paladin's Pursuit of Justice (+15%). Now the addon reads your speed from the game every 10 seconds while you move, mounted and on foot, and uses the middle value of the last 15 readings. The riding skill is only the fallback.
+- **Calibration measures travel only.** The owner's calibration had learned fixed costs as speed: a zone change, or a step timed from the wrong place. That gave about 15 yards a second, which made walking look faster than flying. Now:
+  - each timed step starts where you stood when the step before it was checked off;
+  - a ride teaches the ground factor only when it is travel alone and at least 500 yards long, measured against your real speed;
+  - an objective's time is counted without the ride to it;
+  - a timing with a death, a jump (hearthstone or teleport), a time quicker than a straight ride, mostly travel, or no measured speed is thrown out;
+  - 10 timings are needed before any is used; the ground factor stays between 0.8 and 1.5, and no leg is priced quicker than a straight line at your speed;
+  - the old timings are cleared once.
+- **Flights priced as they are.**
+  - A flight's take-off and landing count 0.3 minutes (it was a minute, which counted them twice).
+  - A flight you have flown is timed for that pair of flight points.
+  - A flight point you learn during a route joins the plan.
+  - The current travel step is decided again every 5 seconds and at a flight master, so a better flight is taken as soon as there is one.
+- **Zones and cities.** A zone change counts half a minute. Flight points in a city belong to the city, not to the zone around it.
+- **Ground data refreshed** from Mapzeroth's newest version (read 2026-12-15): 57 zone crossings and 47 walking factors.
+- **Crossings learned from your travel** need two sightings. They are never learned while you are dead, swimming or on a flight, and only one way after a fall.
+- In the stand-in, the owner's leg from Valormok to Felwood now flies by Splintertree Post: about 5.6 minutes, against 7.1 on foot.
+
+### Changed: after a hub, the next hub
+
+- **Past 45 minutes, a choice must reach three quarters of the plan's experience per minute** (it was half). A good hub is no longer followed by a tour of one-offs.
+- **The plan travels on to the next hub** (the owner's idea). When the quests around you run dry, the quests of a zone the plan doesn't reach yet are weighed together as one choice, with the travel there, across the sea too (still at least 3 quests with work there). Before, a far zone was weighed one quest at a time.
+- **Under 45 minutes, only a hub or a short detour fills the plan.** The relaxed bar now applies only to a hub (2 quests or more with work, or 15 minutes of work, in one zone) or to a quest at most 3 minutes of travel off the way. A lone quest far away no longer fills a plan up to 45 minutes. A completed quest's hand-in far away needs the full bar.
+- **When no hub is left anywhere,** a plan that would otherwise be empty takes the lone quests that beat killing mobs, so the route still moves on.
+- **A short plan names the next hub:** "Planned 26 min: nothing else within your level limit beats about 430 XP/min (killing mobs here). Lone quests far away (1) beat it too, but a plan under 45 min goes far only for a hub (2 quests or more in one zone). The best hub left, Feralas (4 quests, 12 min of travel), gives about 210 XP/min."
+- **"Plan again" after a hub takes the next hub, not a tour of single quests.** In the stand-in, the plan made after a hub was handed in went from 63 to 70 minutes with 4 zone changes to 22 to 26 minutes in one zone: the next hub only, with the note.
+
+### Fixed: places
+
+- **The game's place for a quest is checked against Questie's data.**
+  - An objective keeps the game's waypoint only when a target still needed spawns in that zone, or Questie knows none.
+  - A completed quest's hand-in takes the game's waypoint only within 150 yards of the hand-in NPC. The game pointed Magatha's hand-in at Orgrimmar, a stop on the way.
+  - Places are read again when the game's point moves.
+- **Nearer spawns.** A quest's work goes to the spawn cluster that makes the shortest way from giver to work to hand-in, among the clusters at least half as large as the largest. Every spawn of a quest giver or hand-in NPC is weighed, and points inside instances are skipped.
+- **NPCs that are hard to reach** (inside a building, up a tower) get extra time, learned from how long you took to reach them.
+- **One way to plan a quest in your log,** for the plan and for a quest you pick up during it. A quest picked up mid-route gets the same checks: its kind, reputation, profession and level.
+- **Re-sorts** move forward only the stops that are ready to do. A stop added later joins the hub it is in. The hearthstone, rested experience and the bar are read again each time.
+- **One steering rule** covers a quest's work and hand-in zones everywhere, in the addon and in the app.
+
+### Fixed: what the route learns
+
+- **An NPC seen unfriendly needs two sightings,** at least 10 minutes apart with your standings unchanged: one sighting can be an NPC hostile during an event, or a creature reused elsewhere.
+  - Nothing is kept for an NPC whose faction is known while you are Neutral or better with it.
+  - A record lasts 3 days without being seen again.
+  - A completed quest's hand-in is never dropped on such a record alone.
+- **A remembered elite tag** is deleted only when the game surely has the quest's data and reads no tag twice, a minute apart. After a client update the game can report no tag for a while.
+- **Quest experience records keep the reading nearest full experience** (an alt far above a quest gets a reduced number). The route rescales and learns only from readings within 2 levels of the game's grey range. Each reading notes the client build.
+- **One rate weighs two orders,** in the addon and in the app: the experience within the plan's length, plus killing mobs for the minutes an order leaves unused, over that length. It decides between the last plan and a fresh one, a refill after new steering, and the AI's order against the addon's.
+- **The AI check's limits are sent by the addon** with each request, so the app and the addon can't drift apart. A test compares them.
+- `/ia datos`: `speed` (measured or from the riding skill), the `calibration` line with the timings thrown out and why, `flightZones`, `placeConflicts`, `npcAccess`, the unfriendly NPCs seen once, and the short plan's next hub.
+
+Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
+
 ## 2.26.0 (addon 1.32.2)
 
 From a review of the whole route (2026-12-15): plans became tours of single quests, took the player far off for little XP, and sometimes hung on steps that made no sense. Builds 1 to 3 of the review's work plan; hub-first planning (build 4) waits for the owner's test.
