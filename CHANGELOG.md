@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.27.0 (addon 1.33.0)
+## 2.27.0 (addon 1.33.1)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
 
@@ -60,6 +60,13 @@ From a deep dive into the route's travel model, its places and what it learns (2
 ### Fixed: the AI and quest items
 
 - **Quest items the game files under another type.** Asked about library books in Undercity, the AI said there was none in the bags, while Magma or Lava? and Undead Potatoes were there: the game files them as "Reagent". The AI is now told that an item's type is only the game's category, and to match bag and bank items to quests by name.
+
+### Fixed (addon 1.33.1, from the owner's next run)
+
+- **No more trips through the Timbermaw Hold tunnel below Unfriendly.** The route planned a ride from Felwood to Winterspring to hand in It's a Secret to Everybody for a character Hostile with Timbermaw Hold, whose furbolgs attack on sight in the tunnel.
+  - The tunnel's three ground links (Felwood to Winterspring, Felwood to Moonglade, Winterspring to Moonglade) are closed while your standing with Timbermaw Hold is below Unfriendly: the game's standing, else where your race and class start. It is read at every plan and re-sort, so reaching Unfriendly opens the tunnel at the next one.
+  - Quests with a stop only the tunnel reaches are left out whole, unless you know a flight point there (Everlook). The left-out line counts them ("1 out of reach"), with the reason "the only way to Winterspring on the ground is the Timbermaw Hold tunnel, whose guards attack you until you are Unfriendly with Timbermaw Hold (you are Hostile now), and you know no flight point there". Quests on the Felwood side, such as Nafien's, stay.
+  - `/ia datos`: the `groundData` line says whether the tunnel is open or closed, with your standing, and which quests are out of reach.
 
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
