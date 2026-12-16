@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.27.0 (addon 1.33.1)
+## 2.27.0 (addon 1.33.2)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
 
@@ -67,6 +67,10 @@ From a deep dive into the route's travel model, its places and what it learns (2
   - The tunnel's three ground links (Felwood to Winterspring, Felwood to Moonglade, Winterspring to Moonglade) are closed while your standing with Timbermaw Hold is below Unfriendly: the game's standing, else where your race and class start. It is read at every plan and re-sort, so reaching Unfriendly opens the tunnel at the next one.
   - Quests with a stop only the tunnel reaches are left out whole, unless you know a flight point there (Everlook). The left-out line counts them ("1 out of reach"), with the reason "the only way to Winterspring on the ground is the Timbermaw Hold tunnel, whose guards attack you until you are Unfriendly with Timbermaw Hold (you are Hostile now), and you know no flight point there". Quests on the Felwood side, such as Nafien's, stay.
   - `/ia datos`: the `groundData` line says whether the tunnel is open or closed, with your standing, and which quests are out of reach.
+
+### Fixed (addon 1.33.2, from the owner's next run)
+
+- **Kills are valued at the lowest-level creature that counts.** Faerie Dragon Muisek takes Sprite Darters or Sprite Dragons. The route priced its kills at Sprite Dragon's level, about 180 XP each for a level-54 character, while the Sprite Darters killed in the game give 80 to 110, so a quest at about the bar looked well above it. When a quest's kills or items can come from several creatures, their experience is now counted at the lowest-level one.
 
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
