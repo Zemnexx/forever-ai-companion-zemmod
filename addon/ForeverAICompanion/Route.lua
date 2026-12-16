@@ -1357,8 +1357,8 @@ end
 -- still to do in the work zone, walked in turn (Route.WorkMinutes adds
 -- that travel to its work). A target keeps rare (only rare creatures give
 -- it), spawns (its spawn points), zones (the zones it spawns in), noSource
--- (an item found nowhere) and lvl (the level of the creatures it comes
--- from: Route.KillXp); an area, n (its spawn points).
+-- (an item found nowhere) and lvl (the lowest level of the creatures it
+-- comes from: Route.KillXp); an area, n (its spawn points).
 function Route.NeedOf(raw, counts)
   if type(raw) ~= "table" then return nil end
   local n = { t = {}, a = {}, nx = num(raw.next), nxName = raw.nextName, pre = raw.pre, fin = raw.finisher }

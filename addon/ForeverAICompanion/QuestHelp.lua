@@ -3101,7 +3101,7 @@ end
 --     and objects an item comes from (QuestieDB's item entity, LibQuestieDB.Item
 --     or ItemDB; without it an item has no source and no place).
 --   npc "minLevel" and "maxLevel": the level of the creatures a target
---     comes from (the route's kill experience).
+--     comes from, the lowest of them (the route's kill experience).
 --   npc and object "name" and "spawns" = { [areaId] = { { x, y }, ... } } on
 --     the zone map (0-100), as questGiver reads them; negative points (an
 --     instance) are skipped. The quest's own zone (zoneOrSort) is read
@@ -3200,8 +3200,11 @@ local function addSource(t, spawns, step, home, rare)
 end
 
 -- A creature's level in QuestieDB (the middle of its minLevel and maxLevel),
--- or nil. The level of the first creature a target comes from that has one
--- is the target's (t.level: the route's kill experience).
+-- or nil. A target's level (t.level: the route's kill experience) is the
+-- lowest of those of the creatures it comes from, not the first one's: any
+-- of them counts, and the player may well kill the lowest (the owner's case,
+-- Faerie Dragon Muisek: QuestieDB lists Sprite Dragons, about 47 to 48,
+-- first; the owner killed Sprite Darters, about 43 to 44).
 local function npcLevel(db, npc)
   local lo, hi = num(get(db.npc, npc, "minLevel")), num(get(db.npc, npc, "maxLevel"))
   lo, hi = lo and lo > 0 and lo or nil, hi and hi > 0 and hi or nil
@@ -3209,7 +3212,8 @@ local function npcLevel(db, npc)
   return lo or hi
 end
 local function levelFrom(t, db, npc)
-  if not t.level then t.level = npcLevel(db, npc) end
+  local level = npcLevel(db, npc)
+  if level and (not t.level or level < t.level) then t.level = level end
 end
 
 -- One target: { key = "n123" / "o45" / "i678" / "e12" (a place to explore)
@@ -3217,8 +3221,8 @@ end
 -- "collect" / "explore", via = { keys of the creatures or objects it comes
 -- from }, viaNames, clusters, cut (its sources or spawn points were cut:
 -- NEED_SOURCES, NEED_POINTS), sources, rareSources, noSource (an item with
--- no source in the world), level (the creatures': npcLevel) }. home: the
--- quest's own zone, read first.
+-- no source in the world), level (its creatures' lowest: npcLevel) }. home:
+-- the quest's own zone, read first.
 local function creatureTarget(db, id, step, home)
   local t = { key = "n" .. id, name = nameOf(db.npc, id), kind = "kill", clusters = {} }
   if addSource(t, get(db.npc, id, "spawns"), step, home, rareRank(rankOf(db, id))) then t.cut = true end

@@ -97,6 +97,60 @@ test('a quest\'s kill experience: kill targets at their count, 1.5 kills per ite
   assert.equal(out.dbKill, 8 * 341, 'no count in its text: 8 kills (DEFAULT_COUNTS) at level 55');
 });
 
+// The owner's case (Faerie Dragon Muisek, quest 3125), at level 54: "Kill 8
+// Sprite Darters or Sprite Dragons", then capture the fallen. QuestieDB lists
+// the dragons (47 to 48) first; the owner killed darters (43 to 44) for 80 to
+// 110 experience each, where the route had valued every kill at the dragons'
+// 179 (2,148 for 12 kills). A target several creatures give takes the lowest
+// of their levels: an item they drop and a kill credit for them alike.
+test('a target several creatures give: the lowest of their QuestieDB levels, not the first one\'s; its kill experience at that level', () => {
+  const out = json(`
+    LEVEL = 54
+    local area = AREA_OF[1440]
+    local K = ns.Route.KillXp
+    -- The dragons (OFFER's creature, listed first) and the darters, both by the giver.
+    OFFER(903, "Faerie Dragon Muisek", 1440, 60, 60, 52, { objectives = { nil, nil, { { 9030 } } },
+      objectivesText = { "Kill 8 Sprite Darters or Sprite Dragons. Use the Muisek Vessel to shrink and capture the fallen Faerie Dragons." } })
+    local dragon, darter = 50000 + 903, 51000 + 903
+    NPCS[dragon].name, NPCS[dragon].minLevel, NPCS[dragon].maxLevel = "Sprite Dragon", 47, 48
+    NPCS[darter] = { name = "Sprite Darter", minLevel = 43, maxLevel = 44, spawns = { [area] = { { 64, 61 }, { 65, 61 } } } }
+    ITEMS[9030] = { name = "Faerie Dragon Muisek", npcDrops = { dragon, darter } }
+    -- A kill credit for both, the dragon its base.
+    QUESTS[904] = QUEST_ROW("Sprite Cull", area, 52, 40000 + 903, { finishedBy = { { 40000 + 903 } },
+      objectives = { nil, nil, nil, nil, { { { dragon, darter }, dragon, "Sprites" } } }, objectivesText = { "Kill 8 Sprites." } })
+    -- An item whose first creature has no level in QuestieDB: the dragons' (a creature without one is no lower).
+    NPCS[52000 + 903] = { name = "Sprite Hatchling", spawns = { [area] = { { 66, 61 } } } }
+    ITEMS[9050] = { name = "Sprite Scale", npcDrops = { 52000 + 903, dragon } }
+    QUESTS[905] = QUEST_ROW("Sprite Scales", area, 52, 40000 + 903, { finishedBy = { { 40000 + 903 } },
+      objectives = { nil, nil, { { 9050 } } }, objectivesText = { "Bring 8 Sprite Scales." } })
+    local raw = ns.QuestHelp:Needs({ 903, 904, 905 })
+    local a = { xp = { K(43.5, 54), K(47.5, 54) } }
+    for _, q in ipairs({ 903, 904, 905 }) do
+      local t = raw[q].targets[1]
+      local n = ns.Route.NeedOf(raw[q])
+      local _, kill = ns.Route.WorkMinutes({ kind = "objective", lvl = 52, rel = 0 }, n)
+      a[tostring(q)] = { key = t.key, via = t.via or {}, level = t.level, lvl = n.t[1].lvl, count = n.t[1].count, kill = kill }
+    end
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  // (Level 54: 5 x 54 + 45 = 315 at the character's level, zero difference 15, grey at 43.)
+  assert.deepEqual(out.xp, [95, 179], 'a darter\'s kill, a dragon\'s');
+  const item = out['903'];
+  assert.deepEqual([item.key, item.via], ['i9030', ['n50903', 'n51903']], 'the dragons listed first');
+  assert.equal(item.level, 43.5, 'the darters\' 43 to 44, not the dragons\' 47 to 48');
+  assert.equal(item.lvl, 43.5);
+  assert.equal(item.count, 8);
+  assert.equal(item.kill, 12 * 95, '8 items x 1.5 kills at the darters\' level, not 12 x 179 = 2,148');
+  const credit = out['904'];
+  assert.deepEqual([credit.key, credit.via], ['n50903', ['n51903']], 'the dragon the base');
+  assert.equal(credit.level, 43.5);
+  assert.equal(credit.lvl, 43.5);
+  assert.equal(credit.kill, 8 * 95, '8 kills at the darters\' level');
+  const scale = out['905'];
+  assert.deepEqual([scale.key, scale.via], ['i9050', ['n52903', 'n50903']]);
+  assert.equal(scale.level, 47.5, 'the only creature with a level');
+  assert.equal(scale.kill, 12 * 179);
+});
+
 test('the floor: the level\'s kill experience per kill minute, 0.8 more until the work factor is learned (it holds that time); the rested pool doubles it over 45 minutes', () => {
   const out = json(`
     local F = ns.Route.Floor
