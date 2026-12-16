@@ -2687,13 +2687,91 @@ function Route.PruneSeen()
   return n
 end
 
+-- Gates on the ground: crossings of the ground data that are closed while
+-- the character's standing with a faction is below a level (the furbolgs
+-- of the Timbermaw Hold tunnel attack on sight below Unfriendly), known by
+-- a text in their note (GroundData.lua is generated: the notes are
+-- Mapzeroth's, so the file is never edited for them). { [text] = { faction,
+-- need (the least standing value, the game's thresholds:
+-- QuestHelp.STANDING_AT), name (for /ia datos) } }.
+Route.GROUND_GATES = {
+  ["Timbermaw Hold"] = { faction = 576, need = -3000, name = "Timbermaw Hold tunnel" },
+}
+-- Each gate as last read (Route.ReadGates), nil until then: { [text] = {
+-- faction, need, name, have (the standing's value: the game's, else the
+-- faction's base for the race and class), level (1 Hated ... 8 Exalted),
+-- base (true: the faction's base, the game gave none), closed } }.
+Route.gateState = nil
+
+-- The gate (Route.GROUND_GATES' text) a crossing's note names, or nil.
+function Route.GateOf(note)
+  if type(note) ~= "string" then return nil end
+  local found
+  for text in pairs(Route.GROUND_GATES) do
+    if note:find(text, 1, true) and (not found or text < found) then found = text end
+  end
+  return found
+end
+
+-- Reads each gate's standing again (QuestHelp.Standing), when a plan is
+-- made (Route:NewPlan) and what a plan kept is read again (Route.Refresh,
+-- each re-sort): closed below the level of its need, by the game's level
+-- when it gives one; a standing not known leaves it open. A gate that opens
+-- or closes builds the ground graph again (its key, Route.GatesKey).
+-- Returns Route.gateState.
+function Route.ReadGates()
+  local QH = ns.QuestHelp
+  local state = {}
+  for text, gate in pairs(Route.GROUND_GATES) do
+    local e = { faction = gate.faction, need = gate.need, name = gate.name, closed = false }
+    if QH and QH.Standing then
+      local ok, v, level, base = pcall(QH.Standing, gate.faction)
+      if ok and num(v) then
+        e.have, e.level, e.base = v, num(level) or (QH.StandingOf and QH.StandingOf(v)), base and true or nil
+      end
+    end
+    local needLevel = QH and QH.StandingOf and QH.StandingOf(gate.need)
+    if num(e.level) and num(needLevel) then e.closed = e.level < needLevel
+    elseif num(e.have) and num(gate.need) then e.closed = e.have < gate.need end
+    state[text] = e
+  end
+  Route.gateState = state
+  return state
+end
+
+-- The gate a crossing's note names when it is closed now (Route.gateState,
+-- read first if it never was): its text and state; else nil.
+function Route.ClosedGate(note)
+  local text = Route.GateOf(note)
+  if not text then return nil end
+  if Route.gateState == nil then pcall(Route.ReadGates) end
+  local e = Route.gateState and Route.gateState[text]
+  if e and e.closed then return text, e end
+  return nil
+end
+
+-- The gates closed now, for the ground graph's key: "" when none is.
+function Route.GatesKey()
+  if Route.gateState == nil then pcall(Route.ReadGates) end
+  local closed = {}
+  for text, e in pairs(Route.gateState or {}) do
+    if type(e) == "table" and e.closed then closed[#closed + 1] = text end
+  end
+  table.sort(closed)
+  return #closed > 0 and ("|" .. table.concat(closed, "|")) or ""
+end
+
 -- The ground graph, built once per data table (again when a crossing seen
--- joins, or a quest a crossing needs is done): every crossing point placed
--- (nodes: { c, wx, wy, z }), the crossings between them (links: { node,
--- node, yards inside, one decimal }; the data's first, dataLinks of them),
--- and by continent each zone's points. The quickest yards from a point to
--- the others are worked out when a leg first needs them (groundRow). nil
--- without ground data.
+-- joins, a quest a crossing needs is done, or a gate opens or closes):
+-- every crossing point placed (nodes: { c, wx, wy, z }), the crossings
+-- between them (links: { node, node, yards inside, one decimal }; the
+-- data's first, dataLinks of them), and by continent each zone's points.
+-- A crossing behind a gate closed now (Route.ClosedGate) is no way at all:
+-- kept apart (closed: { point, point, gate = its text, seen = a crossing
+-- seen }), and so is a crossing seen between the same two zones (it went
+-- through that gate: closedPairs, "za>zb" both ways = the gate's text).
+-- The quickest yards from a point to the others are worked out when a leg
+-- first needs them (groundRow). nil without ground data.
 local groundCache
 function Route.Ground()
   local data = ns.GroundData
@@ -2703,13 +2781,15 @@ function Route.Ground()
     for _, t in ipairs(data.crossings) do
       if type(t) == "table" and num(t.quest) then key = key .. (completed(t.quest) and "+" or "-") end
     end
-    return key
+    -- (The gates closed now, as last read: Route.ReadGates.)
+    return key .. Route.GatesKey()
   end
   local key = keyOf()
   if groundCache and groundCache.data == data and groundCache.key == key then return groundCache end
   -- (Built again: the crossings seen that are not believable go first.)
   if Route.PruneSeen() > 0 then key = keyOf() end
-  local g = { data = data, key = key, nodes = {}, links = {}, byCont = {}, factors = {}, placed = 0, seenAdded = 0, rowsMade = 0 }
+  local g = { data = data, key = key, nodes = {}, links = {}, byCont = {}, factors = {}, placed = 0, seenAdded = 0, rowsMade = 0,
+    closed = {}, closedPairs = {} }
   for id, f in pairs(type(data.factors) == "table" and data.factors or {}) do
     if num(id) and num(f) and f > 0 then g.factors[id] = f end
   end
@@ -2723,10 +2803,16 @@ function Route.Ground()
     if type(t) == "table" and (not num(t.quest) or completed(t.quest)) then
       local pa, pb = groundPoint(t[1], t[2], t[3]), groundPoint(t[4], t[5], t[6])
       if pa and pb and pa.c == pb.c then
-        local walk = 0
-        if type(t[7]) == "string" then walk = hyp(pa, pb) * (num(t.k) or (factorOf(g, pa.z) + factorOf(g, pb.z)) / 2) end
-        link(pa, pb, walk)
         g.placed = g.placed + 1
+        local gate = Route.ClosedGate(t[7])
+        if gate then
+          g.closed[#g.closed + 1] = { pa, pb, gate = gate }
+          g.closedPairs[string.format("%d>%d", pa.z, pb.z)], g.closedPairs[string.format("%d>%d", pb.z, pa.z)] = gate, gate
+        else
+          local walk = 0
+          if type(t[7]) == "string" then walk = hyp(pa, pb) * (num(t.k) or (factorOf(g, pa.z) + factorOf(g, pb.z)) / 2) end
+          link(pa, pb, walk)
+        end
       end
     end
   end
@@ -2761,7 +2847,7 @@ function Route.Ground()
   -- Crossings seen in the game, far from every one of the data between the
   -- same two zones: a real way the data lacks (Route.SeenJoins), both ways,
   -- or the way it was walked (from za to zb) until it is seen the other way
-  -- too (back).
+  -- too (back). Between two zones a closed gate joins: closed with it.
   for _, e in ipairs(seenList()) do
     if type(e) == "table" and num(e.za) and num(e.zb) and num(e.c) and type(e.a) == "table" and type(e.b) == "table"
       and num(e.a.wx) and num(e.a.wy) and num(e.b.wx) and num(e.b.wy) then
@@ -2769,8 +2855,13 @@ function Route.Ground()
       if joins then
         local pa = { c = e.c, wx = e.a.wx, wy = e.a.wy, z = e.za }
         local pb = { c = e.c, wx = e.b.wx, wy = e.b.wy, z = e.zb }
-        link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2, oneWay)
-        g.seenAdded = g.seenAdded + 1
+        local gate = g.closedPairs[string.format("%d>%d", e.za, e.zb)]
+        if gate then
+          g.closed[#g.closed + 1] = { pa, pb, gate = gate, seen = true }
+        else
+          link(pa, pb, hyp(pa, pb) * (factorOf(g, e.za) + factorOf(g, e.zb)) / 2, oneWay)
+          g.seenAdded = g.seenAdded + 1
+        end
       end
     end
   end
@@ -2803,18 +2894,24 @@ function Route.SeenJoins(e, d)
 end
 
 -- Yards from a crossing seen (Route:RecordCrossing: its two points' middle)
--- to the nearest point of the data's crossings between the same two zones,
--- or nil when the data has none between them.
+-- to the nearest point of the data's crossings between the same two zones
+-- (those behind a closed gate too, g.closed), or nil when the data has none
+-- between them.
 function Route.SeenDistance(g, e)
   local mid = { wx = (e.a.wx + e.b.wx) / 2, wy = (e.a.wy + e.b.wy) / 2 }
   local best
-  for li = 1, g.dataLinks or #g.links do
-    local l = g.links[li]
-    local pa, pb = g.nodes[l[1]], g.nodes[l[2]]
+  local function near(pa, pb)
     if pa.c == e.c and ((pa.z == e.za and pb.z == e.zb) or (pa.z == e.zb and pb.z == e.za)) then
       local d = math.min(hyp(mid, pa), hyp(mid, pb))
       if not best or d < best then best = d end
     end
+  end
+  for li = 1, g.dataLinks or #g.links do
+    local l = g.links[li]
+    near(g.nodes[l[1]], g.nodes[l[2]])
+  end
+  for _, x in ipairs(type(g.closed) == "table" and g.closed or {}) do
+    if not x.seen then near(x[1], x[2]) end
   end
   return best
 end
@@ -2940,6 +3037,107 @@ function Route.GroundForApp(r, g)
   end
   table.sort(f, function(p, q) return p[1] < q[1] end)
   return { z = names, f = f, x = x }
+end
+
+-- The zones the ground can't reach now: those a closed gate (g.closed,
+-- Route.Ground) parts from where a plan starts (from; on another continent,
+-- where a crossing from from's continent lands: crossings, a list or by
+-- id), with no known flight point (flights, a list or by id) in a zone
+-- still joined to them. Zones the data never joined to those places are not
+-- among them (they keep NO_LINK_FACTOR), nor is any when from's zone is not
+-- known. Returns { [zone uiMapID] = { gates = the texts of the closed
+-- gates on their part's edge, sorted } }, or nil when there is none.
+function Route.OutOfReach(g, from, flights, crossings)
+  if not (g and type(g.closed) == "table" and #g.closed > 0) then return nil end
+  -- Zones joined (a zone's points join one another): now, and with the closed gates open.
+  local function joiner()
+    local up = {}
+    local function find(z)
+      while up[z] ~= nil and up[z] ~= z do z = up[z] end
+      return z
+    end
+    return find, function(a, b)
+      local ra, rb = find(a), find(b)
+      if ra ~= rb then up[ra] = rb end
+    end
+  end
+  local findNow, joinNow = joiner()
+  local findOpen, joinOpen = joiner()
+  local zones = {}
+  for _, l in ipairs(g.links) do
+    local za, zb = g.nodes[l[1]].z, g.nodes[l[2]].z
+    joinNow(za, zb)
+    joinOpen(za, zb)
+    zones[za], zones[zb] = true, true
+  end
+  for _, x in ipairs(g.closed) do
+    joinOpen(x[1].z, x[2].z)
+    zones[x[1].z], zones[x[2].z] = true, true
+  end
+  -- Where the plan starts from, and the known flight points.
+  local startNow, startOpen, flown = {}, {}, {}
+  local function start(p)
+    local z = zoneIdOf(p)
+    if z then startNow[findNow(z)], startOpen[findOpen(z)] = true, true end
+  end
+  start(from)
+  for _, x in pairs(type(crossings) == "table" and crossings or {}) do
+    if type(x) == "table" and sameLand(from, x.from) then start(x.to) end
+  end
+  for _, f in pairs(type(flights) == "table" and flights or {}) do
+    local z = zoneIdOf(f)
+    if z then flown[findNow(z)] = true end
+  end
+  -- The closed gates on the edge of each part.
+  local edge = {}
+  for _, x in ipairs(g.closed) do
+    for k = 1, 2 do
+      local part = findNow(x[k].z)
+      edge[part] = edge[part] or {}
+      edge[part][x.gate] = true
+    end
+  end
+  local out
+  for z in pairs(zones) do
+    local part = findNow(z)
+    if startOpen[findOpen(z)] and not startNow[part] and not flown[part] then
+      local gates = {}
+      for text in pairs(edge[part] or {}) do gates[#gates + 1] = text end
+      table.sort(gates)
+      out = out or {}
+      out[z] = { gates = gates }
+    end
+  end
+  return out
+end
+
+-- Route.OutOfReach's entry for place p's zone, or nil.
+function Route.OutOfReachAt(cut, p)
+  local z = cut and zoneIdOf(p)
+  return z and cut[z] or nil
+end
+
+-- The quests of `stops` with a stop in a zone Route.OutOfReach found (cut),
+-- their work and hand-in counted (Route.PlanWork with needs): { [q] = { q,
+-- title, zone, gates (the first such stop's), level, predicted, opener (a
+-- follow-up's), extra (read only for shared work) } }, or nil. A plan
+-- names the first REACH_KEPT of them (r.outOfReach).
+Route.REACH_KEPT = 8
+function Route.OutOfReachQuests(stops, needs, cut)
+  if not cut then return nil end
+  local out
+  for _, s in ipairs(Route.PlanWork(stops, needs)) do
+    local e = num(s.q) and not (out and out[s.q]) and Route.OutOfReachAt(cut, s)
+    if e then
+      out = out or {}
+      out[s.q] = { q = s.q, title = s.title, zone = s.zone, gates = e.gates, level = s.lvl }
+    end
+  end
+  for _, s in ipairs(out and stops or {}) do
+    local e = out[s.q]
+    if e and s.kind == "pickup" then e.predicted, e.opener, e.extra = s.predicted or nil, s.opener, s.extra or nil end
+  end
+  return out
 end
 
 -- What the time model needs while planning: { flights (a list), speed (the
@@ -7538,6 +7736,8 @@ end
 function Route:NewPlan(built, yield, opts)
   yield = yield or function() end
   opts = opts or {}
+  -- (The gates on the ground, read again: a standing reached opens one, Route.ReadGates.)
+  pcall(Route.ReadGates)
   local at = opts.at or Route.Here()
   local flights = Route.KnownFlights(at)
   local needs = built.needs or {}
@@ -7570,6 +7770,15 @@ function Route:NewPlan(built, yield, opts)
   local steer = opts.steer or (notes and self:SteerFor(notes)) or nil
   -- (New notes: what Build found is kept, to plan again under the steer the AI's answer brings.)
   if notes and not steer and not opts.dryRun then self.lastBuilt = { built = copyBuilt(built) } else self.lastBuilt = nil end
+  -- Quests with a stop the ground can't reach now (Route.OutOfReach: behind
+  -- a gate closed to the character, no known flight point on its side):
+  -- left out whole, their pick-up, work and hand-in, those in the log too.
+  local reachLeft = Route.OutOfReachQuests(built.stops, needs, Route.OutOfReach(Route.GroundOf(ctx), at, flights, crossings))
+  if reachLeft then
+    local keep = {}
+    for _, s in ipairs(built.stops) do if not reachLeft[s.q] then keep[#keep + 1] = s end end
+    built.stops = keep
+  end
   local steerOut, steerWhy = {}, {}
   if steer then built.stops, steerOut, steerWhy = Route.SteerStops(built.stops, needs, steer, built.logQuests) end
   -- The plan's length: PLAN_MAX_MINUTES at most, PLAN_MIN_MINUTES before
@@ -7702,6 +7911,25 @@ function Route:NewPlan(built, yield, opts)
       end
     end
   end
+  -- Quests out of reach on the ground (above): counted ("outOfReach"), the
+  -- first REACH_KEPT named with the gates that closed them (r.outOfReach);
+  -- a follow-up, among the chains left out; one read only for the work it
+  -- might share was never offered.
+  local reachList, reachN, reachGates = {}, 0, {}
+  for _, q in ipairs(sortedKeys(reachLeft)) do
+    local e = reachLeft[q]
+    if e.predicted then
+      if #chainLeft < Route.CHAIN_LEFT_KEPT then
+        chainLeft[#chainLeft + 1] = { q = q, title = e.title, level = e.level, from = e.opener,
+          why = Route.OutOfReachReason(e, nil, ns.Locales and ns.Locales.en or L) }
+      end
+    elseif not e.extra then
+      reachN = reachN + 1
+      if #reachList < Route.REACH_KEPT then reachList[#reachList + 1] = { q = q, title = e.title, zone = e.zone, gates = e.gates } end
+      for _, text in ipairs(e.gates or {}) do reachGates[text] = Route.gateState and Route.gateState[text] or nil end
+    end
+  end
+  if reachN > 0 then excluded.outOfReach = reachN end
   local greens, greenOf = Route.GreensOf(built, stops, info.green)
   if greens.left > 0 then excluded.green = greens.left end
   -- Elite, group and dungeon quests only on the way and not taken: counted by their kind.
@@ -7716,7 +7944,7 @@ function Route:NewPlan(built, yield, opts)
     cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, repLeft = built.repLeft or {},
     offerLeft = built.offerLeft or {}, skipLeft = built.skipLeft or {}, noWork = noWork, nearLeft = info.nearLeft or {},
-    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {} }
+    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, outOfReach = reachLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
   if not opts.dryRun then self.lastBuild = lb end
@@ -7732,6 +7960,9 @@ function Route:NewPlan(built, yield, opts)
     repLeft = Route.RepLeftList(built.repLeft),
     -- What the faction gates left out (Route.GateLeftList), for the diagnostics.
     gateLeft = built.gateLeft,
+    -- The quests out of reach on the ground (above), with the gates as read
+    -- for this plan: { n, list = { { q, title, zone, gates } }, gates = { [text] = Route.gateState's } }.
+    outOfReach = reachN > 0 and { n = reachN, list = reachList, gates = reachGates } or nil,
     professionSkipped = built.professionSkipped,
     chainLeftOut = #chainLeft > 0 and chainLeft or nil,
     workLeftOut = #workLeft > 0 and workLeft or nil,
@@ -8243,6 +8474,11 @@ function Route:RouteReason(r, id, rel)
   end
   if why == "noSource" then return "its items are found nowhere in the world: handed in once the game says it is complete" end
   if why then return why .. " (option off)" end
+  -- A stop of it the ground can't reach now (Route.OutOfReach), by the gates as read for the plan.
+  local reach = lb.outOfReach and lb.outOfReach[id]
+  if reach then
+    return "out of reach: " .. Route.OutOfReachReason(reach, type(r) == "table" and type(r.outOfReach) == "table" and r.outOfReach.gates or nil, en)
+  end
   -- A quest to pick up whose work this plan can't do (Route.WithWork).
   local nw = lb.noWork and lb.noWork[id]
   if nw then
@@ -9800,6 +10036,7 @@ local function markStale(r, why, detail, reason, qlevel, info)
   r.stale = { why = why, detail = detail, reason = reason, at = now(), qlevel = num(qlevel) }
   if type(info) == "table" then
     if type(info.gate) == "table" then r.stale.gate = info.gate end
+    if type(info.reach) == "table" then r.stale.reach = info.reach end
     local pr = type(info.prof) == "table" and info.prof
     if pr then r.stale.prof = { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } end
     r.stale.rel = num(info.rel)
@@ -10386,8 +10623,12 @@ end
 -- (r.hearth: its bind and cooldown, where a hearth step goes and how the
 -- way after it is priced; kept as it was when the game gives no bind for
 -- a moment), the rested pool (r.rested) and the floor (r.floor, at the
--- character's level now and the work factor in use).
+-- character's level now and the work factor in use); and the gates on the
+-- ground (Route.ReadGates: a standing reached opens one, for the legs
+-- priced from here on; a quest the plan left out for it comes back at the
+-- next plan).
 function Route.Refresh(r)
+  pcall(Route.ReadGates)
   local okH, h = pcall(Route.Hearth)
   if okH and type(h) == "table" then r.hearth = h end
   local okR, rested = pcall(Route.Rested)
@@ -10710,14 +10951,16 @@ end
 -- the way by its kind (elite, dungeon, above the level limit, a rare
 -- creature's) only when it is on the way now (Route.OnWayNow); not what
 -- the steer leaves out (Route.SteerQuest: a quest not complete whole, by
--- its places, its target areas and its ender's zone); MAX_STOPS. Each stop
+-- its places, its target areas and its ender's zone); no stop out of reach
+-- on the ground (Route.OutOfReach); MAX_STOPS. Each stop
 -- gets the block of its own place (Route.BlockQuest). Returns true when
 -- something was added, else false and why: a reason of Route:LogQuestOut
--- ("levelCap" for "hard"), "noSource", the kind it is only on the way by
--- when it is not ("elite", "dungeon", "above", "rare"), "notes" (the
--- steer), "elsewhere" (not in the route's zones or on its continent),
--- "full" (MAX_STOPS) or "none" (nothing could be placed); and the
--- Route:LogQuestOut with it (its reputation, its profession).
+-- ("levelCap" for "hard"), "noSource", "outOfReach", the kind it is only
+-- on the way by when it is not ("elite", "dungeon", "above", "rare"),
+-- "notes" (the steer), "elsewhere" (not in the route's zones or on its
+-- continent), "full" (MAX_STOPS) or "none" (nothing could be placed); and
+-- the Route:LogQuestOut with it (its reputation, its profession, reach:
+-- the zone and gates of a stop out of reach).
 function Route:AddQuest(r, q)
   local level = num(safe(UnitLevel, "player")) or 1
   -- The game's number for it, learned for every character before the factors are read.
@@ -10733,6 +10976,16 @@ function Route:AddQuest(r, q)
   local list, _, info = self:LogQuestStops(q, need, e, out)
   if info.noSource and not q.complete then return false, "noSource", info end
   local here = e.here
+  -- A stop of it the ground can't reach now (Route.OutOfReach, from here):
+  -- the quest stays out whole, as a plan leaves it out (info.reach: why).
+  local cut = Route.OutOfReach(Route.Ground(), here, r.flights, r.crossings)
+  for _, s in ipairs(cut and list or {}) do
+    local reach = Route.OutOfReachAt(cut, s)
+    if reach then
+      info.reach = { zone = s.zone, gates = reach.gates }
+      return false, "outOfReach", info
+    end
+  end
   local cont = here.cont or (here.map and continentOf(here.map))
   -- The route's zones and continents (it may cross to the other one).
   local zones, conts, n = {}, {}, 0
@@ -11820,9 +12073,56 @@ local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dung
   weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
   failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES", noPlace = "ROUTE_EX_NO_PLACE",
-  escort = "ROUTE_EX_ESCORT", rare = "ROUTE_EX_RARE", split = "ROUTE_EX_SPLIT", needsItem = "ROUTE_EX_NEEDS_ITEM", noSource = "ROUTE_EX_NO_SOURCE" }
-local EXCLUDED_ORDER = { "notes", "skipped", "hard", "profession", "rep", "notOffered", "group", "elite", "dungeon", "raid", "pvp", "repeatable", "repeat",
-  "daily", "weekly", "green", "grey", "failed", "noPlace", "escort", "rare", "split", "needsItem", "noSource" }
+  escort = "ROUTE_EX_ESCORT", rare = "ROUTE_EX_RARE", split = "ROUTE_EX_SPLIT", needsItem = "ROUTE_EX_NEEDS_ITEM", noSource = "ROUTE_EX_NO_SOURCE",
+  outOfReach = "ROUTE_EX_OUT_OF_REACH" }
+local EXCLUDED_ORDER = { "notes", "skipped", "hard", "profession", "rep", "notOffered", "outOfReach", "group", "elite", "dungeon", "raid", "pvp",
+  "repeatable", "repeat", "daily", "weekly", "green", "grey", "failed", "noPlace", "escort", "rare", "split", "needsItem", "noSource" }
+
+-- Why a quest is out of reach on the ground (Route.OutOfReach), in `texts`
+-- (L; ns.Locales.en for the diagnostics): e = { zone, gates }
+-- (Route.OutOfReachQuests), its first gate's state from `states` (a plan's,
+-- r.outOfReach.gates), else as last read (Route.gateState). "the only way
+-- to Winterspring on the ground is the Timbermaw Hold tunnel, whose guards
+-- attack you until you are Unfriendly with Timbermaw Hold (you are Hostile
+-- now), and you know no flight point there", with the game's names for the
+-- faction and the standings where it gives them.
+function Route.OutOfReachReason(e, states, texts)
+  texts = texts or L
+  e = type(e) == "table" and e or {}
+  local QH = ns.QuestHelp
+  local text = type(e.gates) == "table" and e.gates[1] or nil
+  local st = text and ((type(states) == "table" and states[text]) or (Route.gateState and Route.gateState[text])) or nil
+  st = type(st) == "table" and st or {}
+  local fname = QH and QH.FactionName and QH.FactionName(st.faction) or tostring(text or "?")
+  local function word(level)
+    if not num(level) then return "?" end
+    return QH and QH.LevelWord and QH.LevelWord(level) or tostring(level)
+  end
+  local need = QH and QH.StandingOf and QH.StandingOf(st.need)
+  return string.format(texts.ROUTE_WHY_OUT_OF_REACH, tostring(e.zone or "?"), fname, word(need), fname, word(st.level))
+end
+
+-- "Out of reach: It's a Secret to Everybody: the only way to Winterspring
+-- on the ground is the Timbermaw Hold tunnel, ...": the quests plan r left
+-- out as out of reach (r.outOfReach), by zone, or nil.
+function Route.OutOfReachText(r)
+  local o = r and r.outOfReach
+  if type(o) ~= "table" or type(o.list) ~= "table" or #o.list == 0 then return nil end
+  local by, order = {}, {}
+  for _, e in ipairs(o.list) do
+    local z = tostring(e.zone or "?")
+    if not by[z] then by[z] = { e = e, titles = {} }; order[#order + 1] = z end
+    table.insert(by[z].titles, tostring(e.title or ("#" .. tostring(e.q))))
+  end
+  local more = (num(o.n) or 0) - #o.list
+  local parts = {}
+  for i, z in ipairs(order) do
+    local titles = table.concat(by[z].titles, ", ")
+    if i == #order and more > 0 then titles = titles .. " " .. string.format(L.ROUTE_AND_MORE, more) end
+    parts[#parts + 1] = titles .. ": " .. Route.OutOfReachReason(by[z].e, o.gates)
+  end
+  return string.format(L.ROUTE_OUT_OF_REACH_LEFT, table.concat(parts, "; "))
+end
 
 -- One profession quest left out, in the given texts: "Winter Frontier
 -- Fishery: needs Fishing 150, you have 1" or "...: a Fishing quest, left for
@@ -11937,6 +12237,7 @@ function Route:StaleText(r)
     -- (By the rules a plan reads a quest in the log by: Route:LogQuestOut, Route:AddQuest.)
     local why
     if reason == "rep" then why = Route.RepReason(s.gate)
+    elseif reason == "outOfReach" then why = Route.OutOfReachReason(s.reach)
     elseif reason == "profession" then why = string.format(L.ROUTE_WHY_PROFESSION_LEFT, tostring(type(s.prof) == "table" and s.prof.name or "?"))
     elseif reason == "noSource" then why = L.ROUTE_WHY_NO_SOURCE
     elseif reason == "rare" then why = L.ROUTE_WHY_RARE end
@@ -12243,14 +12544,65 @@ function Route.FlightDataText()
 end
 
 -- "Mapzeroth d3e444b: 56 crossings (56 placed), 6 city gates, 43 zone
--- factors, 2 seen added": the ground data (Route.Ground).
-function Route.GroundDataText()
+-- factors, 2 seen added": the ground data (Route.Ground); then its gates
+-- and what plan r left out for them (Route.GatesText).
+function Route.GroundDataText(r)
   local g = Route.Ground()
   if not g then return "none loaded" end
   local factors = 0
   for _ in pairs(g.factors) do factors = factors + 1 end
-  return string.format("%s: %d crossings (%d placed), %d city gates, %d zone factors, %d seen added", tostring(g.data.source or "?"),
+  local text = string.format("%s: %d crossings (%d placed), %d city gates, %d zone factors, %d seen added", tostring(g.data.source or "?"),
     #g.data.crossings, g.placed, type(g.data.gates) == "table" and #g.data.gates or 0, factors, g.seenAdded)
+  local gates = Route.GatesText(g, r)
+  return gates and (text .. "; " .. gates) or text
+end
+
+-- The gates the ground data's crossings name (Route.GROUND_GATES), as last
+-- read (Route.gateState): "Timbermaw Hold tunnel closed: Hostile (-3045,
+-- the game's), needs Unfriendly (-3000), 3 crossings", "...open:
+-- Unfriendly (-2500, the game's)" or "...open: standing unknown"; then the
+-- quests plan r left out as out of reach (r.outOfReach): "out of reach:
+-- 3908 It's a Secret to Everybody (Winterspring)". nil when the data names
+-- no gate.
+function Route.GatesText(g, r)
+  local named = {}
+  for _, t in ipairs(type(g) == "table" and type(g.data) == "table" and type(g.data.crossings) == "table" and g.data.crossings or {}) do
+    local text = type(t) == "table" and Route.GateOf(t[7])
+    if text then named[text] = true end
+  end
+  local texts = sortedKeys(named)
+  if #texts == 0 then return nil end
+  local QH = ns.QuestHelp
+  local function word(level)
+    if not num(level) then return "?" end
+    return QH and QH.LevelWord and QH.LevelWord(level) or tostring(level)
+  end
+  local parts = {}
+  for _, text in ipairs(texts) do
+    local e = Route.gateState and Route.gateState[text] or {}
+    local name = tostring(e.name or (Route.GROUND_GATES[text] or {}).name or text)
+    if not num(e.have) then
+      parts[#parts + 1] = name .. " open: standing unknown"
+    else
+      local now = string.format("%s (%d, %s)", word(e.level), e.have, e.base and "its base" or "the game's")
+      if e.closed then
+        local n = 0
+        for _, x in ipairs(g.closed or {}) do if x.gate == text then n = n + 1 end end
+        parts[#parts + 1] = string.format("%s closed: %s, needs %s (%d), %d crossing%s", name, now,
+          word(QH and QH.StandingOf and QH.StandingOf(e.need)), num(e.need) or 0, n, n == 1 and "" or "s")
+      else
+        parts[#parts + 1] = string.format("%s open: %s", name, now)
+      end
+    end
+  end
+  local o = type(r) == "table" and r.outOfReach or nil
+  if type(o) == "table" and type(o.list) == "table" and #o.list > 0 then
+    local items = {}
+    for _, e in ipairs(o.list) do items[#items + 1] = string.format("%s %s (%s)", tostring(e.q), tostring(e.title), tostring(e.zone or "?")) end
+    parts[#parts + 1] = "out of reach: " .. table.concat(items, ", ")
+      .. ((num(o.n) or 0) > #items and string.format(" and %d more", o.n - #items) or "")
+  end
+  return table.concat(parts, "; ")
 end
 
 -- Crossings seen in the game: when the character changes zone on the
@@ -12375,6 +12727,9 @@ function Route.CrossingsSeenLines()
       local n = num(e.n) or 1
       local joins, oneWay = Route.SeenJoins(e, d or nil)
       local added = joins and (", added" .. (oneWay and ", one way" or ", both ways")) or ", added once seen twice"
+      -- (Between two zones a closed gate joins: closed with it, Route.Ground.)
+      local gate = g and num(e.za) and num(e.zb) and g.closedPairs and g.closedPairs[string.format("%d>%d", e.za, e.zb)]
+      if gate then added = ", closed with the " .. tostring((Route.GROUND_GATES[gate] or {}).name or gate) end
       if not g then line = line .. "no ground data loaded"
       elseif not d then line = line .. "not in the data" .. added
       else line = line .. string.format("%d yd from the data's%s", floor(d + 0.5), d > Route.SEEN_NEW and added or "") end
@@ -13208,7 +13563,7 @@ function Route:Diagnostics()
   local learnedLines = Route.FlightsLearnedLines()
   if #learnedLines > 0 then d.flightsLearned = learnedLines end
   -- The ground data the model prices legs by, and the crossings seen in the game against it.
-  d.groundData = Route.GroundDataText()
+  d.groundData = Route.GroundDataText(r)
   local seen = Route.CrossingsSeenLines()
   if #seen > 0 then d.crossingsSeen = seen end
   -- Repeatable quests: those found, each a first time, a repeat, daily or

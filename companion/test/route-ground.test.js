@@ -1238,11 +1238,12 @@ test('the ground graph is built once and each point\'s quickest ways worked out 
     RESULT = ns.Json.Encode({ links = #g.links, placed = g.placed, nodes = { ek = nodes[0], kal = nodes[1] }, legs = n, how = how, rows = rows, rowsAfter = g.rowsMade,
       same = ns.Route.Ground() == g, ms = { build = math.floor(build * 1000), first = math.floor(first * 1000), second = math.floor(second * 1000) },
       app = ns.Json.Encode(app), appX = #app.x })`, {}, 'REAL = ns.GroundData\n');
-  // Every crossing placed but Stonewrought Pass (its key's quest 3201 not done), and the gates:
-  // six cities, ten gates inside joined to one outside.
+  // Every crossing placed but Stonewrought Pass (its key's quest 3201 not done); joined, all but the
+  // three through the Timbermaw Hold tunnel (the stand-in's Undead is Hostile with Timbermaw Hold, its
+  // base: closed, route-ground-gate.test.js); and the gates: six cities, ten gates inside joined to one outside.
   assert.equal(out.placed, 56);
-  assert.equal(out.links, 56 + 10);
-  assert.equal(out.nodes.ek + out.nodes.kal, 2 * 66);
+  assert.equal(out.links, 53 + 10);
+  assert.equal(out.nodes.ek + out.nodes.kal, 2 * 63);
   assert.ok(out.how.crossings > 0 && out.how.zone > 0, JSON.stringify(out.how));
   // Each point's row once at most, however many legs; the second pass works nothing out again.
   assert.ok(out.rows <= out.nodes.ek, `${out.rows} rows for ${out.nodes.ek} points`);

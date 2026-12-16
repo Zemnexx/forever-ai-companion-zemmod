@@ -737,6 +737,21 @@ local function standingWith(f, raceId, classId)
   return QuestHelp.StandingOf(v), v
 end
 
+-- The character's standing with faction f, for the route's gates on the
+-- ground (Route.ReadGates): its value and level (1 Hated ... 8 Exalted),
+-- the game's when it gives one (repValue), else the faction's base for the
+-- race and class (QuestHelp.FactionBase), and true for the base; nil when
+-- neither is known.
+function QuestHelp.Standing(f)
+  if not num(f) then return nil end
+  local v = repValue(f)
+  if v ~= nil then return v, factionStanding(f) or QuestHelp.StandingOf(v), false end
+  local raceId, classId = raceAndClass()
+  v = QuestHelp.FactionBase(f, raceId, classId)
+  if v == nil then return nil end
+  return v, QuestHelp.StandingOf(v), true
+end
+
 -- The quests the faction gates left out (QuestHelp.FactionGates, the
 -- "factionGate" rule) since QuestHelp.GatedReset, in any list: { [faction]
 -- = { [quest id] = true } }. Route:Build resets it before it reads QuestHelp

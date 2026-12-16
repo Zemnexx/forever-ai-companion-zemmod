@@ -104,6 +104,8 @@ function RouteUI:ViewData()
   left[#left + 1] = Route.ContinentElsewhereText(r)
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route:ProfessionLeftText(r)
+  -- Quests out of reach on the ground, and why (Route.OutOfReachText).
+  left[#left + 1] = Route.OutOfReachText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
   left[#left + 1] = Route.ElsewhereText(r)
   left[#left + 1] = aiLeftOutText(r)
