@@ -10,7 +10,10 @@
 --     complete, the distance to the current step, a hint at a quest nearby
 --     that shares the current objective's work, Skip, Lock and hide. A
 --     click opens the Route view. Movable, and where it is is kept per
---     character.
+--     character;
+--   - the Target button over the tracker's header (a secure button of its
+--     own, also on a key): it targets the current step's creatures, quest
+--     giver or ender ("The Target button" below).
 -- Built from plain frames and the game's templates, in the window's two looks
 -- (UI.Kit).
 local _, ns = ...
@@ -28,6 +31,11 @@ local OPTS_LINK_H = 144 -- ...and a sixth while the link to bring back skipped q
 local NOTES_SHARE = 0.4 -- the open plan notes take at most this share of the view's height
 local NOTES_GAP = 4
 local TRACKER_W = 280
+-- The Target button ("The Target button" below): its global name, which
+-- Bindings.xml clicks it by, its size and its gap to the tracker's Plan.
+local TARGET_NAME = "ForeverAICompanionRouteTarget"
+local TARGET_BINDING = "CLICK " .. TARGET_NAME .. ":LeftButton"
+local TARGET_SIZE, TARGET_GAP = 16, 2
 local FADE_SECONDS = 0.9
 local READY = "Interface\\RaidFrame\\ReadyCheck-Ready"
 local NOT_READY = "Interface\\RaidFrame\\ReadyCheck-NotReady"
@@ -816,14 +824,19 @@ function RouteUI:BuildTracker()
     t:SetBackdropBorderColor(0.6, 0.55, 0.45, 0.8)
   end
   t:Hide()
+  -- (While it is dragged, the Target button goes with it: OnUpdate below.)
+  t.moving = false
   t:SetScript("OnDragStart", function(self)
     if trackerStore().locked then return end
     self.dragged = true
+    self.moving = true
     self:StartMoving()
   end)
   t:SetScript("OnDragStop", function(self)
+    self.moving = false
     self:StopMovingOrSizing()
     savePosition(self)
+    RouteUI:SafeUpdateTarget()
   end)
   t:SetScript("OnClick", function(self)
     if self.dragged then self.dragged = nil return end
@@ -850,8 +863,10 @@ function RouteUI:BuildTracker()
   plan:SetPoint("RIGHT", skip, "LEFT", -2, 0)
   plan:SetScript("OnClick", function() RouteUI:PlanFromTracker() end)
   K.tooltip(plan, L.ROUTE_T_PLAN, L.ROUTE_T_PLAN_TIP)
-  -- The header's text ends where the buttons begin: cut, never under them.
-  header:SetPoint("RIGHT", plan, "LEFT", -4, 0)
+  -- The header's text ends where the buttons begin: cut, never under them,
+  -- nor under the Target button, which stands over the header left of Plan
+  -- (a frame of its own: RouteUI:TargetPlace).
+  header:SetPoint("RIGHT", plan, "LEFT", -(4 + TARGET_GAP + TARGET_SIZE), 0)
   -- "Out of date", "Re-sorted around you" and what planning is doing: a line
   -- of its own at the bottom, so the header stays short.
   local status = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -926,7 +941,9 @@ function RouteUI:BuildTracker()
   fade:SetPoint("RIGHT", -10, 0)
   fade:SetJustifyH("LEFT")
   fade:Hide()
-  t:SetScript("OnUpdate", function(_, elapsed)
+  t:SetScript("OnUpdate", function(frame, elapsed)
+    -- Being dragged: the Target button follows (out of combat).
+    if frame.moving then pcall(RouteUI.FollowTracker, RouteUI) end
     local f = RouteUI.fading
     if not f then return end
     f.t = f.t + (elapsed or 0)
@@ -958,6 +975,8 @@ function RouteUI:RefreshTracker()
   local want = d ~= nil and Route:Option("tracker")
   if not want then
     if self.tracker then self.tracker:Hide() end
+    -- (The Target button hides with it; its key still targets the current step's.)
+    self:SafeUpdateTarget()
     return
   end
   local t = self:BuildTracker()
@@ -1020,6 +1039,9 @@ function RouteUI:RefreshTracker()
   p.elsewhere:SetShown(d.elsewhere ~= nil)
   t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0) + (d.hint and 14 or 0) + (d.elsewhere and 14 or 0))
   t:Show()
+  -- The Target button: the current step's, over the header as it stands now
+  -- (a new height can move the header: see "The Target button").
+  self:SafeUpdateTarget()
 end
 
 -- A step was checked off: its line fades out of the tracker.
@@ -1050,6 +1072,313 @@ function RouteUI:Refresh()
   self:RefreshView()
 end
 
+-- The Target button ---------------------------------------------------------------------------
+-- A small crosshair over the tracker's header, left of Plan, that targets
+-- who the current step is about (Route:TargetNow): the creatures of an
+-- objective still to do, the quest giver, the ender. Also on a key
+-- (Bindings.xml clicks it by its name), which works with the tracker hidden:
+-- the button's macro is kept current all the same.
+--   - Only a secure button can target: SecureActionButtonTemplate, running
+--     a macro (Route.TargetMacro) on the player's click or key.
+--   - Its attributes, place and visibility change only out of combat
+--     (InCombatLockdown). A change in combat waits (target.pending) and is
+--     made when combat ends (PLAYER_REGEN_ENABLED); until then a click
+--     targets what it did.
+--   - A protected frame makes its parent, and what it is anchored to,
+--     protected too, and the tracker hides, shows, moves and resizes in
+--     combat. So the button is no child of the tracker and is never anchored
+--     to it or its regions: it stands on UIParent, placed by coordinates
+--     read from the tracker (RouteUI:TargetPlace), out of combat, again at
+--     every refresh (each second while a route is kept), while the tracker
+--     is dragged, when the screen's scale changes and when combat ends.
+--   - The tracker keeps the point its drag left it at (savePosition). With
+--     the default RIGHT, or LEFT, CENTER or a BOTTOM point, its header moves
+--     when its height changes (by half the change, or all of it): the button
+--     follows at that refresh; in combat it stays where it is and is matched
+--     when combat ends.
+--   - One target per press. The game's template (SecureTemplates.lua, the
+--     same in Classic Era, Classic and the live game) acts on one click of
+--     each press itself: a mouse click on release, a key on press or on
+--     release as "cast action keybinds on key down" says
+--     (ActionButtonUseKeyDown). So both are registered and it picks. An older
+--     template (without SecureActionButton_ShouldUseOnKeyDown) acts on every
+--     click it gets: then only the one that setting says is registered (up
+--     when the client can't say), again when it changes.
+RouteUI.target = { pending = false }
+RouteUI.TARGET_NAME, RouteUI.TARGET_BINDING = TARGET_NAME, TARGET_BINDING
+-- The key's name in Key Bindings (its section: the bindings' category, Bindings.xml).
+_G["BINDING_NAME_" .. TARGET_BINDING] = L.BINDING_ROUTE_TARGET
+
+-- A crosshair (a cursor of the game's), else Hunter's Mark's icon; the
+-- first the client has (where it can tell). Neither: a "+" instead.
+local TARGET_ICONS = { "Interface\\Cursor\\Crosshairs", "Interface\\Icons\\Ability_Hunter_SniperShot" }
+local function targetIcon()
+  for _, path in ipairs(TARGET_ICONS) do
+    if not GetFileIDFromPath then return path end
+    local ok, id = pcall(GetFileIDFromPath, path)
+    if ok and id ~= nil then return path end
+  end
+  return nil
+end
+
+local function inCombat()
+  return InCombatLockdown and InCombatLockdown() and true or false
+end
+
+-- Does the client act on a key's press (ActionButtonUseKeyDown)? false when it can't say.
+local function keyDown()
+  if GetCVarBool then
+    local ok, v = pcall(GetCVarBool, "ActionButtonUseKeyDown")
+    if ok then return v and true or false end
+  end
+  if GetCVar then
+    local ok, v = pcall(GetCVar, "ActionButtonUseKeyDown")
+    if ok then return v == "1" or v == 1 or v == true end
+  end
+  return false
+end
+
+-- The clicks to register (see above): "both" where the game's template
+-- picks one of each press itself, else "down" or "up" as the setting says.
+local function targetClicks()
+  if type(SecureActionButton_ShouldUseOnKeyDown) == "function" then return "both" end
+  return keyDown() and "down" or "up"
+end
+local CLICKS = { both = { "LeftButtonDown", "LeftButtonUp" }, down = { "LeftButtonDown" }, up = { "LeftButtonUp" } }
+
+-- Greyed out when there is nobody to target; brighter under the mouse.
+local function paintTarget(b, none, over)
+  if b.iconShown then
+    if b.icon.SetDesaturated then b.icon:SetDesaturated(none and true or false) end
+    b.icon:SetAlpha(none and 0.4 or (over and 1 or 0.8))
+  elseif none then b.label:SetTextColor(0.5, 0.5, 0.5)
+  elseif over then b.label:SetTextColor(1, 1, 1)
+  else b.label:SetTextColor(1, 0.82, 0) end
+end
+
+-- Made once, out of combat (a secure frame is set up only then), on
+-- UIParent; hidden, with an empty macro, until UpdateTarget sets it.
+function RouteUI:BuildTargetButton()
+  if self.targetButton then return self.targetButton end
+  if inCombat() then return nil end
+  local ok, b = pcall(CreateFrame, "Button", TARGET_NAME, UIParent, "SecureActionButtonTemplate")
+  if not (ok and b) then
+    self.target.failed = tostring(b):sub(1, 100)
+    return nil
+  end
+  b:SetSize(TARGET_SIZE, TARGET_SIZE)
+  b:SetFrameStrata("MEDIUM")
+  b:Hide()
+  b:SetAttribute("type", "macro")
+  b:SetAttribute("macrotext", "")
+  local icon = b:CreateTexture(nil, "ARTWORK")
+  icon:SetAllPoints()
+  local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  label:SetPoint("CENTER")
+  label:SetText("+")
+  b.icon, b.label = icon, label
+  local file = targetIcon()
+  b.iconShown = file and kindIcon(icon, file, false) or false
+  label:SetShown(not b.iconShown)
+  paintTarget(b, true, false)
+  b:SetScript("OnEnter", function(self)
+    local a = RouteUI.target.applied
+    paintTarget(self, not (a and #a.names > 0), true)
+    if not GameTooltip then return end
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    for i, line in ipairs(RouteUI:TargetTooltipLines()) do
+      if i == 1 then GameTooltip:AddLine(line[1]) else GameTooltip:AddLine(line[1], line[2], line[3], line[4], true) end
+    end
+    GameTooltip:Show()
+  end)
+  b:SetScript("OnLeave", function(self)
+    local a = RouteUI.target.applied
+    paintTarget(self, not (a and #a.names > 0), false)
+    if GameTooltip then GameTooltip:Hide() end
+  end)
+  self.targetButton = b
+  return b
+end
+
+-- A number a frame gives (its place, scale or level), or nil.
+local function frameNumber(f, method)
+  local fn = f and f[method]
+  if type(fn) ~= "function" then return nil end
+  local ok, v = pcall(fn, f)
+  return ok and type(v) == "number" and v or nil
+end
+
+-- Where the Target button goes: over the tracker's header, TARGET_GAP left
+-- of Plan and centred on it, as the coordinates of its top right corner on
+-- UIParent (in the button's own scale: the tracker's), with the tracker's
+-- scale and a frame level above it. nil while the game gives no place for Plan.
+function RouteUI:TargetPlace()
+  local t, p = self.tracker, self.trackerParts
+  local plan = p and p.plan
+  local left, top = frameNumber(plan, "GetLeft"), frameNumber(plan, "GetTop")
+  if not (t and left and top) then return nil end
+  local scale = frameNumber(t, "GetScale") or 1
+  local k = (frameNumber(plan, "GetEffectiveScale") or 1) / ((frameNumber(UIParent, "GetEffectiveScale") or 1) * scale)
+  local h = frameNumber(plan, "GetHeight") or TARGET_SIZE
+  return (left - TARGET_GAP) * k, (top - (h - TARGET_SIZE) / 2) * k, scale, (frameNumber(t, "GetFrameLevel") or 1) + 2
+end
+
+-- What the button should be now: { macro, names (those in it), why (nobody:
+-- Route:TargetNow's), kind, q, clicks (targetClicks), down (a key acts on
+-- its press), shown (with the tracker, when it has a place), x, y, scale,
+-- level }. cacheOnly: in combat.
+function RouteUI:TargetWanted(cacheOnly)
+  local now = Route:TargetNow(cacheOnly)
+  local macro, names = Route.TargetMacro(now.names)
+  local w = { macro = macro, names = names, why = #names == 0 and (now.why or "unknown") or nil, kind = now.kind, q = now.q,
+    clicks = targetClicks(), down = keyDown(), shown = false }
+  local t = self.tracker
+  if t and t:IsShown() then
+    local x, y, scale, level = self:TargetPlace()
+    if x then w.shown, w.x, w.y, w.scale, w.level = true, x, y, scale, level end
+  end
+  return w
+end
+
+-- Does the button already do and show what w wants (its macro, clicks, place)?
+local function sameTarget(a, w)
+  if not a or a.macro ~= w.macro or a.shown ~= w.shown or a.clicks ~= w.clicks then return false end
+  if not w.shown then return true end
+  return math.abs(a.x - w.x) < 0.5 and math.abs(a.y - w.y) < 0.5 and a.scale == w.scale and a.level == w.level
+end
+
+-- Makes the button what the current step wants, out of combat; in combat
+-- the change waits (target.pending, target.wanted) for combat to end.
+-- Returns whether the button is current.
+function RouteUI:UpdateTarget()
+  local tg = self.target
+  local combat = inCombat()
+  local w = self:TargetWanted(combat)
+  local b = self.targetButton or self:BuildTargetButton()
+  if not b then
+    -- (Not made yet: in combat, it is made when combat ends.)
+    tg.pending, tg.wanted = combat, combat and w or nil
+    return false
+  end
+  local a = tg.applied
+  if sameTarget(a, w) then
+    -- (The same macro: only what the tooltip says of the step may differ,
+    -- and whether a key acts on its press, which the game's template reads itself.)
+    a.why, a.kind, a.q, a.down = w.why, w.kind, w.q, w.down
+    tg.pending, tg.wanted = false, nil
+    return true
+  end
+  if combat then
+    tg.pending, tg.wanted = true, w
+    return false
+  end
+  if not a or a.clicks ~= w.clicks then
+    local c = CLICKS[w.clicks]
+    if c[2] then b:RegisterForClicks(c[1], c[2]) else b:RegisterForClicks(c[1]) end
+  end
+  if not a or a.macro ~= w.macro then b:SetAttribute("macrotext", w.macro) end
+  if w.shown then
+    b:SetScale(w.scale)
+    b:SetFrameLevel(w.level)
+    b:ClearAllPoints()
+    b:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", w.x, w.y)
+    b:Show()
+  else
+    b:Hide()
+  end
+  tg.applied, tg.pending, tg.wanted = w, false, nil
+  paintTarget(b, #w.names == 0, false)
+  return true
+end
+
+-- (The Target button is not the tracker: an error there leaves the tracker as it is.)
+function RouteUI:SafeUpdateTarget()
+  local ok, err = pcall(self.UpdateTarget, self)
+  if not ok then self.target.error = tostring(err):sub(1, 120) end
+  return ok
+end
+
+-- While the tracker is dragged (out of combat): the button goes with it.
+function RouteUI:FollowTracker()
+  local b, a = self.targetButton, self.target.applied
+  if not (b and a and a.shown) or inCombat() then return end
+  local x, y = self:TargetPlace()
+  if not x then return end
+  b:ClearAllPoints()
+  b:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", x, y)
+  a.x, a.y = x, y
+end
+
+-- "A, B or C".
+function RouteUI.OrList(names)
+  if #names <= 1 then return names[1] or "" end
+  return table.concat(names, ", ", 1, #names - 1) .. L.ROUTE_TARGET_OR .. names[#names]
+end
+
+-- Why nobody (Route:TargetNow's why), as the tooltip says it.
+local TARGET_WHY = { unknown = "ROUTE_TARGET_UNKNOWN", ["route done"] = "ROUTE_TARGET_DONE" }
+function RouteUI.TargetWhyText(why)
+  return L[TARGET_WHY[why or ""] or "ROUTE_TARGET_NONE"]
+end
+
+-- The key bound to the button (Key Bindings), as the game writes it, or nil.
+function RouteUI.TargetKey()
+  if not GetBindingKey then return nil end
+  local ok, key = pcall(GetBindingKey, TARGET_BINDING)
+  if not ok or type(key) ~= "string" or key == "" then return nil end
+  if GetBindingText then
+    local okT, text = pcall(GetBindingText, key)
+    if okT and type(text) == "string" and text ~= "" then return text end
+  end
+  return key
+end
+
+-- The tooltip: { text, r, g, b } lines, the title first. What a click
+-- targets now (what the button does, not a change waiting for combat to
+-- end), or why nobody; such a change; the key.
+function RouteUI:TargetTooltipLines()
+  local tg = self.target
+  local a = tg.applied
+  local lines = { { L.ROUTE_TARGET } }
+  if a and #a.names > 0 then
+    lines[#lines + 1] = { string.format(L.ROUTE_TARGET_WHO, RouteUI.OrList(a.names)), 1, 1, 1 }
+    lines[#lines + 1] = { L.ROUTE_TARGET_TIP, 0.8, 0.8, 0.8 }
+  else
+    lines[#lines + 1] = { RouteUI.TargetWhyText(a and a.why), 1, 1, 1 }
+  end
+  if tg.pending then lines[#lines + 1] = { L.ROUTE_TARGET_PENDING, 1, 0.6, 0.2 } end
+  local key = RouteUI.TargetKey()
+  lines[#lines + 1] = { key and string.format(L.ROUTE_TARGET_KEY, key) or L.ROUTE_TARGET_NO_KEY, 0.6, 0.6, 0.6 }
+  return lines
+end
+
+-- For /ia datos (Route:Diagnostics' targetButton), one line: who a click
+-- targets now (with the step: its kind and quest), or why nobody; shown or
+-- hidden; a change waiting for combat to end; the key, and the clicks
+-- registered: "both" (the game's template acts on one, a key on its press
+-- or release as the setting says), or "down" or "up" alone.
+function RouteUI:TargetText()
+  local tg = self.target
+  if not self.targetButton then
+    if tg.failed then return "no button: " .. tg.failed end
+    return tg.pending and "no button yet: made when combat ends" or "no button yet"
+  end
+  local function who(s)
+    if not s then return "?" end
+    local step = s.kind and string.format(" (%s%s)", s.kind, s.q and (" " .. tostring(s.q)) or "") or ""
+    if #s.names > 0 then return table.concat(s.names, ", ") .. step end
+    return "nobody, " .. tostring(s.why or "?") .. step
+  end
+  local a = tg.applied
+  local parts = { "targets " .. who(a), (a and a.shown) and "shown" or "hidden" }
+  if tg.pending then parts[#parts + 1] = "waiting for combat to end: " .. who(tg.wanted) end
+  local clicks = a and a.clicks or "?"
+  parts[#parts + 1] = string.format("key %s, clicks %s%s", RouteUI.TargetKey() or "none", clicks,
+    clicks == "both" and (a.down and " (a key acts on its press)" or " (a key acts on its release)") or "")
+  if tg.error then parts[#parts + 1] = "error: " .. tg.error end
+  return table.concat(parts, "; ")
+end
+
 -- Route.lua tells this file when to redraw.
 Route.onChange = function(message)
   RouteUI:Refresh()
@@ -1061,11 +1390,18 @@ Route.onResort = function()
   RouteUI.noteUntil = GetTime() + Route.NOTE_SECONDS
 end
 
--- The tracker comes back after /reload when a route is kept.
+-- The tracker comes back after /reload when a route is kept, and the
+-- Target button is made then (out of combat). The button is placed again
+-- when the screen's scale or size changes, made current when combat ends
+-- (and as it begins, while the game still allows it), and its clicks follow
+-- "key down" when that setting changes.
 local events = CreateFrame and CreateFrame("Frame")
 if events then
-  pcall(events.RegisterEvent, events, "PLAYER_LOGIN")
-  events:SetScript("OnEvent", function()
-    pcall(RouteUI.RefreshTracker, RouteUI)
+  for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "UI_SCALE_CHANGED", "DISPLAY_SIZE_CHANGED",
+                       "CVAR_UPDATE" }) do
+    pcall(events.RegisterEvent, events, e)
+  end
+  events:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_LOGIN" then pcall(RouteUI.RefreshTracker, RouteUI) else RouteUI:SafeUpdateTarget() end
   end)
 end

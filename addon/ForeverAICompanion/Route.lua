@@ -12389,6 +12389,144 @@ function Route:DismissHint(q)
   return true
 end
 
+-- The Target button (RouteUI.lua) -----------------------------------------------------------
+-- Who the tracker's Target button targets for the current step, by the
+-- names the game shows (QuestieDB's, in the client's language, as the
+-- route reads them):
+--   objective  the creatures of its objectives still to do (the quest log's
+--              progress, as Route.NeedOf matches it: a finished objective's
+--              are left out), the objectives in QuestieDB's order; for one
+--              that several creatures give (an item they drop, a kill
+--              credit) those creatures, the lowest level first, as the
+--              route prices their kills (QuestHelp's level, Route.KillXp).
+--              Objects, places to explore and spots to use something at
+--              can't be targeted.
+--   pickup     the quest giver the route placed, when it is a creature or
+--              NPC (its key "n..."), not an object (a statue, a tome).
+--   turnin     the ender the route placed, the same way.
+--   travel, fly, cross, hearth: nobody.
+-- Returns { names, why (when nobody: "no route", "route done", "travel",
+-- "object", "unknown" (no name, or no QuestieDB data for it), "objects or
+-- places", "nothing left"), kind, q }. cacheOnly (in combat): QuestieDB as
+-- QuestHelp read it already, nothing read now.
+Route.TARGET_NAMES = 3        -- names in the button's macro at most, the most useful first
+Route.TARGET_MACRO_MAX = 255  -- characters: the game's limit for a macro
+function Route:TargetNow(cacheOnly)
+  local r = self:Current()
+  if not r then return { names = {}, why = "no route" } end
+  local i = self:CurrentIndex(r)
+  local st = i and r.steps[i]
+  if not st then return { names = {}, why = "route done" } end
+  local s = st.stop and r.stops[st.stop]
+  local out = { names = {}, kind = st.kind, q = s and s.q or nil }
+  if not (s and QUEST_KINDS[st.kind]) then
+    out.why = "travel"
+  elseif st.kind == "objective" then
+    out.names, out.why = Route.TargetCreatures(s.q, cacheOnly)
+  else
+    local key, name = type(s.giverKey) == "string" and s.giverKey or "", Route.TargetName(s.giver)
+    if name and key:match("^n%d+$") then out.names[1] = name
+    else out.why = key:match("^o%d+$") and "object" or "unknown" end
+  end
+  return out
+end
+
+-- The creatures of quest q's objectives still to do, by name (Route:TargetNow),
+-- and why there are none.
+function Route.TargetCreatures(q, cacheOnly)
+  local QH = ns.QuestHelp
+  if not (QH and QH.Creature and num(q)) then return {}, "unknown" end
+  local raw = QH.NeedRead and QH.NeedRead(q)
+  if not raw and not cacheOnly and QH.Needs then
+    local ok, got = pcall(QH.Needs, QH, { q })
+    raw = ok and type(got) == "table" and got[q] or nil
+  end
+  if type(raw) ~= "table" then return {}, "unknown" end
+  -- (The quest log's entry only for a client without C_QuestLog.GetQuestObjectives: its index.)
+  local entry = not (C_QuestLog and C_QuestLog.GetQuestObjectives) and Route.Log()[q] or nil
+  local n = Route.NeedOf(raw, (logCounts(q, entry)))
+  if not n or #n.t == 0 then return {}, "unknown" end
+  local names, seen, open = {}, {}, false
+  for _, t in ipairs(n.t) do
+    if not (num(t.left) and t.left <= 0) then
+      open = true
+      for _, name in ipairs(Route.CreaturesOf(t)) do
+        if not seen[name] then seen[name] = true; names[#names + 1] = name end
+      end
+    end
+  end
+  if #names > 0 then return names, nil end
+  return names, open and "objects or places" or "nothing left"
+end
+
+-- The creatures a need's target (Route.NeedOf) comes from, by name: a kill
+-- target's creature with the others of a kill credit, an item's creatures
+-- (not its objects); a place to explore, an object or a spot: none. With
+-- several, only those with a spawn point when any has one (a credit's base
+-- may be no creature anyone meets, an item's creature may live in a
+-- dungeon), the lowest level first (QuestHelp.Creature), one without a
+-- level last.
+function Route.CreaturesOf(t)
+  local QH = ns.QuestHelp
+  if type(t) ~= "table" or not (QH and QH.Creature) then return {} end
+  local kind = t.kind or Route.KIND_OF_KEY[type(t.k) == "string" and t.k:sub(1, 1) or ""]
+  if kind ~= "kill" and kind ~= "collect" then return {} end
+  local list, anySpawned = {}, false
+  local function add(key)
+    local c = QH.Creature(key)
+    local name = type(c) == "table" and Route.TargetName(c.name)
+    if not name then return end
+    list[#list + 1] = { name = name, level = num(c.level), spawned = c.spawned and true or false, i = #list + 1 }
+    if c.spawned then anySpawned = true end
+  end
+  if kind == "kill" then add(t.k) end
+  for _, v in ipairs(type(t.via) == "table" and t.via or {}) do add(v) end
+  local keep = {}
+  for _, e in ipairs(list) do if e.spawned or not anySpawned then keep[#keep + 1] = e end end
+  table.sort(keep, function(a, b)
+    if a.level and b.level and a.level ~= b.level then return a.level < b.level end
+    if (a.level == nil) ~= (b.level == nil) then return a.level ~= nil end
+    return a.i < b.i
+  end)
+  local names = {}
+  for _, e in ipairs(keep) do names[#names + 1] = e.name end
+  return names
+end
+
+-- A name as a macro can carry it: trimmed, on one line, without the
+-- characters of a macro's conditions (";", "[", "]"); nil otherwise.
+function Route.TargetName(name)
+  if type(name) ~= "string" then return nil end
+  name = name:gsub("^%s+", ""):gsub("%s+$", "")
+  if name == "" or name:find("[%c;%[%]]") then return nil end
+  return name
+end
+
+-- The Target button's macro: the target cleared first (so a name further on
+-- is tried when the ones before find nobody, whatever was targeted before
+-- the click), then each name by its exact name (/targetexact), the next only
+-- while nothing is targeted ([noexists]), a dead one cleared after each
+-- ([dead]): a click never leaves the player on a corpse. Which unit with
+-- that name the game picks is the game's choice; it can't be told to skip a
+-- dead one for a living one. TARGET_NAMES at most, in order, those that fit
+-- in TARGET_MACRO_MAX characters. Returns the text ("" with no name) and the
+-- names in it.
+function Route.TargetMacro(names)
+  local lines, used = { "/cleartarget" }, {}
+  local size = #lines[1]
+  for _, name in ipairs(type(names) == "table" and names or {}) do
+    if #used >= Route.TARGET_NAMES then break end
+    local line = string.format("/targetexact %s%s\n/cleartarget [dead]", #used > 0 and "[noexists] " or "", name)
+    if size + 1 + #line <= Route.TARGET_MACRO_MAX then
+      lines[#lines + 1] = line
+      used[#used + 1] = name
+      size = size + 1 + #line
+    end
+  end
+  if #used == 0 then return "", used end
+  return table.concat(lines, "\n"), used
+end
+
 local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dungeon = "ROUTE_EX_DUNGEON", raid = "ROUTE_EX_RAID",
   pvp = "ROUTE_EX_PVP", rep = "ROUTE_EX_REP", notOffered = "ROUTE_EX_NOT_OFFERED", skipped = "ROUTE_EX_SKIPPED", repeatable = "ROUTE_EX_REPEATABLE", ["repeat"] = "ROUTE_EX_REPEAT", daily = "ROUTE_EX_DAILY",
   weekly = "ROUTE_EX_WEEKLY", grey = "ROUTE_EX_GREY",
@@ -13921,6 +14059,12 @@ function Route:Diagnostics()
   -- The known flight points whose zone is not the game's map lookup's, and the cities' (Route.KnownFlights).
   local fz = Route.FlightZoneLines()
   if #fz > 0 then d.flightZones = fz end
+  -- The tracker's Target button (RouteUI:TargetText): who a click targets
+  -- now, or why nobody, and a change waiting for combat to end.
+  if ns.RouteUI and ns.RouteUI.TargetText then
+    local okT, text = pcall(ns.RouteUI.TargetText, ns.RouteUI)
+    d.targetButton = okT and text or ("error: " .. tostring(text):sub(1, 100))
+  end
   if not r then d.plan = "none" return d end
   -- The experience really gained since the plan, against its own rate (read now).
   self:TrackXp(true)

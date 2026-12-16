@@ -3569,6 +3569,42 @@ function QuestHelp.NeedRead(id)
   return type(need) == "table" and need or nil
 end
 
+-- A creature by its key in a need ("n123": QuestieDB's npc 123): { name,
+-- level (npcLevel: the middle of its minLevel and maxLevel, nil with
+-- neither), spawned (a spawn point on a zone map; an instance's negative
+-- points don't count) }, or nil for another key (an object's) or a creature
+-- QuestieDB doesn't name. For the route's Target button (Route.CreaturesOf).
+-- Kept for the session (QuestieDB does not change): CREATURES_KEPT at most.
+QuestHelp.CREATURES_KEPT = 400
+local creatureCache = { n = 0, by = {} }
+function QuestHelp.Creature(key)
+  local id = type(key) == "string" and tonumber(key:match("^n(%d+)$"))
+  if not id then return nil end
+  local c = creatureCache.by[id]
+  if c == nil then
+    local db = database()
+    if not db then return nil end
+    local name = nameOf(db.npc, id)
+    c = false
+    if name then
+      local spawned = false
+      local spawns = get(db.npc, id, "spawns")
+      for _, points in pairs(type(spawns) == "table" and spawns or {}) do
+        for _, pt in ipairs(type(points) == "table" and points or {}) do
+          local x, y = type(pt) == "table" and num(pt[1]), type(pt) == "table" and num(pt[2])
+          if x and y and x >= 0 and y >= 0 then spawned = true break end
+        end
+        if spawned then break end
+      end
+      c = { name = name, level = npcLevel(db, id), spawned = spawned }
+    end
+    if creatureCache.n >= QuestHelp.CREATURES_KEPT then creatureCache.by, creatureCache.n = {}, 0 end
+    creatureCache.by[id] = c
+    creatureCache.n = creatureCache.n + 1
+  end
+  return c or nil
+end
+
 -- What each quest of `ids` needs: { [id] = need } (see questNeeds), from a
 -- cache, the rest read a little per frame (yield).
 function QuestHelp:Needs(ids, yield)

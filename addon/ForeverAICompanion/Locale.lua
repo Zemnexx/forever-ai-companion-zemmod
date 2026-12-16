@@ -210,6 +210,7 @@ local EN = {
   TALK_NEEDS_VOICE = "Voice questions need invisible sending: turn it on in the Forever AI Companion app.",
   TALK_SEND_FAILED = "The voice question could not be sent. Try again.",
   BINDING_TALK = "Talk to your assistant (hold)",
+  BINDING_ROUTE_TARGET = "Target the route's quest mob or NPC",
   HELP = "/ia (or /ai) opens the window · /ia <question> asks in the open chat · /ia talk asks with your voice · /ia options opens the settings · /ia compact switches compact answers · /ia new creates a chat · /ia assistant picks Fizzi or Rizzik · /ia button shows or hides the minimap button (/ia button reset moves it back) · /ia sound toggles the alert · /ia data shows what is sent · /ia route plans a questing route · /ia status · /ia inbox checks for answers",
 
   -- Quest route (Route.lua, RouteUI.lua)
@@ -486,6 +487,17 @@ local EN = {
   ROUTE_HIDE_TRACKER = "Hide the tracker",
   ROUTE_HIDE_TRACKER_TIP = "Bring it back from the AI Quest Route view or with /ia route tracker.",
   ROUTE_TRACKER_HEADER = "Route %d/%d",
+  -- The tracker's Target button (RouteUI.lua).
+  ROUTE_TARGET = "Target",
+  ROUTE_TARGET_WHO = "Target: %s.",
+  ROUTE_TARGET_OR = " or ",
+  ROUTE_TARGET_TIP = "The game picks which one with that name it targets, among those near you, and can't be told to skip a dead one for a living one. A dead one is cleared, so move a little and click again if nothing is targeted.",
+  ROUTE_TARGET_NONE = "Nothing to target for this step: a place, an object or travel.",
+  ROUTE_TARGET_UNKNOWN = "Nothing to target for this step: the quest data names no creature or NPC for it.",
+  ROUTE_TARGET_DONE = "Nothing to target: the route is complete.",
+  ROUTE_TARGET_PENDING = "The step changed during combat: the button keeps its last target until combat ends.",
+  ROUTE_TARGET_KEY = "Key: %s",
+  ROUTE_TARGET_NO_KEY = "You can also give it a key in Key Bindings > Forever AI Companion.",
   ROUTE_OPT_GREY = "Grey quests",
   ROUTE_OPT_WAYPOINT = "Set the map waypoint",
   ROUTE_OPT_TRACKER = "Show the tracker",
@@ -845,6 +857,7 @@ local ES = {
   TALK_NEEDS_VOICE = "Las preguntas por voz necesitan el envío invisible: actívalo en la app Forever AI Companion.",
   TALK_SEND_FAILED = "No se pudo enviar la pregunta por voz. Vuelve a intentarlo.",
   BINDING_TALK = "Hablar con tu asistente (mantener)",
+  BINDING_ROUTE_TARGET = "Seleccionar la criatura o el PNJ de la misión de la ruta",
   HELP = "/ia abre la ventana · /ia <pregunta> pregunta en el chat abierto · /ia hablar pregunta con tu voz · /ia opciones abre los ajustes · /ia compacto activa las respuestas compactas · /ia nuevo crea un chat · /ia asistente elige entre Fizzi y Rizzik · /ia boton muestra u oculta el botón del minimapa (/ia boton reset lo recoloca) · /ia sonido activa o silencia el aviso · /ia datos muestra lo que se envía · /ia ruta planea una ruta de misiones · /ia estado · /ia buzon revisa respuestas",
 
   -- Ruta de misiones (Route.lua, RouteUI.lua)
@@ -1119,6 +1132,17 @@ local ES = {
   ROUTE_HIDE_TRACKER = "Ocultar el rastreador",
   ROUTE_HIDE_TRACKER_TIP = "Vuelve a mostrarlo desde la vista Ruta de misiones IA o con /ia ruta rastreador.",
   ROUTE_TRACKER_HEADER = "Ruta %d/%d",
+  -- El botón Seleccionar del rastreador (RouteUI.lua).
+  ROUTE_TARGET = "Seleccionar",
+  ROUTE_TARGET_WHO = "Selecciona: %s.",
+  ROUTE_TARGET_OR = " o ",
+  ROUTE_TARGET_TIP = "El juego elige a cuál con ese nombre selecciona, entre los que tienes cerca, y no se le puede pedir que se salte uno muerto para elegir uno vivo. Si es uno muerto, se quita: muévete un poco y vuelve a hacer clic si no queda nada seleccionado.",
+  ROUTE_TARGET_NONE = "Nada que seleccionar en este paso: es un lugar, un objeto o un viaje.",
+  ROUTE_TARGET_UNKNOWN = "Nada que seleccionar en este paso: los datos de la misión no nombran ninguna criatura ni PNJ.",
+  ROUTE_TARGET_DONE = "Nada que seleccionar: la ruta está completa.",
+  ROUTE_TARGET_PENDING = "El paso cambió en combate: el botón mantiene su objetivo anterior hasta que termine el combate.",
+  ROUTE_TARGET_KEY = "Tecla: %s",
+  ROUTE_TARGET_NO_KEY = "También puedes asignarle una tecla en Asignación de teclas > Forever AI Companion.",
   ROUTE_OPT_GREY = "Misiones grises",
   ROUTE_OPT_WAYPOINT = "Poner el punto de ruta en el mapa",
   ROUTE_OPT_TRACKER = "Mostrar el rastreador",

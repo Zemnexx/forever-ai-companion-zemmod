@@ -8,9 +8,34 @@ export const ROUTE_FILES = ['Locale.lua', 'Json.lua', 'Collect.lua', 'FactionDat
 
 export const FAKE_UI = `
   local function noop() end
+  -- A frame made from a secure template is protected: in combat
+  -- (InCombatLockdown) the game blocks these calls from an addon
+  -- (ADDON_ACTION_BLOCKED). The stand-in records them in BLOCKED and does nothing.
+  local PROTECTED = { SetAttribute = true, SetPoint = true, ClearAllPoints = true, SetAllPoints = true, Show = true, Hide = true,
+    SetShown = true, SetSize = true, SetWidth = true, SetHeight = true, SetScale = true, SetFrameLevel = true, SetFrameStrata = true,
+    RegisterForClicks = true, SetParent = true, Enable = true, Disable = true, SetEnabled = true }
+  BLOCKED = {}
   local function newRegion(kind, parent)
     local r = { kind = kind, parent = parent, shown = true, points = {}, w = 0, h = 0, alpha = 1, scripts = {} }
     local mt = { __index = function(t, k)
+      if PROTECTED[k] and rawget(t, "protected") and InCombatLockdown and InCombatLockdown() then
+        return function() BLOCKED[#BLOCKED + 1] = k end
+      end
+      -- A secure button's attributes, and the clicks it is registered for.
+      if k == "SetAttribute" then return function(self, name, v)
+        local attrs = rawget(self, "attrs") or {}
+        attrs[name] = v
+        self.attrs = attrs
+      end end
+      if k == "GetAttribute" then return function(self, name) local attrs = rawget(self, "attrs"); return attrs and attrs[name] end end
+      if k == "RegisterForClicks" then return function(self, ...) self.clicks = { ... } end end
+      -- Where a frame is on the screen: nil unless a test places it (rectLeft, rectTop...).
+      if k == "GetLeft" then return function(self) return rawget(self, "rectLeft") end end
+      if k == "GetTop" then return function(self) return rawget(self, "rectTop") end end
+      if k == "GetRight" then return function(self) return rawget(self, "rectRight") end end
+      if k == "GetBottom" then return function(self) return rawget(self, "rectBottom") end end
+      if k == "SetScale" then return function(self, v) self.frameScale = v end end
+      if k == "SetFrameLevel" then return function(self, v) self.frameLevel = v end end
       -- Each anchor is kept (point, relative frame or x, ...) until ClearAllPoints.
       if k == "SetPoint" then return function(self, p, rel, rp, x, y)
         self.x, self.y = x or 0, y or 0; self.anchored = true
@@ -53,8 +78,10 @@ export const FAKE_UI = `
     return setmetatable(r, mt)
   end
   FRAMES = {}
-  CreateFrame = function(kind, name, parent)
+  CreateFrame = function(kind, name, parent, template)
     local f = newRegion(kind, parent)
+    f.template = template
+    if type(template) == "string" and template:find("Secure") then f.protected = true end
     FRAMES[#FRAMES + 1] = f
     if name then _G[name] = f end
     return f

@@ -1,8 +1,12 @@
 <!-- Forever AI Companion key bindings: their own section in Key Bindings
      (the category, as Questie does; a "header" shows up as a dead row in this
-     client). "Talk to your assistant": hold the key, say your question, let go. -->
+     client). "Talk to your assistant": hold the key, say your question, let go.
+     "Target the route's quest mob or NPC": a click on the route tracker's
+     Target button by its name (RouteUI.lua), which works with the tracker
+     hidden too; the button names the binding (BINDING_NAME_CLICK ...). -->
 <Bindings>
   <Binding name="FOREVERAICOMPANION_TALK" category="Forever AI Companion" runOnUp="true">
     ForeverAICompanion_Talk(keystate)
   </Binding>
+  <Binding name="CLICK ForeverAICompanionRouteTarget:LeftButton" category="Forever AI Companion"/>
 </Bindings>
