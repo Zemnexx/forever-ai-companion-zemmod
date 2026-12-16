@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.27.0 (addon 1.33.3)
+## 2.27.0 (addon 1.34.0)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
 
@@ -78,6 +78,14 @@ From a deep dive into the route's travel model, its places and what it learns (2
   - Now a group is taken only when each of its quests passes the bar on its own share: its experience over the minutes the group takes with it minus without it (its pick-up, hand-in, travel and the work the others don't already need).
   - One that falls short leaves the group and is judged alone like any other quest; the rest stay together, with their shared work counted once. Groups whose givers are all on the way are unchanged.
   - `/ia datos`: the `groups` line names a quest that left its group, with its experience, minutes and the bar, and `notGrouped` says whether it was then planned on its own.
+
+### Added (addon 1.34.0): a Target button on the tracker
+
+- **Finds the current step's creature or NPC for you.** A crosshair on the route tracker, next to Plan, targets the current step's target when it is near you: the creatures an objective still needs (for an item they drop, the lowest-level one first), the quest giver for a pick-up, or the NPC you hand in to. A corpse is cleared, so you are never left on one; the game picks which one with that name it targets and can't be told to skip a dead one, so move a little and click again if nothing is targeted.
+  - Objects (statues, pylons, chests), places to explore and travel steps have nothing to target: the button is greyed out and its tooltip says why. The tooltip always says who a click will target.
+  - **A key binding** too: "Target the route's quest mob or NPC" under Forever AI Companion in Key Bindings. It works with the tracker hidden.
+  - In combat it keeps working, but who it targets can only change out of combat (the game's rule for targeting buttons): a step that changes in a fight is picked up when the fight ends.
+  - `/ia datos`: a `targetButton` line with who it targets, whether a change waits for the end of combat, and the key.
 
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
