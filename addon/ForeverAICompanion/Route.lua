@@ -29,7 +29,8 @@
 --      are), before it is picked up. Quests that need the same targets or
 --      work the same area are a group: its quests to pick up count for more,
 --      are picked up before the group's area is worked, and the area is done
---      in one pass. While playing, the tracker hints at a quest giver nearby
+--      in one pass; each quest of it weighed on what it adds by itself
+--      (Route.GroupShares). While playing, the tracker hints at a quest giver nearby
 --      whose quest shares the current objective's work (Route:Hint).
 --   2. Steps: the addon orders the stops area by area, in the plan's order
 --      of areas and by distance within each (Route.LocalOrder: a quest is picked up before its objective,
@@ -144,7 +145,13 @@ Route.NEAR_PICKUP_MAX = 8     -- ...that many at most, the nearest first
 -- GROUP_DETOUR yards (measured, never a rough guess) from the character, from
 -- a place of a quest it shares with, or from a stop the route keeps anyway:
 -- farther, the walk costs more than the shared kills save, and the route
--- says why it is left out of the group.
+-- says why it is left out of the group. That stop may come only after the
+-- shared work in the plan, though a group's pick-ups come before it: the
+-- plan weighs each quest of a group on what it adds by itself where the
+-- group goes (Route.GroupShares, the owner's rule), and one not worth its
+-- way leaves the group and is weighed alone, like any other quest. (Which
+-- stops come before the work is not known when the groups are formed: the
+-- plan made without groups is no guide, a group changes the order.)
 Route.SHARE_YARDS = 150
 Route.GROUP_DETOUR = 1000
 Route.PASS_YARDS = 600        -- objectives of one group this close are done one after another
@@ -5332,14 +5339,171 @@ local function best(list, stay, here)
   return pick
 end
 
+-- Shared work, each quest on its own (the owner's rule): a group's choice is
+-- taken only when every quest of it adds enough by itself (Route.Select).
+-- Its share is the experience it adds (its reward, and the kill experience
+-- of its kills beyond what the others of the group need) over the minutes it
+-- adds (what taking its stops out of the choice's route saves: its pick-up,
+-- hand-in and travel, and its work beyond what the others already need),
+-- against the bar the choice faces. One that does not pass leaves the group
+-- (Route.LeaveGroup): the group goes on without it, the shared work counted
+-- once among the rest, and it becomes a unit of its own, weighed alone like
+-- any other quest. A group is weighed this way only when its choice is about
+-- to be taken, so a few times in a plan at most. w, the work context: {
+-- needs (what each quest needs), speed (the character's, for the travel
+-- between a quest's areas), level, order = { [stop] = its place among the
+-- candidates: the order Route.SetMinutes counted the shared targets in } }.
+
+-- The work of a group's objectives objs (in w.order) done again: their
+-- shared targets counted once among them (Route.SetMinutes), or with alone,
+-- each on its own (no group: its own travel between its areas too).
+-- { [stop] = { m = minutes, k = kill experience } }; empty without the
+-- quests' needs (the stops' own work is used then).
+function Route.GroupWork(objs, w, alone)
+  local out = {}
+  if type(w) ~= "table" or type(w.needs) ~= "table" then return out end
+  local shared = not alone and {} or nil
+  for _, o in ipairs(objs) do
+    -- (A stop still marked with its group, read as one without it.)
+    local s = (alone and o.group) and setmetatable({ group = false }, { __index = o }) or o
+    local m, k = Route.WorkMinutes(s, w.needs[o.q], shared, w.speed, num(o.wf) or 1, w.level)
+    out[o] = { m = m, k = num(k) or 0 }
+  end
+  return out
+end
+
+-- The objectives among `list`, in the order their shared targets were counted.
+function Route.GroupObjectives(list, w)
+  local order = type(w) == "table" and type(w.order) == "table" and w.order or {}
+  local objs = {}
+  for _, s in ipairs(list) do if s.kind == "objective" then objs[#objs + 1] = s end end
+  table.sort(objs, function(a, b)
+    local x, y = order[a] or 0, order[b] or 0
+    if x ~= y then return x < y end
+    return tostring(a.id) < tostring(b.id)
+  end)
+  return objs
+end
+
+-- What each quest of group unit u adds by itself in choice c (c.seq: the
+-- route with c's units in it; route: the route before it, where it starts
+-- and its rested pool). Returns { { q, xp, minutes, ratio } } by quest id.
+function Route.GroupShares(ctx, route, c, u, w)
+  local cx, ck = c.xp, c.kill
+  if not cx then
+    cx, ck = 0, 0
+    for _, v in ipairs(c.units or {}) do cx, ck = cx + (v.xp or 0), ck + (v.kill or 0) end
+  end
+  local objs = Route.GroupObjectives(u.stops, w)
+  local quests, seen = {}, {}
+  for _, s in ipairs(u.stops) do
+    if not seen[s.q] then seen[s.q] = true; quests[#quests + 1] = s.q end
+  end
+  table.sort(quests)
+  local out = {}
+  for _, q in ipairs(quests) do
+    local mine, rest, others, n = {}, {}, {}, 0
+    for _, s in ipairs(u.stops) do if s.q == q then mine[s] = true end end
+    for _, o in ipairs(objs) do
+      if not mine[o] then
+        rest[#rest + 1] = o
+        if not others[o.q] then others[o.q] = true; n = n + 1 end
+      end
+    end
+    local redo = Route.GroupWork(rest, w, n < 2)
+    -- Its stops in the choice's route: the legs to and from them less the
+    -- leg that replaces them, their work (a guessed one's too), and the
+    -- work and kills the others take on without it.
+    local dm, dk, prev, run = 0, 0, route.here, nil
+    for _, s in ipairs(c.seq) do
+      if mine[s] then
+        dm = dm + legMinutes(ctx, run or prev, s) + (num(s.minutes) or 0) + (num(s.guess) or 0)
+        if s.kind == "objective" then dk = dk + (num(s.killXp) or 0) end
+        run = s
+      else
+        if run then dm = dm + legMinutes(ctx, run, s) - legMinutes(ctx, prev, s); run = nil end
+        prev = s
+        local r = redo[s]
+        if r then dm, dk = dm - (r.m - (num(s.minutes) or 0)), dk - (r.k - (num(s.killXp) or 0)) end
+      end
+    end
+    local first = u.qs[q]
+    local xp = num(first and first.xp) or 0
+    local dx = XP.gain(route, cx, ck) - XP.gain(route, cx - xp, ck - dk)
+    out[#out + 1] = { q = q, xp = dx, minutes = dm, ratio = ratioOf(dx, dm) }
+  end
+  return out
+end
+
+-- Quests `gone` ({ [q] = true }) leave group unit u. Their stops and the
+-- rest's are copies (the candidates themselves stay as they are, for the
+-- next plan weighed from them): theirs without the group, each one's work
+-- on its own; the rest's work done again, the shared targets counted once
+-- among them (Route.GroupWork), a quest left alone no longer in the group
+-- either. A quest to pick up on its own has its work where it would be
+-- without any group (Route.WorkArea, as Route.PlanWork places it), not by
+-- the group's area. build(list): the units of a list of stops (makeUnits).
+-- Returns the unit of the rest (nil when none is left), the units of the
+-- quests that left (none for one read only for the shared work, s.extra:
+-- it is never planned on its own), and the copies.
+function Route.LeaveGroup(u, gone, w, build)
+  local order = type(w) == "table" and type(w.order) == "table" and w.order or nil
+  local needs = type(w) == "table" and type(w.needs) == "table" and w.needs or {}
+  local restStops, goneQ, restN, seen = {}, {}, 0, {}
+  for _, s in ipairs(u.stops) do
+    if gone[s.q] then
+      goneQ[s.q] = goneQ[s.q] or {}
+      table.insert(goneQ[s.q], s)
+    else
+      restStops[#restStops + 1] = s
+      if not seen[s.q] then seen[s.q] = true; restN = restN + 1 end
+    end
+  end
+  local copies = {}
+  local function made(list, alone)
+    local redo = Route.GroupWork(Route.GroupObjectives(list, w), w, alone)
+    local pick, hand = {}, {}
+    for _, s in ipairs(list) do
+      if s.kind == "pickup" then pick[s.q] = s elseif s.kind == "turnin" then hand[s.q] = s end
+    end
+    local out = {}
+    for _, s in ipairs(list) do
+      local c = {}
+      for k, v in pairs(s) do c[k] = v end
+      if alone then c.group, c.sharedWith = nil, nil end
+      local e = redo[s]
+      if e then c.minutes, c.killXp = e.m, e.k > 0 and e.k or nil end
+      if alone and s.kind == "objective" and s.forPickup and pick[s.q] then
+        local p, t = pick[s.q], hand[s.q]
+        local area = Route.WorkArea(needs[s.q], placed(p) and p or nil, placed(t) and t or nil)
+        if placed(area) then for _, k in ipairs(PLACE_KEYS) do c[k] = area[k] end end
+      end
+      if order then order[c] = order[s] end
+      copies[#copies + 1] = c
+      out[#out + 1] = c
+    end
+    return out
+  end
+  local rest = restN > 0 and build(made(restStops, restN < 2))[1] or nil
+  local left = {}
+  for _, q in ipairs(sortedKeys(goneQ)) do
+    local extra = false
+    for _, s in ipairs(goneQ[q]) do if s.extra then extra = true end end
+    local v = not extra and build(made(goneQ[q], true))[1] or nil
+    if v then left[#left + 1] = v end
+  end
+  return rest, left, copies
+end
+
 -- stops: the candidates (Build's, with the shared work and the quests' work
 -- added); here: where the character stands; opts: { outlook (the zones, see
 -- Route.Outlook), flights, level, prev = { rank = { [q] = order }, set by
 -- Route:NewPlan from the last plan }, yield, horizon (the most minutes),
 -- minMinutes (the least before the bar is the floor's in full), floor
 -- (experience per minute, Route.Floor), rested (the rested pool), speed,
--- needs (what each quest needs: its target areas, for the on-the-way pass)
--- }. Returns the
+-- needs (what each quest needs: its target areas, for the on-the-way pass;
+-- its targets, for a group's work done again without a quest: Route.GroupWork,
+-- with speedRaw, the speed SetMinutes was given) }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
@@ -5351,8 +5515,11 @@ end
 -- made), xp and killXp (the plan's experience, its kills', rested
 -- included), floor, seeds = { { block, at } }: each area's place, nextHub =
 -- { zone, quests, travel, ratio } and lone (a count), for a plan short of
--- minMinutes, and loneFloor (true: no hub was left, the lone quests far away
--- weighed at the floor): see above }.
+-- minMinutes, loneFloor (true: no hub was left, the lone quests far away
+-- weighed at the floor): see above, and groupLeft = { [q] = { group, title,
+-- xp, minutes, ratio, bar, extra (read only for the work it shares: not
+-- weighed alone) } }: the quests that left their group for their share
+-- (Route.GroupShares) }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
@@ -5377,6 +5544,92 @@ function Route.Select(stops, here, opts)
   for _, u in ipairs(units) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(ways) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(nearOnly) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
+  -- Shared work, each quest on its own (Route.GroupShares): a group's choice
+  -- goes in only when every quest of it passes the bar the choice faces by
+  -- itself (sharesPass). One that does not leaves the group
+  -- (Route.LeaveGroup): the group without it and the quest alone are units
+  -- of their own, each in the area its first place belongs to (makeUnits'
+  -- rule, the zone batch that area went into, else a new area). groupLeft:
+  -- their numbers, for the plan's diagnostics; copyOf: the copies of stops
+  -- this made, by id (the stops kept are those); replaced[u]: what took
+  -- group u's place.
+  local orderOf = {}
+  for i, s in ipairs(stops) do orderOf[s] = i end
+  local shareWork = { needs = opts.needs, speed = opts.speedRaw, level = level, order = orderOf }
+  local groupLeft, copyOf, replaced = {}, {}, {}
+  local function buildUnits(list)
+    local us, _, _, ws, near = makeUnits(list, cont, level, function(s) return Route.Reaches(ctx, here, s) end)
+    local out = {}
+    for _, l in ipairs({ us, near, ws }) do for _, v in ipairs(l) do out[#out + 1] = v end end
+    return out
+  end
+  local function areaFor(v)
+    local home, found = v.home, nil
+    for _, a in ipairs(areas) do
+      if not found and home and a.zone and a.zone == home.zone then
+        if placed(home) then
+          if not a.unplaced and placed(a.seed) and dist(a.seed, home) <= Route.CLUSTER_YARDS then found = a end
+        elseif a.unplaced then
+          found = a
+        end
+      end
+    end
+    if found then
+      for i = #route.moved, 1, -1 do if route.moved[i].from == found then return route.moved[i].u.area end end
+      return found
+    end
+    route.areaIds = route.areaIds + 1
+    found = { seed = home, zone = home and home.zone, units = {}, unplaced = not placed(home), id = route.areaIds, n = 0 }
+    areas[#areas + 1] = found
+    return found
+  end
+  local function leave(u, gone)
+    local rest, left, made = Route.LeaveGroup(u, gone, shareWork, buildUnits)
+    u.blocked = true
+    for _, c in ipairs(made) do copyOf[c.id] = c end
+    if u.area and u.area.units then
+      for i = #u.area.units, 1, -1 do if u.area.units[i] == u then table.remove(u.area.units, i) end end
+    end
+    local at
+    for i, x in ipairs(units) do if x == u then at = i break end end
+    if at then table.remove(units, at) end
+    local new = {}
+    if rest then new[1] = rest end
+    for _, v in ipairs(left) do new[#new + 1] = v end
+    for _, v in ipairs(new) do
+      v.area = areaFor(v)
+      v.area.units[#v.area.units + 1] = v
+      for _, s in ipairs(v.stops) do unitOfStop[s] = v end
+      -- (The group in its place in the list; one only for givers close by, s.outsidePool, among those.)
+      if v == rest and at and not v.nearOnly then table.insert(units, at, v)
+      elseif v.nearOnly then nearOnly[#nearOnly + 1] = v
+      else units[#units + 1] = v end
+    end
+    replaced[u] = { rest = rest, left = left }
+  end
+  -- Does every quest of each group in choice c pass `bar` by itself? Those
+  -- of the first group that has any that do not leave it, and it is false
+  -- (the choice is weighed again, the others with it).
+  local function sharesPass(c, bar)
+    for _, u in ipairs(c.units or {}) do
+      if u.group and (u.nq or 0) > 1 and not u.blocked then
+        local gone, any = {}, false
+        for _, e in ipairs(Route.GroupShares(ctx, route, c, u, shareWork)) do
+          if e.ratio < bar - 1e-9 then
+            gone[e.q], any = true, true
+            local s = u.qs[e.q]
+            groupLeft[e.q] = { group = u.group, title = s and s.title or nil, xp = floor(e.xp + 0.5), minutes = round1(e.minutes),
+              ratio = round1(e.ratio), bar = bar < math.huge and round1(bar) or nil, extra = s and s.extra or nil }
+          end
+        end
+        if any then
+          leave(u, gone)
+          return false
+        end
+      end
+    end
+    return true
+  end
   local function stopsFit(c) return #c.seq <= Route.MAX_STOPS end
   -- A choice that adds a crossing brings CROSS_MIN_QUESTS quests or more
   -- with work across the sea (an objective there: u.across; on the way
@@ -5501,7 +5754,9 @@ function Route.Select(stops, here, opts)
     end)
     -- Up to the plan's length at most (horizon). One that no longer passes
     -- the floor where the kept order puts it is dropped (the fill may still
-    -- take it where it is worth the time).
+    -- take it where it is worth the time). A group whose quest does not pass
+    -- the floor by itself (sharesPass): the group without it is weighed
+    -- again in its place, and the quest alone after the others.
     local limit = horizon
     -- (One whose work is spread over several zones after the others: only
     -- when the plan they make goes to its zones.)
@@ -5509,13 +5764,33 @@ function Route.Select(stops, here, opts)
       local allowed = pass == 2 and allowedNow() or nil
       for _, e in ipairs(prevUnits) do
         if (pass == 1 and not e.u.split) or (pass == 2 and e.u.split and allowed(e.u)) then
-          local c = tryUnits(ctx, route, { e.u }, true)
-          if c and stopsFit(c) and route.minutes + c.added <= limit then
-            c.ratio = ratioOf(XP.gain(route, e.u.xp, e.u.kill), c.added)
-            if c.ratio >= floorRate - 1e-9 then
-              apply(ctx, route, c)
-            else
-              for q in pairs(e.u.qs) do lowValue[q] = true end
+          local again = true
+          while again do
+            again = false
+            local c = tryUnits(ctx, route, { e.u }, true)
+            if c and stopsFit(c) and route.minutes + c.added <= limit then
+              c.ratio = ratioOf(XP.gain(route, e.u.xp, e.u.kill), c.added)
+              if c.ratio < floorRate - 1e-9 then
+                for q in pairs(e.u.qs) do lowValue[q] = true end
+              elseif sharesPass(c, floorRate) then
+                apply(ctx, route, c)
+              else
+                local r = replaced[e.u]
+                local list = {}
+                for _, v in ipairs(r.left) do list[#list + 1] = v end
+                local nu = r.rest or table.remove(list, 1)
+                for _, v in ipairs(list) do
+                  local r0
+                  for q in pairs(v.qs) do if rank[q] and (not r0 or rank[q] < r0) then r0 = rank[q] end end
+                  v.prev = true
+                  prevUnits[#prevUnits + 1] = { u = v, rank = r0 or e.rank, hereZone = e.hereZone }
+                end
+                if nu then
+                  nu.prev = true
+                  e.u = nu
+                  again = (pass == 1 and not nu.split) or (pass == 2 and nu.split and allowed(nu)) or false
+                end
+              end
             end
           end
           yield()
@@ -5614,13 +5889,18 @@ function Route.Select(stops, here, opts)
       end
       table.sort(weak, function(a, b) if a.r ~= b.r then return a.r < b.r end return a.u.key < b.u.key end)
       local free, take = 0, {}
+      -- (The bar it beats: KEEP_MARGIN more than each it pushes out, the floor at least.)
+      local swapBar = floorRate
       for _, w in ipairs(weak) do
         if free >= need then break end
         take[#take + 1] = w
         free = free + w.m
+        swapBar = math.max(swapBar, w.r * (1 + Route.KEEP_MARGIN))
       end
       if free < need then
         for _, u in ipairs(cand.units) do tried[u] = true end
+      elseif not sharesPass(cand, swapBar) then
+        -- (A quest of a group in it does not beat that by itself: it left the group, and the next try weighs them again.)
       else
         local before, snap, touched = rateWithin(), snapshot(), {}
         for _, u in ipairs(cand.units) do touched[#touched + 1] = { u = u, chosen = u.chosen, ratio = u.ratio, blocked = u.blocked } end
@@ -5680,7 +5960,9 @@ function Route.Select(stops, here, opts)
       end
       local c = best(choices(ctx, route, units, yield, weigh, allowedNow()), zoneChanges(route.seq, here), here)
       if c then
-        apply(ctx, route, c)
+        -- (A quest of a group in it that does not pass by itself left the
+        -- group: the choices are weighed again, the group and it apart.)
+        if sharesPass(c, barFor(c)) then apply(ctx, route, c) end
       else
         nextHub = missed and { zone = missed.zone, quests = missed.nq, travel = missed.detour, ratio = missed.ratio } or nil
         lone = nil
@@ -6036,7 +6318,9 @@ function Route.Select(stops, here, opts)
     end
   end
   local kept, has, worth = {}, {}, {}
-  for _, s in ipairs(stops) do
+  for _, s0 in ipairs(stops) do
+    -- (The stops of a group a quest left, and the quest's: their copies, sharesPass.)
+    local s = copyOf[s0.id] or s0
     if keep[s.id] then
       s.block = block[s.id] or 99
       s.near, s.nearPick = nil, nil
@@ -6139,7 +6423,8 @@ function Route.Select(stops, here, opts)
   end
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
     green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft, reordered = reordered, xp = route.xp, killXp = route.kill,
-    floor = floorRate, seeds = seeds, nextHub = nextHub, lone = lone, loneFloor = loneFloor or nil }
+    floor = floorRate, seeds = seeds, nextHub = nextHub, lone = lone, loneFloor = loneFloor or nil,
+    groupLeft = next(groupLeft) and groupLeft or nil }
 end
 
 local function count(set)
@@ -7368,14 +7653,21 @@ function Route.ElsewhereText(r)
 end
 
 -- What the plan keeps of the shared work, for the quests in it (sh: what
--- NewPlan found: groups, share, left, needs, follow, stops):
+-- NewPlan found: groups, share, left, needs, follow, stops, groupLeft =
+-- Route.Select's, the quests that left their group for their share):
 --   r.groups: the groups still with two quests or more in the plan (a group
---     that lost them unmarks its stops), with their shared targets and area;
+--     that lost them unmarks its stops; a quest that left it is not one of
+--     them), with their shared targets and area;
+--   r.groupLeft = { { group, quests (the group's other quests in the plan),
+--     left = { { q, title, xp, minutes, ratio, bar, planned, log (a quest in
+--     the log), extra } } } }: the quests that left a group, for the diagnostics;
 --   r.needs[q] = { t = targets { n, c, from }, a = areas, fz = its ender's
 --     zone (the steer: Route.SteerQuest), fu = the follow-up's name when it
 --     needs the same targets or area } (Route.KeepNeed);
 --   r.share[q] = { { q, title, names, byArea } }: quests of the plan it shares work with;
---   r.notGrouped: quests to pick up whose giver failed the GROUP_DETOUR test;
+--   r.notGrouped: quests to pick up whose giver failed the GROUP_DETOUR test,
+--     then quests that left their group for their share (why "low", log: one
+--     in the log), that stay out of the plan;
 --   r.hints: quests to pick up that share work with a quest in the log of
 --     the plan, for the tracker's hint (HINT_POOL at most).
 function Route.KeepShared(r, sh)
@@ -7386,16 +7678,26 @@ function Route.KeepShared(r, sh)
     if s.kind == "objective" and not s.forPickup then logQ[s.q] = true end
   end
   local share = sh.share or {}
-  r.groups = nil
+  local gone = type(sh.groupLeft) == "table" and sh.groupLeft or {}
+  r.groups, r.groupLeft = nil, nil
   for _, g in ipairs(sh.groups or {}) do
     local isLog = {}
     for _, q in ipairs(g.log) do isLog[q] = true end
     local kg = { id = g.id, quests = {}, log = {}, pickups = {}, names = g.names, area = placeOnly(g.area), zone = g.zone }
+    local left = {}
     for _, q in ipairs(g.quests) do
-      if inPlan[q] then
+      local e = gone[q]
+      if e and e.group == g.id then
+        left[#left + 1] = { q = q, title = e.title or titles[q], xp = e.xp, minutes = e.minutes, ratio = e.ratio, bar = e.bar,
+          planned = inPlan[q] or nil, log = isLog[q] or nil, extra = e.extra }
+      elseif inPlan[q] then
         kg.quests[#kg.quests + 1] = q
         table.insert(isLog[q] and kg.log or kg.pickups, q)
       end
+    end
+    if #left > 0 then
+      r.groupLeft = r.groupLeft or {}
+      r.groupLeft[#r.groupLeft + 1] = { group = g.id, quests = kg.quests, left = left }
     end
     if #kg.quests >= 2 then
       r.groups = r.groups or {}
@@ -7430,13 +7732,23 @@ function Route.KeepShared(r, sh)
       end
     end
   end
-  -- Only quests that really stay out of the route for the detour.
+  -- Only quests that really stay out of the route for the detour, then for
+  -- their share.
   r.notGrouped = nil
   for _, e in ipairs(sh.left or {}) do
     if not inPlan[e.q] and not (r.notGrouped and #r.notGrouped >= 5) then
       r.notGrouped = r.notGrouped or {}
       r.notGrouped[#r.notGrouped + 1] = { q = e.q, title = e.title, why = e.why, yards = e.yards, here = e.here, route = e.route,
         partner = e.partner and { q = e.partner.q, title = e.partner.title, what = e.partner.what, d = e.partner.d } or nil }
+    end
+  end
+  for _, g in ipairs(r.groupLeft or {}) do
+    for _, e in ipairs(g.left) do
+      if not e.planned and not (r.notGrouped and #r.notGrouped >= 5) then
+        r.notGrouped = r.notGrouped or {}
+        r.notGrouped[#r.notGrouped + 1] = { q = e.q, title = e.title, why = "low", group = g.group, xp = e.xp, minutes = e.minutes,
+          ratio = e.ratio, bar = e.bar, log = e.log, extra = e.extra }
+      end
     end
   end
   -- For the diagnostics: the pairs found (SHARES_KEPT at most), what reading
@@ -7944,7 +8256,8 @@ function Route:NewPlan(built, yield, opts)
     cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, repLeft = built.repLeft or {},
     offerLeft = built.offerLeft or {}, skipLeft = built.skipLeft or {}, noWork = noWork, nearLeft = info.nearLeft or {},
-    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, outOfReach = reachLeft or {} }
+    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, outOfReach = reachLeft or {},
+    groupLeft = info.groupLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
   if not opts.dryRun then self.lastBuild = lb end
@@ -8034,7 +8347,7 @@ function Route:NewPlan(built, yield, opts)
   r.pool = built.poolStats
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
-    pairs = pairsFound, stats = built.needStats })
+    pairs = pairsFound, stats = built.needStats, groupLeft = info.groupLeft })
   -- (A complete quest whose hand-in the steering leaves out: to hand in elsewhere.)
   local all = built.stops
   if #steerOut > 0 then
@@ -8500,6 +8813,14 @@ function Route:RouteReason(r, id, rel)
     return "in the plan, since done or removed"
   end
   for _, e in ipairs(lb.left or {}) do if e.q == id then return "not grouped (giver out of the way)" end end
+  -- Left its group for its share (Route.GroupShares), and not worth it on
+  -- its own either (one read only for the work it shares is not weighed alone).
+  local gl = lb.groupLeft and lb.groupLeft[id]
+  if type(gl) == "table" then
+    return string.format("left %s, worth too little for the way: %d xp for %.1f min, %d xp/min against the bar of %s; %s",
+      tostring(gl.group), num(gl.xp) or 0, num(gl.minutes) or 0, floor((num(gl.ratio) or 0) + 0.5), num(gl.bar) and tostring(floor(gl.bar + 0.5)) or "-",
+      gl.extra and "read only for the work it shares, never planned on its own" or "not worth it on its own either")
+  end
   if s.onWay == "green" then
     local opt = (lb.greenBelow or 0) > 0 and string.format("greens down to -%d", lb.greenBelow) or "greens only on the way"
     if lb.green and lb.green[id] == "notWorth" then
@@ -12158,14 +12479,18 @@ function Route:ExcludedText(r)
   return string.format(L.ROUTE_LEFT_OUT, table.concat(parts, ", "))
 end
 
--- "Not grouped: X (its quest giver is 1,800 yd out of the way)." or nil.
+-- "Not grouped: X (its quest giver is 1,800 yd out of the way); Y (worth
+-- too little for the way)." or nil. (Y: it left its group for its share,
+-- Route.GroupShares, and stays out of the plan.)
 function Route:NotGroupedText(r)
   r = r or self:Current()
   if not r or type(r.notGrouped) ~= "table" or #r.notGrouped == 0 then return nil end
   local parts = {}
   for _, e in ipairs(r.notGrouped) do
     local title = e.title or ("#" .. tostring(e.q))
-    if e.why == "far" and num(e.yards) then
+    if e.why == "low" then
+      parts[#parts + 1] = string.format("%s (%s)", title, L.ROUTE_WHY_LOW)
+    elseif e.why == "far" and num(e.yards) then
       parts[#parts + 1] = string.format(L.ROUTE_NOT_GROUPED_FAR, title, string.format(L.ROUTE_YARDS, thousands(e.yards)))
     else
       parts[#parts + 1] = string.format(L.ROUTE_NOT_GROUPED_UNPLACED, title)
@@ -13865,13 +14190,34 @@ function Route:Diagnostics()
   -- quests left out of a group.
   d.hints = self:Option("hints")
   d.groupPickedUp = r.groupPickedUp
-  if r.groups then
+  -- A quest that left its group for its share (Route.GroupShares): "4502
+  -- left out of the group: 5635 xp for 14.2 min, 397 xp/min, bar 438", with
+  -- its group's line (a group left with fewer than two quests: its line alone).
+  local leftOf, leftOrder = {}, {}
+  for _, e in ipairs(type(r.groupLeft) == "table" and r.groupLeft or {}) do
+    local parts = {}
+    for _, x in ipairs(e.left or {}) do
+      parts[#parts + 1] = string.format("%s left out of the group: %d xp for %.1f min, %d xp/min, bar %s", tostring(x.q), num(x.xp) or 0,
+        num(x.minutes) or 0, floor((num(x.ratio) or 0) + 0.5), num(x.bar) and tostring(floor(x.bar + 0.5)) or "-")
+    end
+    leftOf[e.group] = table.concat(parts, "; ")
+    leftOrder[#leftOrder + 1] = e
+  end
+  if r.groups or #leftOrder > 0 then
     d.groups, d.groupPickups = {}, {}
-    for _, g in ipairs(r.groups) do
+    for _, g in ipairs(r.groups or {}) do
       local a = g.area
-      d.groups[#d.groups + 1] = string.format("%s: quests %s (pick up %s), shared %s, area %s", g.id, table.concat(g.quests, "+"),
-        #g.pickups > 0 and table.concat(g.pickups, "+") or "none", (g.names and #g.names > 0) and table.concat(g.names, ", ") or "same area",
-        a and placeText(a) or "?")
+      local out = leftOf[g.id]
+      leftOf[g.id] = nil
+      d.groups[#d.groups + 1] = string.format("%s: quests %s (pick up %s%s), shared %s, area %s", g.id, table.concat(g.quests, "+"),
+        #g.pickups > 0 and table.concat(g.pickups, "+") or "none", out and ("; " .. out) or "",
+        (g.names and #g.names > 0) and table.concat(g.names, ", ") or "same area", a and placeText(a) or "?")
+    end
+    for _, e in ipairs(leftOrder) do
+      if leftOf[e.group] then
+        d.groups[#d.groups + 1] = string.format("%s: quests %s (%s)", tostring(e.group), #e.quests > 0 and table.concat(e.quests, "+") or "none",
+          leftOf[e.group])
+      end
     end
     for _, s in pairs(r.stops) do
       if s.kind == "pickup" and s.sharedWith then
@@ -13880,17 +14226,28 @@ function Route:Diagnostics()
       end
     end
     table.sort(d.groupPickups)
+    -- (Only a group that lost its quests: no pick-ups through one.)
+    if not r.groups then d.groupPickups = nil end
   end
   if r.notGrouped then
     d.notGrouped = {}
     for _, e in ipairs(r.notGrouped) do
-      local line = string.format("p%s %s: %s", tostring(e.q), tostring(e.title),
-        e.why == "far" and ("giver " .. tostring(e.yards) .. " yd out of the way") or "giver's place not measured")
-      -- With whom, what, and each distance measured ("-": not measured).
-      local p = e.partner
-      if p then line = line .. string.format("; shares %s with %s %s", tostring(p.what), tostring(p.q), tostring(p.title)) end
-      line = line .. string.format("; you to giver %s, giver to partner %s, giver to route %s",
-        e.here and (e.here .. " yd") or "-", p and p.d and (p.d .. " yd") or "-", e.route and (e.route .. " yd") or "-")
+      local line
+      if e.why == "low" then
+        -- (Left its group for its share, and out of the plan on its own too;
+        -- a quest in the log by its objective.)
+        line = string.format("%s%s %s: left %s, worth too little for the way (%s xp/min, bar %s), %s",
+          e.log and "o" or "p", tostring(e.q), tostring(e.title), tostring(e.group), tostring(floor((num(e.ratio) or 0) + 0.5)),
+          num(e.bar) and tostring(floor(e.bar + 0.5)) or "-", e.extra and "read only for the work it shares" or "and out of the plan on its own")
+      else
+        line = string.format("p%s %s: %s", tostring(e.q), tostring(e.title),
+          e.why == "far" and ("giver " .. tostring(e.yards) .. " yd out of the way") or "giver's place not measured")
+        -- With whom, what, and each distance measured ("-": not measured).
+        local p = e.partner
+        if p then line = line .. string.format("; shares %s with %s %s", tostring(p.what), tostring(p.q), tostring(p.title)) end
+        line = line .. string.format("; you to giver %s, giver to partner %s, giver to route %s",
+          e.here and (e.here .. " yd") or "-", p and p.d and (p.d .. " yd") or "-", e.route and (e.route .. " yd") or "-")
+      end
       d.notGrouped[#d.notGrouped + 1] = line
     end
   end
