@@ -173,6 +173,11 @@ test('quests: new ones only from the available list, never one already done', ()
   assert.match(s, /- availableQuests: quests they can pick up now: right level \(not grey or red\), race and class, prerequisites done, not done and not in the log, and no reputation to earn with a faction they are Hostile or Hated with\. Per zone, their current zone first \("none": nothing left to pick up there\), then the nearest zones the quests in their log come from or send them to[^\n]*availableQuestsAsked: the same for a zone named in the question/);
   assert.match(s, /New quests to pick up: when "availableQuests" or "availableQuestsAsked" is there, only from it[^\n]*Never one in "completedQuests" or "recentlyCompletedQuests"\. A quest in none of these lists is already done or not available yet/);
 });
+test('quest items in the bags or bank are found by name, not by their item type', () => {
+  // Library books for an Undercity librarian came as "Reagent" and the AI missed them.
+  const s = buildSystem('', 'fizzi');
+  assert.match(s, /- inventory: [^\n]*An item's "type" is only the game's item category: quest items, books handed to an NPC among them, often carry a type such as "Reagent" or "Other"\. When the player asks whether their bags or bank hold something for a quest or an NPC, match items by name against quest names and what quests ask for \("quests", "completedQuests", "availableQuests", "questsAsked"\), not by "type" alone\./);
+});
 test('recipes go to the AI only with crafting questions; skill levels always', () => {
   const knownRecipes = [{ profession: 'Mining', recipes: [{ name: 'Smelt Iron', reagents: '1x Iron Ore' }, { name: 'Lodestone' }] }];
   const professions = [{ name: 'Mining', rank: 206, max: 300 }];

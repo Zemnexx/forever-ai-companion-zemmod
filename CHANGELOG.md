@@ -57,6 +57,10 @@ From a deep dive into the route's travel model, its places and what it learns (2
 - **The AI check's limits are sent by the addon** with each request, so the app and the addon can't drift apart. A test compares them.
 - `/ia datos`: `speed` (measured or from the riding skill), the `calibration` line with the timings thrown out and why, `flightZones`, `placeConflicts`, `npcAccess`, the unfriendly NPCs seen once, and the short plan's next hub.
 
+### Fixed: the AI and quest items
+
+- **Quest items the game files under another type.** Asked about library books in Undercity, the AI said there was none in the bags, while Magma or Lava? and Undead Potatoes were there: the game files them as "Reagent". The AI is now told that an item's type is only the game's category, and to match bag and bank items to quests by name.
+
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
 ## 2.26.0 (addon 1.32.2)
