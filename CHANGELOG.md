@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.27.0 (addon 1.33.2)
+## 2.27.0 (addon 1.33.3)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
 
@@ -71,6 +71,13 @@ From a deep dive into the route's travel model, its places and what it learns (2
 ### Fixed (addon 1.33.2, from the owner's next run)
 
 - **Kills are valued at the lowest-level creature that counts.** Faerie Dragon Muisek takes Sprite Darters or Sprite Dragons. The route priced its kills at Sprite Dragon's level, about 180 XP each for a level-54 character, while the Sprite Darters killed in the game give 80 to 110, so a quest at about the bar looked well above it. When a quest's kills or items can come from several creatures, their experience is now counted at the lowest-level one.
+
+### Fixed (addon 1.33.3, from the owner's next run)
+
+- **Each quest of a shared-work group must be worth what it adds by itself.** The route flew from Camp Mojache to Ratchet and on to Marshal's Refuge (about 12.8 minutes against 5.1 direct) to pick up Volcanic Activity, because its work shares a spot with Finding the Source at Fire Plume Ridge. The two were judged together at about 485 XP a minute; Volcanic Activity's own share, its pick-up detour included, was about 400, under the bar of 438.
+  - Now a group is taken only when each of its quests passes the bar on its own share: its experience over the minutes the group takes with it minus without it (its pick-up, hand-in, travel and the work the others don't already need).
+  - One that falls short leaves the group and is judged alone like any other quest; the rest stay together, with their shared work counted once. Groups whose givers are all on the way are unchanged.
+  - `/ia datos`: the `groups` line names a quest that left its group, with its experience, minutes and the bar, and `notGrouped` says whether it was then planned on its own.
 
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
