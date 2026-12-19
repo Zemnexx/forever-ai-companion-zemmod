@@ -91,6 +91,10 @@ From a deep dive into the route's travel model, its places and what it learns (2
 
 - **Questions to the AI failed with "QuestHelp.lua:2048: attempt to compare number with nil".** The addon keeps the experience each quest gives. When a quest it had already recorded showed a different reward, after leveling up for example, the record was replaced before the records had been counted in that session, and comparing the count with its limit failed. The error stopped the whole question. The count is now taken whenever a record is written. The flaw was there since addon 1.32.0.
 
+### Fixed (app): a rotation step shown twice in the Armory
+
+- **"Judgement, on cooldown" appeared twice in a rotation.** The simulator kept a step that repeats an earlier one (the same spell under the same condition), which can never be used; it is now dropped, and the analysis's problems say so. Two steps of one spell under different conditions now say what differs, for example "on cooldown, when Seal of Righteousness is active" and "on cooldown, when Seal of Command is active": the Armory shows only the spell and its note. The AI is also told to list a spell once unless its conditions differ. A rotation made before this keeps its steps until it is analyzed again.
+
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
 ## 2.26.0 (addon 1.32.2)
