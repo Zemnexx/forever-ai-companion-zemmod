@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.27.0 (addon 1.34.0)
+## 2.27.0 (addon 1.34.1)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
 
@@ -86,6 +86,10 @@ From a deep dive into the route's travel model, its places and what it learns (2
   - **A key binding** too: "Target the route's quest mob or NPC" under Forever AI Companion in Key Bindings. It works with the tracker hidden.
   - In combat it keeps working, but who it targets can only change out of combat (the game's rule for targeting buttons): a step that changes in a fight is picked up when the fight ends.
   - `/ia datos`: a `targetButton` line with who it targets, whether a change waits for the end of combat, and the key.
+
+### Fixed (addon 1.34.1, from the owner's next run)
+
+- **Questions to the AI failed with "QuestHelp.lua:2048: attempt to compare number with nil".** The addon keeps the experience each quest gives. When a quest it had already recorded showed a different reward, after leveling up for example, the record was replaced before the records had been counted in that session, and comparing the count with its limit failed. The error stopped the whole question. The count is now taken whenever a record is written. The flaw was there since addon 1.32.0.
 
 Tested against a stand-in only. Not known yet from the game: whether Forever's `GetUnitSpeed` reports talents and mounts as expected, whether `HaveQuestData` exists on this client (without it a remembered elite tag is never deleted), how often the game's quest places disagree with Questie's (`placeConflicts`), and how plans feel with the stricter minimum. In the stand-in some plans now end at 22 to 44 minutes with the note, where they used to fill 45 with single quests far away.
 
