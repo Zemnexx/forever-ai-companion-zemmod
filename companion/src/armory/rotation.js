@@ -156,8 +156,9 @@ function lacking(lastModel, missing) {
  * (model: normalized, changed in place). One the AI kept, under its name or
  * with the same actions, is found; one it left out is added when the model
  * can run it (every ability it uses, every buff and ability its conditions
- * name). Returns one entry per kept rotation: { name, won, index: its place
- * in model.rotations or -1, added, reason: why it could not be run }.
+ * name), without an action that repeats an earlier one (fitActions). Returns
+ * one entry per kept rotation: { name, won, index: its place in
+ * model.rotations or -1, added, reason: why it could not be run }.
  */
 export function carryOver(model, kept) {
   const out = [];
@@ -173,8 +174,12 @@ export function carryOver(model, kept) {
       } else {
         entry.index = model.rotations.findIndex((r) => sameActions(r.actions, fit.actions));
         if (entry.index < 0) {
-          // Its notes for the player come along: the actions line up one to one.
-          const actions = fit.actions.map((a, i) => (last.actions[i]?.note ? { ...a, note: last.actions[i].note } : a));
+          // Its notes for the player come along, each from the action it was
+          // made from (a repeat of an earlier action is left behind).
+          const actions = fit.actions.map((a, i) => {
+            const note = last.actions[fit.from[i]]?.note;
+            return note ? { ...a, note } : a;
+          });
           model.rotations.push({ name: entry.name, actions });
           entry.index = model.rotations.length - 1;
           entry.added = true;
@@ -266,15 +271,20 @@ function shapeSurvival(s) {
 // of a fight: each step then also carries its conditions in full, in words
 // ("cond") and in the model's own form ("if"), and the spell's id and rank
 // as the character has it, so that the addon can export the rotation as a
-// text complete on its own.
+// text complete on its own. Steps of one spell that would read the same are
+// told apart (tellApart).
 const MAX_COND = 400;
+const MAX_WHEN = 160;
 function stepsOf(rawRotation, abilities, { exact = null, words = null } = {}) {
   const steps = [];
+  // Per step, what can tell it from another step of its spell: its
+  // ability's id, and the words of each part of its conditions.
+  const marks = [];
   if (exact) {
     for (const action of withNotesFrom(exact.actions, list(rawRotation?.actions), [...abilities.values()])) {
       const ability = abilities.get(action.use);
       if (!ability) continue;
-      const step = { spell: ability.name, when: text(action.note, 160) || describeCondition(action.if) || undefined };
+      const step = { spell: ability.name, when: text(action.note, MAX_WHEN) || describeCondition(action.if) || undefined };
       const spell = words.spellOf(ability);
       if (spell.id !== null) step.spellId = spell.id;
       if (spell.rank) step.rank = spell.rank;
@@ -284,17 +294,76 @@ function stepsOf(rawRotation, abilities, { exact = null, words = null } = {}) {
       if (action.if) step.if = JSON.stringify(action.if).slice(0, MAX_COND);
       if (ability.requires) step.requires = JSON.stringify(ability.requires).slice(0, MAX_COND);
       steps.push(step);
+      marks.push({ id: ability.id, parts: condParts([ability.requires, action.if], words.explain) });
       if (steps.length >= MAX_STEPS) break;
     }
-    return steps;
+    // In the words of the export's conditions ("cond").
+    return tellApart(steps, marks, (parts) => `when ${parts.join(' and ')}`);
   }
   for (const action of list(rawRotation?.actions)) {
     const ability = abilities.get(str(action?.use, 60));
     if (!ability) continue;
-    const step = { spell: ability.name, when: text(action.note, 160) || describeCondition(action.if) || undefined };
+    const step = { spell: ability.name, when: text(action.note, MAX_WHEN) || describeCondition(action.if) || undefined };
     if (num(ability.spellId)) step.spellId = num(ability.spellId);
     steps.push(step);
+    marks.push({ id: ability.id, parts: condParts([ability.requires, action.if], describeCondition) });
     if (steps.length >= MAX_STEPS) break;
+  }
+  return tellApart(steps, marks, (parts) => parts.join(', '));
+}
+
+// The words of each part (each key) of these conditions, each once.
+function condParts(conds, say) {
+  const parts = [];
+  for (const cond of conds) {
+    if (!cond || typeof cond !== 'object' || Array.isArray(cond)) continue;
+    for (const [key, value] of Object.entries(cond)) {
+      const words = say({ [key]: value });
+      if (words && !parts.includes(words)) parts.push(words);
+    }
+  }
+  return parts;
+}
+
+// The places of steps that read the same: one spell with the same words.
+function alike(steps) {
+  const groups = new Map();
+  steps.forEach((step, i) => {
+    const key = JSON.stringify([step.spell, step.when ?? '']);
+    groups.set(key, [...(groups.get(key) || []), i]);
+  });
+  return [...groups.values()].filter((g) => g.length > 1);
+}
+
+// A step's words with more after them, within MAX_WHEN. What is added is
+// what tells the step apart, so the words before it are the ones cut.
+const MAX_ADDED = 100;
+function withWords(when, more, sep) {
+  const tail = text(more, MAX_ADDED);
+  return when ? `${text(when, MAX_WHEN - tail.length - sep.length)}${sep}${tail}` : tail;
+}
+
+// Steps of one spell with the same words (often the same note: "on
+// cooldown") read as one step listed twice, though they are not: one ability
+// under two conditions, or two abilities of the model with one name. Each
+// then says what sets it apart: the parts of its conditions the others do
+// not share (phrase: those parts in words), else what its ability's id adds
+// to the name, as in the table. Steps alike in all of that are left as they
+// are.
+function tellApart(steps, marks, phrase) {
+  for (const group of alike(steps)) {
+    const shared = marks[group[0]].parts.filter((p) => group.every((i) => marks[i].parts.includes(p)));
+    for (const i of group) {
+      const own = marks[i].parts.filter((p) => !shared.includes(p));
+      if (own.length) steps[i].when = withWords(steps[i].when, phrase(own), ', ');
+    }
+  }
+  for (const group of alike(steps)) {
+    if (group.every((i) => marks[i].id === marks[group[0]].id)) continue;
+    for (const i of group) {
+      const extra = idWords(marks[i].id, steps[i].spell);
+      if (extra) steps[i].when = steps[i].when ? withWords(steps[i].when, `(${extra})`, ' ') : text(extra, MAX_ADDED);
+    }
   }
   return steps;
 }
@@ -451,6 +520,13 @@ function measured(perPoint) {
   return out;
 }
 
+// What an ability's id says besides its name: "stunned" for the id
+// "judgement_stunned" of a Judgement.
+function idWords(id, name) {
+  const words = new Set(String(name ?? '').toLowerCase().split(/[^a-z0-9]+/));
+  return String(id ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !words.has(w)).join(' ');
+}
+
 // One spell under two conditions is two abilities of the model with one
 // name (Judgement, and Judgement on a stunned target). In a table of each
 // ability on its own they are told apart by what their ids add to the name.
@@ -461,8 +537,7 @@ function tableNames(rows) {
   return rows.map((row) => {
     const name = str(row.name, 60);
     if (count.get(row.name) < 2) return name;
-    const words = new Set(name.toLowerCase().split(/[^a-z0-9]+/));
-    const extra = String(row.id ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !words.has(w)).join(' ');
+    const extra = idWords(row.id, name);
     if (extra) return `${name} (${extra})`;
     // The one whose id says nothing more is the spell as such; a second such one is numbered.
     const n = (plain.get(row.name) || 0) + 1;

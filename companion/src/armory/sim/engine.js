@@ -332,31 +332,55 @@ function normCond(c, where, refs, R, problems) {
   return Object.keys(out).length ? out : null;
 }
 
+// A normalized condition as one string, the same whatever order its keys (or
+// the members of an "any") came in: the engine tests them all, and the order
+// changes nothing.
+function condKey(c) {
+  if (Array.isArray(c)) return `[${c.map(condKey).join(',')}]`;
+  if (!isObj(c)) return JSON.stringify(c) ?? 'null';
+  const part = (k) => (k === 'any' && Array.isArray(c[k]) ? `[${c[k].map(condKey).sort().join(',')}]` : condKey(c[k]));
+  return `{${Object.keys(c).sort().map((k) => `${JSON.stringify(k)}:${part(k)}`).join(',')}}`;
+}
+
 // A priority list's actions, with ids resolved: what the normalizer does for
 // the rotations, and fitActions() for a rotation brought over from another
-// model.
-function normActions(list, label, { findAb, refs, R }, into) {
+// model. The engine reads two things of an action, its ability and its
+// condition, so one that repeats an earlier action of the list in both is
+// never used: every check that stops the earlier one stops it too (decide).
+// It is dropped, and said in `repeats`. Returns { actions, from }: from[i]
+// is the place in the list of the i-th action kept.
+function normActions(list, label, { findAb, refs, R }, into, repeats = into) {
   const actions = [];
+  const from = [];
+  const first = new Map();
   asList(list).forEach((act, ai) => {
     const a = typeof act === 'string' ? { use: act } : asObj(act);
     const id = findAb(a.use);
     if (!id) { into.push(`${label} action ${ai + 1} uses unknown ability ${quote(a.use)}`); return; }
     const cond = normCond(a.if, `${label} action ${ai + 1} condition`, refs, R, into);
+    const key = `${JSON.stringify(id)}:${condKey(cond)}`;
+    if (first.has(key)) { repeats.push(`${label} action ${ai + 1} repeats action ${first.get(key)} (the same ability under the same condition): dropped`); return; }
+    first.set(key, ai + 1);
     actions.push(cond ? { use: id, if: cond } : { use: id });
+    from.push(ai);
   });
-  return actions;
+  return { actions, from };
 }
 
 /**
  * Whether a normalized model can run these actions, by the normalizer's own
  * checks. alias(ref) may give another name to try for a reference the model
  * does not know (the name it had in the model the actions come from).
- * Returns { actions, problems, missing }: missing are the references that
- * matched nothing, abilities and buffs alike.
+ * Returns { actions, problems, missing, repeats, from }: missing are the
+ * references that matched nothing, abilities and buffs alike; repeats say
+ * which actions were dropped as repeats of an earlier one (not problems:
+ * dropping them changes nothing the rotation does); from[i] is the place in
+ * `actions` of the i-th action returned.
  */
 export function fitActions(model, actions, { alias = () => null } = {}) {
   const problems = [];
   const missing = [];
+  const repeats = [];
   const byAbility = resolver(asList(model?.abilities).filter((a) => isObj(a) && typeof a.id === 'string'));
   const byBuff = resolver(asList(model?.buffs).filter((b) => isObj(b) && typeof b.id === 'string'));
   const either = (r) => byBuff(r) || byAbility(r);
@@ -368,8 +392,8 @@ export function fitActions(model, actions, { alias = () => null } = {}) {
   };
   const findAb = noting(byAbility);
   const refs = { ability: findAb, any: noting(either) };
-  const out = normActions(actions, 'rotation', { findAb, refs, R: reader(problems) }, problems);
-  return { actions: out, problems, missing };
+  const out = normActions(actions, 'rotation', { findAb, refs, R: reader(problems) }, problems, repeats);
+  return { actions: out.actions, problems, missing, repeats, from: out.from };
 }
 
 /**
@@ -575,7 +599,7 @@ function normalizeInner(raw, problems) {
     if (Object.keys(c).length) statConversions[stat] = c;
   }
 
-  const actionsOf = (list, label, into) => normActions(list, label, { findAb, refs, R }, into);
+  const actionsOf = (list, label, into) => normActions(list, label, { findAb, refs, R }, into).actions;
   const rotations = [];
   asList(src.rotations).forEach((r, ri) => {
     if (!isObj(r)) { problems.push(`rotation ${ri + 1} is not an object: dropped`); return; }

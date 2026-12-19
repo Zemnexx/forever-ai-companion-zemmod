@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFENSE, RULES, abilityTable, armorReduction, mulberry32, normalizeModel, simulate, statWeights, survival,
+  DEFENSE, RULES, abilityTable, armorReduction, fitActions, mulberry32, normalizeModel, simulate, statWeights, survival,
 } from '../src/armory/sim/engine.js';
 
 const near = (actual, expected, tol, msg) => {
@@ -477,9 +477,53 @@ test('normalizeModel: reports each kind of bad input in words an AI can act on',
   has(/unknown trigger "sometimes"/);
   has(/unknown buff "nope"/);
   has(/unknown key "wobble"/);
+  // "a" and { use: "a" } are one action written two ways: the second is a repeat.
+  has(/rotation "X" action 2 repeats action 1 \(the same ability under the same condition\): dropped/);
   assert.equal(model.abilities.length, 2);
-  assert.equal(model.rotations[0].actions.length, 3);
+  assert.deepEqual(model.rotations[0].actions, [{ use: 'a' }, { use: 'a', if: { buffUp: 'nope' } }]);
   assert.equal(model.procs.length, 0);
+});
+
+test('an action that repeats an earlier one (the same ability under the same condition) is dropped, and says so', () => {
+  const abilities = [
+    { id: 'judgement', name: 'Judgement', type: 'spell', school: 'holy', cooldown: 8, damage: { min: 100, max: 100 } },
+    { id: 'strike', name: 'Holy Strike', type: 'melee', cooldown: 6, damage: { min: 50, max: 50 } },
+  ];
+  const buffs = [{ id: 'sor', name: 'Seal of Righteousness', initial: true }, { id: 'soc', name: 'Seal of Command' }];
+  const raw = base({ abilities, buffs, rotations: [
+    { name: 'twice', actions: [{ use: 'judgement', note: 'on cooldown' }, { use: 'Judgement', note: 'on cooldown' }, 'strike'] },
+    // The same condition, its keys and the members of its "any" in another order.
+    { name: 'reordered', actions: [
+      { use: 'judgement', if: { resourceBelow: 50, any: [{ buffUp: 'sor' }, { buffUp: 'soc' }] } },
+      { use: 'strike' },
+      { use: 'judgement', if: { any: [{ buffUp: 'Seal of Command' }, { buffUp: 'sor' }], resourceBelow: '50' } },
+    ] },
+    // A condition the normalizer drops leaves two of one action: the second goes too.
+    { name: 'dropped condition', actions: [{ use: 'judgement', if: { sealIs: 'command' } }, { use: 'judgement' }] },
+    // Other conditions: all kept. (The one after the unconditional Judgement
+    // is never used either, but only exact repeats are dropped.)
+    { name: 'different', actions: [
+      { use: 'judgement', if: { buffUp: 'sor' } }, { use: 'judgement', if: { buffUp: 'soc' } }, { use: 'judgement' },
+      { use: 'judgement', if: { not: { buffUp: 'sor' } } }, { use: 'strike' },
+    ] },
+  ] });
+  const { model, problems, fatal } = normalizeModel(raw);
+  assert.equal(fatal, false);
+  assert.deepEqual(model.rotations.map((r) => r.actions.length), [2, 2, 1, 5]);
+  assert.deepEqual(model.rotations[0].actions, [{ use: 'judgement' }, { use: 'strike' }]);
+  assert.deepEqual(model.rotations[1].actions.map((a) => a.use), ['judgement', 'strike']);
+  assert.deepEqual(problems.filter((p) => / repeats /.test(p)), [
+    'rotation "twice" action 2 repeats action 1 (the same ability under the same condition): dropped',
+    'rotation "reordered" action 3 repeats action 1 (the same ability under the same condition): dropped',
+    'rotation "dropped condition" action 2 repeats action 1 (the same ability under the same condition): dropped',
+  ]);
+  // A rotation brought over from another model: its repeat is dropped as
+  // well, said apart from its problems, and each action kept says where it came from.
+  const fit = fitActions(model, [{ use: 'judgement', note: 'first' }, { use: 'strike' }, { use: 'judgement', note: 'again' }, { use: 'judgement', if: { buffUp: 'soc' } }]);
+  assert.deepEqual(fit.actions, [{ use: 'judgement' }, { use: 'strike' }, { use: 'judgement', if: { buffUp: 'soc' } }]);
+  assert.deepEqual(fit.from, [0, 1, 3]);
+  assert.deepEqual([fit.problems, fit.missing], [[], []]);
+  assert.deepEqual(fit.repeats, ['rotation action 3 repeats action 1 (the same ability under the same condition): dropped']);
 });
 
 test('normalizeModel: fatal when there is nothing to simulate', () => {

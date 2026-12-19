@@ -1127,3 +1127,135 @@ test('a model kept by an older version is read without its retired keys and cond
   // The old winner is carried over and simulated again as read.
   assert.ok(out.data.rotations.some((r) => r.name === 'Old' && r.kept), JSON.stringify(out.data.rotations.map((r) => r.name)));
 });
+
+// The owner's case: a Retribution paladin's seal swap whose steps showed
+// "Judgement: on cooldown" twice. One Judgement under two conditions, or two
+// abilities named Judgement, with the same note; or one action twice.
+const SEALS = {
+  version: 1, kind: 'damage',
+  fight: { duration: 60, targets: 1, targetLevel: 58, targetArmor: 3000 },
+  player: {
+    level: 56, autoAttack: 'melee', stats: { attackPower: 800, critPct: 10 },
+    weapons: { mainHand: { min: 150, max: 230, speed: 3.6 } },
+    resource: { type: 'mana', max: 3000, start: 3000, regenPerSec: 5 },
+  },
+  buffs: [{ id: 'soc', name: 'Seal of Command', duration: 30 }, { id: 'sor', name: 'Seal of Righteousness', duration: 30 }],
+  abilities: [
+    { id: 'seal_cmd', name: 'Seal of Command', spellId: 20375, type: 'spell', school: 'holy', cost: 60, applies: ['soc'], consumes: ['sor'] },
+    { id: 'seal_right', name: 'Seal of Righteousness', spellId: 20154, type: 'spell', school: 'holy', cost: 60, applies: ['sor'], consumes: ['soc'] },
+    { id: 'judgement', name: 'Judgement', spellId: 20271, type: 'spell', school: 'holy', cost: 50, cooldown: 8, gcd: 0, damage: { min: 200, max: 220 }, consumes: ['soc', 'sor'] },
+    { id: 'holy_strike', name: 'Holy Strike', spellId: 679, type: 'melee', cost: 50, cooldown: 6, damage: { min: 60, max: 60, weaponPct: 100 } },
+  ],
+};
+const sealSwap = (judgements, name = 'Unsealed Wrath swap') => ({ name, actions: [
+  { use: 'seal_cmd', if: { buffDown: 'soc', not: { buffUp: 'sor' } }, note: 'if no seal is up' },
+  ...judgements,
+  { use: 'seal_right', if: { buffUp: 'soc', resourceAtLeast: 2500 }, note: 'to swap seals' },
+  { use: 'holy_strike', note: 'on cooldown' },
+] });
+const stepsShown = (steps) => steps.map((s) => [s.spell, s.when]);
+
+test('a Judgement listed twice the same way is one step, and the AI is told', () => {
+  const answer = { ...SEALS, rotations: [sealSwap([{ use: 'judgement', note: 'on cooldown' }, { use: 'Judgement', note: 'again' }])] };
+  const run = runModel(answer, { iterations: 20, goal: 'raids' });
+  assert.ok(run.problems.includes('rotation "Unsealed Wrath swap" action 3 repeats action 2 (the same ability under the same condition): dropped'), run.problems.join(' | '));
+  assert.deepEqual(run.model.rotations[0].actions.map((a) => a.use), ['seal_cmd', 'judgement', 'seal_right', 'holy_strike']);
+  const data = shapeRotation({ model: answer }, run);
+  // The notes stay with their actions: the repeat's own note goes with it.
+  assert.deepEqual(stepsShown(data.rotations[0].steps), [
+    ['Seal of Command', 'if no seal is up'], ['Judgement', 'on cooldown'], ['Seal of Righteousness', 'to swap seals'], ['Holy Strike', 'on cooldown'],
+  ]);
+  assert.equal(data.modelIssues, run.problems.length);
+});
+
+test('two Judgements with the same note say which condition each one is for', () => {
+  const judgements = [{ use: 'judgement', if: { buffUp: 'sor' }, note: 'on cooldown' }, { use: 'judgement', if: { buffUp: 'soc' }, note: 'on cooldown' }];
+  // No seal is ever put up: a candidate that loses, whose steps come from the AI's answer as written.
+  const unsealed = { name: 'Judgements only', actions: judgements };
+  const answer = { ...SEALS, rotations: [sealSwap(judgements), unsealed] };
+  const run = runModel(answer, { iterations: 20, goal: 'raids' });
+  assert.equal(run.problems.length, 0, run.problems.join(' | '));
+  const data = shapeRotation({ model: answer }, run);
+  const [best, other] = data.rotations;
+  assert.deepEqual([best.name, best.best, other.name], ['Unsealed Wrath swap', true, 'Judgements only']);
+  // The best one in the words of the export's conditions ("cond"), which stay as they were.
+  assert.deepEqual(stepsShown(best.steps), [
+    ['Seal of Command', 'if no seal is up'],
+    ['Judgement', 'on cooldown, when Seal of Righteousness is active'],
+    ['Judgement', 'on cooldown, when Seal of Command is active'],
+    ['Seal of Righteousness', 'to swap seals'],
+    ['Holy Strike', 'on cooldown'],
+  ]);
+  assert.deepEqual(best.steps.slice(1, 3).map((s) => s.cond), ['Seal of Righteousness is active', 'Seal of Command is active']);
+  // The others in the short words of a step without a note.
+  assert.deepEqual(stepsShown(other.steps), [['Judgement', 'on cooldown, with sor'], ['Judgement', 'on cooldown, with soc']]);
+
+  // Only what tells them apart is added: what both need is not repeated.
+  const shared = [{ use: 'judgement', if: { buffUp: 'sor', resourceAtLeast: 500 }, note: 'on cooldown' }, { use: 'judgement', if: { resourceAtLeast: 500, buffUp: 'soc' }, note: 'on cooldown' }];
+  const both = shapeRotation({ model: { ...SEALS, rotations: [sealSwap(shared)] } }, runModel({ ...SEALS, rotations: [sealSwap(shared)] }, { iterations: 10, weights: false }));
+  assert.deepEqual(both.rotations[0].steps.slice(1, 3).map((s) => s.when), ['on cooldown, when Seal of Righteousness is active', 'on cooldown, when Seal of Command is active']);
+
+  // A long note is cut, not what tells the steps apart, and the whole stays within 160 characters.
+  const long = 'Press it every time it comes off cooldown, right after the swing lands, and keep pressing it for the whole fight while you have mana for it and nothing better';
+  const longOnes = judgements.map((j) => ({ ...j, note: long }));
+  const cut = shapeRotation({ model: { ...SEALS, rotations: [sealSwap(longOnes)] } }, runModel({ ...SEALS, rotations: [sealSwap(longOnes)] }, { iterations: 10, weights: false }));
+  for (const [step, seal] of [[cut.rotations[0].steps[1], 'Righteousness'], [cut.rotations[0].steps[2], 'Command']]) {
+    assert.ok(step.when.length <= 160, step.when);
+    assert.ok(step.when.startsWith('Press it every time') && step.when.endsWith(`..., when Seal of ${seal} is active`), step.when);
+  }
+});
+
+test('two abilities named Judgement are told apart by their requirements, else by their ids', () => {
+  const judgement = SEALS.abilities.find((a) => a.id === 'judgement');
+  const seals = SEALS.abilities.filter((a) => a.id !== 'judgement');
+  const model = {
+    ...SEALS,
+    abilities: [...seals, { ...judgement, id: 'judgement_righteousness', requires: { buffUp: 'sor' } }, { ...judgement, id: 'judgement_command', requires: { buffUp: 'soc' } }],
+    rotations: [sealSwap([{ use: 'judgement_righteousness', note: 'on cooldown' }, { use: 'judgement_command', note: 'on cooldown' }])],
+  };
+  const data = shapeRotation({ model }, runModel(model, { iterations: 10, weights: false }));
+  assert.deepEqual(data.rotations[0].steps.slice(1, 3).map((s) => s.when), ['on cooldown, when Seal of Righteousness is active', 'on cooldown, when Seal of Command is active']);
+  // No condition tells them apart: what their ids add to the name does, as in the table.
+  const stunned = {
+    ...SEALS,
+    abilities: [...seals, judgement, { ...judgement, id: 'judgement_stunned', damage: { min: 400, max: 440 } }],
+    rotations: [sealSwap([{ use: 'judgement', note: 'on cooldown' }, { use: 'judgement_stunned', note: 'on cooldown' }])],
+  };
+  const two = shapeRotation({ model: stunned }, runModel(stunned, { iterations: 10, weights: false }));
+  assert.deepEqual(two.rotations[0].steps.slice(1, 3).map((s) => s.when), ['on cooldown', 'on cooldown (stunned)']);
+  // Without a note either: the words alone.
+  const bare = { ...stunned, rotations: [sealSwap([{ use: 'judgement' }, { use: 'judgement_stunned' }])] };
+  const plain = shapeRotation({ model: bare }, runModel(bare, { iterations: 10, weights: false }));
+  assert.deepEqual(plain.rotations[0].steps.slice(1, 3).map((s) => s.when), [undefined, 'stunned']);
+});
+
+test('a kept rotation with an action listed twice comes back with it once, its notes in place', () => {
+  const kept = {
+    spec: 'Retribution', goal: 'raids', role: 'dps', value: 307.9, metric: 'dps',
+    model: { ...SEALS, rotations: [{ ...sealSwap([{ use: 'judgement', note: 'on cooldown' }, { use: 'judgement', note: 'on cooldown' }]), won: { long: 307.9 } }] },
+  };
+  // The AI left it out: the app brings it over without the repeat, which is not the AI's to fix.
+  const answer = { ...SEALS, rotations: [{ name: 'Strike only', actions: [{ use: 'holy_strike', note: 'on cooldown' }] }] };
+  const run = runModel(answer, { iterations: 20, goal: 'raids', kept });
+  assert.deepEqual(run.carried.map((c) => [c.name, c.index, c.added, c.reason]), [['Unsealed Wrath swap', 1, true, undefined]]);
+  assert.deepEqual(run.model.rotations[1].actions.map((a) => [a.use, a.note]), [
+    ['seal_cmd', 'if no seal is up'], ['judgement', 'on cooldown'], ['seal_right', 'to swap seals'], ['holy_strike', 'on cooldown'],
+  ]);
+  assert.ok(!run.problems.some((p) => / repeats /.test(p)), run.problems.join(' | '));
+  const data = shapeRotation({ model: answer }, run);
+  const swap = data.rotations.find((r) => r.name === 'Unsealed Wrath swap');
+  assert.equal(swap.kept, true);
+  assert.deepEqual(swap.steps.map((s) => s.spell), ['Seal of Command', 'Judgement', 'Seal of Righteousness', 'Holy Strike']);
+  // The AI kept it under its name, repeat and all: dropped there, and said.
+  const copied = { ...SEALS, rotations: [kept.model.rotations[0], answer.rotations[0]] };
+  const again = runModel(copied, { iterations: 20, goal: 'raids', kept });
+  assert.deepEqual(again.carried.map((c) => [c.index, c.added]), [[0, false]]);
+  assert.ok(again.problems.includes('rotation "Unsealed Wrath swap" action 3 repeats action 2 (the same ability under the same condition): dropped'), again.problems.join(' | '));
+  const shown = shapeRotation({ model: copied }, again).rotations.find((r) => r.name === 'Unsealed Wrath swap');
+  assert.deepEqual(shown.steps.map((s) => s.spell), ['Seal of Command', 'Judgement', 'Seal of Righteousness', 'Holy Strike']);
+});
+
+test('the rotation instructions say each ability appears once unless its conditions differ', () => {
+  const system = buildArmorySystem('rotation', {});
+  assert.match(system, /An ability appears once in a list unless its actions have different conditions, and the notes of a spell that appears more than once \(under other conditions, or as two abilities of the model\) say what sets each apart/);
+});
