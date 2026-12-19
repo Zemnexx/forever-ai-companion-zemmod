@@ -231,6 +231,35 @@ test('quest experience records: the one seen nearest full experience is kept (th
   assert.equal(out.factors.n, 5);
 });
 
+test('quest experience records kept from an earlier session: one replaced before anything is learned this session (a level up) gives no error, and past XP_KEPT the one seen longest ago still goes', () => {
+  // An earlier session learns three quests, a minute apart, at level 30.
+  const saved = lua(`
+    for _, id in ipairs({ 4001, 4002, 4003 }) do NOW = NOW + 60; ns.QuestHelp.NoteXp(id, 2000, 30) end
+    RESULT = SERIALIZE(ForeverAICompanion_DB)`, {}, CAMP + XP);
+  // The next session, from the saved variables, an hour later and a level up: nothing learned yet.
+  const out = json(`
+    local QH = ns.QuestHelp
+    local function rec(id) local x = QH.LearnedXp(id); return x and { x.xp, x.level } or false end
+    local a = { before = { rec(4001), rec(4002), rec(4003) } }
+    NOW = NOW + 3600
+    LEVEL = 31
+    QH.XP_KEPT = 3
+    -- 4001 read again at the new level: its record replaced (1.34.0: "attempt to compare number with nil").
+    local ok, kept = pcall(QH.NoteXp, 4001, 2000)
+    a.replaced = { ok, ok and kept or tostring(kept), rec(4001) }
+    a.still = { rec(4002) ~= false, rec(4003) ~= false }
+    -- A fourth: past XP_KEPT, the one seen longest ago goes (4002; 4001 was just seen).
+    NOW = NOW + 60
+    a.added = QH.NoteXp(4004, 2000)
+    a.kept = { rec(4001) ~= false, rec(4002) ~= false, rec(4003) ~= false, rec(4004) ~= false }
+    RESULT = ns.Json.Encode(a)`, { SAVED: saved }, 'ForeverAICompanion_DB = assert(load("return " .. SAVED))()\n' + CAMP + XP);
+  assert.deepEqual(out.before, [[2000, 30], [2000, 30], [2000, 30]]);
+  assert.deepEqual(out.replaced, [true, true, [2000, 31]]);
+  assert.deepEqual(out.still, [true, true], 'nothing dropped while the three fit');
+  assert.equal(out.added, true);
+  assert.deepEqual(out.kept, [true, false, true, true]);
+});
+
 test('the game\'s quest levels: kept from a giver\'s list, a greeting window and the log, for every character; they decide over Questie\'s (the level limit here)', () => {
   const out = json(`
     local QH = ns.QuestHelp

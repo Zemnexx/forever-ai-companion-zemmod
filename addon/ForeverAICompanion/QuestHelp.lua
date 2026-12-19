@@ -2043,7 +2043,12 @@ function QuestHelp.NoteXp(id, xp, level)
       return false
     end
   end
-  if type(had) ~= "table" then xpCount(store); xpCounted = xpCounted + 1 end
+  -- (Counted before any record is written, a replaced one too: a record
+  -- kept from an earlier session can be replaced before anything was
+  -- counted this session. A new record adds one; a replaced one is in the
+  -- count already.)
+  xpCount(store)
+  if type(had) ~= "table" then xpCounted = xpCounted + 1 end
   store[id] = { xp = xp, level = level, qlevel = qlevel, kind = QuestHelp.XpKind(id), at = clock(), build = clientBuild() }
   if xpCounted > QuestHelp.XP_KEPT then
     local all = {}
