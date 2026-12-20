@@ -2142,6 +2142,32 @@ Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at 
 -- close-by pass, the hand-ins close to a stop and the looks on the way
 -- (Route.PlanBar).
 Route.FILL_SHARE = 0.75
+-- Last chance (the owner's rule of 2026-12-20): a quest that keeps its
+-- value can wait, the best first as above; one about to lose it can't, and
+-- only has to beat grinding. Each quest is valued a second time
+-- LAST_CHANCE_LEVELS levels up (Route:LastChanceData): its reward then
+-- (Route.RescaleXp) and the creatures its work kills then
+-- (Route.SetLaterKills), never rested; nothing when the route's own rules
+-- would leave it out, or take it only on the way, then (a green quest to
+-- pick up, a grey one with grey quests off, one past its highest level,
+-- one in the log Route:OptionsLeaveOut leaves out). A complete quest's
+-- hand-in never leaves, its reward may shrink. A choice (a group, a zone
+-- batch: the whole of it) is last chance when its experience per minute
+-- now is at least the floor x (1 + LAST_CHANCE_MARGIN) and its later
+-- experience over the same minutes is under the floor at the later level
+-- (Route.Floor, the same work factor, not rested). Past PLAN_MIN_MINUTES
+-- such a choice whose trip is paid (a zone batch, a cheap insertion, or
+-- every stop of it in a zone the plan already has a stop in) needs only
+-- the floor x (1 + LAST_CHANCE_MARGIN), not FILL_SHARE of the plan's rate
+-- (a lone one far away keeps its bar); and among the choices within
+-- LAST_CHANCE_PREFER of the best, such a one goes first (Route.Select's
+-- best): of two hubs both worth the trip, the one about to expire, the
+-- other is still there later. Not at the level cap or one level below it
+-- (no quest experience past the cap: nothing to keep for later), nor with
+-- the character's level unknown; LAST_CHANCE_LEVELS 0 turns it off.
+Route.LAST_CHANCE_LEVELS = 1
+Route.LAST_CHANCE_MARGIN = 0.1
+Route.LAST_CHANCE_PREFER = 0.25
 Route.CHAIN_DEPTH = 2         -- follow-ups predicted: those a hand-in opens, and theirs
 Route.CHAIN_LEFT_KEPT = 10    -- follow-ups the plan leaves out, kept for the diagnostics at most
 -- The AI's order (Route:OnResult, and the app's same check): used only when
@@ -3345,6 +3371,35 @@ function Route.Floor(level, workFactor, rested)
   local span = math.max(num(Route.PLAN_MIN_MINUTES) or 0, 1)
   local doubled = math.min(base * span, num(rested) or 0)
   return (base * span + doubled) / span, { kill = kill, perKill = perKill, rested = floor(doubled + 0.5) }
+end
+
+-- The level a quest is valued at a second time (Route.LAST_CHANCE_LEVELS
+-- up), or nil: the rule off, the level unknown, or the later level at the
+-- level cap (GetMaxPlayerLevel) or past it.
+function Route.LastChanceLevel(level)
+  local n, p = num(Route.LAST_CHANCE_LEVELS) or 0, num(level)
+  if n <= 0 or not p then return nil end
+  local max = num(safe(GetMaxPlayerLevel)) or num(MAX_PLAYER_LEVEL)
+  if max and p + n >= max then return nil end
+  return p + n
+end
+
+-- The experience of the creatures each objective's work kills at plevel
+-- (s.killLater), as Route.SetMinutes counts them (a group's shared targets
+-- once): the later value of the last-chance rule.
+function Route.SetLaterKills(stops, needs, speed, plevel)
+  local shared = {}
+  for _, s in ipairs(stops) do
+    if s.kind == "objective" then
+      local sh
+      if s.group then
+        shared[s.group] = shared[s.group] or {}
+        sh = shared[s.group]
+      end
+      local _, kill = Route.WorkMinutes(s, needs and needs[s.q], sh, speed, 1, plevel)
+      s.killLater = num(kill) or 0
+    end
+  end
 end
 
 -- The work at one stop, in minutes: PICKUP_MIN, TURNIN_MIN (each with
@@ -4648,8 +4703,13 @@ end
 --     the fill, one goes in only when all its places are close to the
 --     plan's (ON_WAY_YARDS) and it is worth the plan's experience per
 --     minute (the on-the-way pass).
+--   - Last chance (LAST_CHANCE_LEVELS): a choice worth doing now and not a
+--     level up, its trip paid, needs only the floor x (1 +
+--     LAST_CHANCE_MARGIN) past PLAN_MIN_MINUTES, and goes first among
+--     those within LAST_CHANCE_PREFER of the best.
 -- Each kept stop gets its area's place in the order (s.block, for
--- Route.LocalOrder) and its worth (s.value: experience per minute).
+-- Route.LocalOrder), its worth (s.value: experience per minute) and, taken
+-- as last chance, s.lastChance = { why, at }.
 
 local KIND_RANK = { pickup = 1, objective = 2, turnin = 3 }
 
@@ -5313,9 +5373,12 @@ end
 -- The best choice: the most experience per minute. Among those within
 -- ZONE_PREFER of it, the ones whose route changes zones no more often than
 -- the plan so far (`stay`: its zone changes from `here`) when there are any:
--- a zone is finished before the route leaves it (ZONE_PREFER 0: off). Then,
--- among those within LEVEL_PREFER of the best of them, the lowest level.
-local function best(list, stay, here)
+-- a zone is finished before the route leaves it (ZONE_PREFER 0: off). Then
+-- (first: Route.Select's last-chance choices whose trip is paid) those of
+-- them within LAST_CHANCE_PREFER of the best, when there are any: the one
+-- about to lose its value goes before one still there later. Then, among
+-- those within LEVEL_PREFER of the best of them, the lowest level.
+local function best(list, stay, here, first)
   local top
   for _, c in ipairs(list) do if not top or c.ratio > top then top = c.ratio end end
   if not top then return nil end
@@ -5324,6 +5387,16 @@ local function best(list, stay, here)
     local kept, keptTop = {}, nil
     for _, c in ipairs(list) do
       if c.ratio >= top * (1 - Route.ZONE_PREFER) and zoneChanges(c.seq, here) <= stay then
+        kept[#kept + 1] = c
+        if not keptTop or c.ratio > keptTop then keptTop = c.ratio end
+      end
+    end
+    if #kept > 0 then pool, top = kept, keptTop end
+  end
+  if first then
+    local kept, keptTop = {}, nil
+    for _, c in ipairs(pool) do
+      if c.ratio >= top * (1 - Route.LAST_CHANCE_PREFER) - 1e-9 and first(c) then
         kept[#kept + 1] = c
         if not keptTop or c.ratio > keptTop then keptTop = c.ratio end
       end
@@ -5503,7 +5576,8 @@ end
 -- (experience per minute, Route.Floor), rested (the rested pool), speed,
 -- needs (what each quest needs: its target areas, for the on-the-way pass;
 -- its targets, for a group's work done again without a quest: Route.GroupWork,
--- with speedRaw, the speed SetMinutes was given) }. Returns the
+-- with speedRaw, the speed SetMinutes was given), lastChance (the later
+-- values, Route:LastChanceData: none, the rule off) }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
@@ -5519,7 +5593,11 @@ end
 -- weighed at the floor): see above, and groupLeft = { [q] = { group, title,
 -- xp, minutes, ratio, bar, extra (read only for the work it shares: not
 -- weighed alone) } }: the quests that left their group for their share
--- (Route.GroupShares) }.
+-- (Route.GroupShares), lastChance = { level, floor, later (the floor
+-- then), taken = { { q, why } }, left = { { q, why, ratio, bar, xp, title,
+-- zone } } (LAST_CHANCE_LEFT_KEPT at most, the most experience first),
+-- leftN, leftXp (all of them) } (Route.LAST_CHANCE_LEVELS; the stops kept
+-- of a quest last chance itself carry s.lastChance = { why, at }) }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
@@ -5544,6 +5622,82 @@ function Route.Select(stops, here, opts)
   for _, u in ipairs(units) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(ways) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
   for _, u in ipairs(nearOnly) do for _, s in ipairs(u.stops) do unitOfStop[s] = u end end
+  -- Last chance (Route.LAST_CHANCE_LEVELS; opts.lastChance, Route:LastChanceData):
+  -- each unit's experience a level up (u.later, worked out once: nothing for
+  -- a quest that leaves the pool then), a choice's on the whole (isLast,
+  -- kept on the choice), and whether its trip is paid (tripPaid). lcBar:
+  -- the bar such a choice needs past minMinutes, the floor x (1 +
+  -- LAST_CHANCE_MARGIN). Off with no floor.
+  local lc = floorRate > 0 and type(opts.lastChance) == "table" and opts.lastChance or nil
+  local lcBar = floorRate * (1 + Route.LAST_CHANCE_MARGIN)
+  local function laterOfQuest(u, q)
+    local e = lc.q[q]
+    if e and e.why then return 0 end
+    local s0 = u.qs[q]
+    local x = e and e.xp or Route.RescaleXp(num(s0 and s0.xp) or 0, num(s0 and s0.lvl), level, lc.level) or 0
+    for _, s in ipairs(u.stops) do
+      if s.q == q and s.kind == "objective" then x = x + (num(s.killLater) or num(s.killXp) or 0) end
+    end
+    return x
+  end
+  local function laterOf(u)
+    if u.later == nil then
+      local x = 0
+      for q in pairs(u.qs) do x = x + laterOfQuest(u, q) end
+      u.later = x
+    end
+    return u.later
+  end
+  local function isLast(c)
+    if not (lc and c) then return false end
+    if c.lc ~= nil then return c.lc end
+    local ratio, later = c.ratio, 0
+    if not ratio then
+      local xp, kill = 0, 0
+      for _, u in ipairs(c.units or {}) do xp, kill = xp + (u.xp or 0), kill + (u.kill or 0) end
+      ratio = ratioOf(XP.gain(route, xp, kill), c.added)
+    end
+    for _, u in ipairs(c.units or {}) do later = later + laterOf(u) end
+    c.lc = #(c.units or {}) > 0 and ratio >= lcBar - 1e-9 and ratioOf(later, c.added) < lc.floor - 1e-9 or false
+    c.lcRatio = ratio
+    return c.lc
+  end
+  -- Quest q of unit u in last-chance choice c: is it last chance itself
+  -- (marked, listed as left to expire)? Its own reason to leave the pool,
+  -- else "low" when its value a level up, at the rate the choice was
+  -- weighed at (c's rate x its later experience over its experience now),
+  -- is under the floor then; nil when it keeps its value. For a choice of
+  -- one quest, the choice's own test.
+  local function questLast(c, u, q)
+    local e = lc.q[q]
+    if e and e.why then return e.why end
+    local s0 = u.qs[q]
+    local now = num(s0 and s0.xp) or 0
+    for _, s in ipairs(u.stops) do
+      if s.q == q and s.kind == "objective" then now = now + (num(s.killXp) or 0) end
+    end
+    if now <= 0 then return nil end
+    if (c.lcRatio or c.ratio or 0) * laterOfQuest(u, q) / now < lc.floor - 1e-9 then return "low" end
+    return nil
+  end
+  local paidSeq, paidZones
+  local function tripPaid(c)
+    if c.detour == nil then Route.ChoiceShape(c) end
+    if c.batch or c.detour <= Route.CHEAP_MIN + 1e-9 then return true end
+    if paidSeq ~= route.seq then
+      paidSeq, paidZones = route.seq, {}
+      for _, s in ipairs(route.seq) do if s.zone then paidZones[s.zone] = true end end
+    end
+    local any = false
+    for _, u in ipairs(c.units or {}) do
+      for _, s in ipairs(u.stops) do
+        if not (s.zone and paidZones[s.zone]) then return false end
+        any = true
+      end
+    end
+    return any
+  end
+  local function lastPaid(c) return isLast(c) and tripPaid(c) end
   -- Shared work, each quest on its own (Route.GroupShares): a group's choice
   -- goes in only when every quest of it passes the bar the choice faces by
   -- itself (sharesPass). One that does not leaves the group
@@ -5610,16 +5764,23 @@ function Route.Select(stops, here, opts)
   -- Does every quest of each group in choice c pass `bar` by itself? Those
   -- of the first group that has any that do not leave it, and it is false
   -- (the choice is weighed again, the others with it).
-  local function sharesPass(c, bar)
+  -- (strict: the bar without the last-chance rule, when it lowered `bar`
+  -- for the choice as a whole: a quest of the group that is not last chance
+  -- by itself, its share against its own later experience, keeps it.)
+  local function sharesPass(c, bar, strict)
     for _, u in ipairs(c.units or {}) do
       if u.group and (u.nq or 0) > 1 and not u.blocked then
         local gone, any = {}, false
         for _, e in ipairs(Route.GroupShares(ctx, route, c, u, shareWork)) do
-          if e.ratio < bar - 1e-9 then
+          local own = bar
+          if strict and strict > bar + 1e-9 and not (e.ratio >= lcBar - 1e-9 and ratioOf(laterOfQuest(u, e.q), e.minutes) < lc.floor - 1e-9) then
+            own = strict
+          end
+          if e.ratio < own - 1e-9 then
             gone[e.q], any = true, true
             local s = u.qs[e.q]
             groupLeft[e.q] = { group = u.group, title = s and s.title or nil, xp = floor(e.xp + 0.5), minutes = round1(e.minutes),
-              ratio = round1(e.ratio), bar = bar < math.huge and round1(bar) or nil, extra = s and s.extra or nil }
+              ratio = round1(e.ratio), bar = own < math.huge and round1(own) or nil, extra = s and s.extra or nil }
           end
         end
         if any then
@@ -5659,6 +5820,9 @@ function Route.Select(stops, here, opts)
   -- with no hub left and nothing with work in it yet, the lone quests far
   -- away are weighed at the floor (loneFloor, fill below).
   local loneFloor = false
+  -- Each bar below returns the bar a choice passes and the bar it would
+  -- pass without the last-chance rule (sharesPass: a quest of a group that
+  -- is not last chance by itself keeps that one).
   local function barNow(c)
     if route.minutes < minMinutes - 1e-9 then
       if not c then return Route.FLOOR_RELAX * floorRate end
@@ -5668,7 +5832,9 @@ function Route.Select(stops, here, opts)
       if c.handIns or floorRate <= 0 or loneFloor then return floorRate end
       return math.huge
     end
-    return math.max(floorRate, Route.FILL_SHARE * route.xp / math.max(route.minutes, 0.5))
+    local bar = math.max(floorRate, Route.FILL_SHARE * route.xp / math.max(route.minutes, 0.5))
+    if c and bar > lcBar + 1e-9 and lastPaid(c) then return lcBar, bar end
+    return bar, bar
   end
   -- (A choice made only of the last plan's quests, one by one from a group
   -- that no longer fits whole (u.lastPlan, the split below): the bar those
@@ -5678,7 +5844,37 @@ function Route.Select(stops, here, opts)
     local last = route.minutes >= minMinutes - 1e-9 and #(c.units or {}) > 0
     for _, u in ipairs(c.units or {}) do if not u.lastPlan then last = false end end
     if not last then return barNow(c) end
-    return math.max(floorRate, Route.FILL_SHARE * (1 - Route.KEEP_MARGIN) * route.xp / math.max(route.minutes, 0.5))
+    local bar = math.max(floorRate, Route.FILL_SHARE * (1 - Route.KEEP_MARGIN) * route.xp / math.max(route.minutes, 0.5))
+    if bar > lcBar + 1e-9 and lastPaid(c) then return lcBar, bar end
+    return bar, bar
+  end
+  -- The quests of a last-chance choice taken that are last chance
+  -- themselves (u.lastQ = { [q] = why }, questLast), for the plan's marks
+  -- (s.lastChance) and the diagnostics.
+  local function markLast(c)
+    if not isLast(c) then return end
+    for _, u in ipairs(c.units or {}) do
+      for q in pairs(u.qs) do
+        local why = questLast(c, u, q)
+        if why then
+          u.lastQ = u.lastQ or {}
+          u.lastQ[q] = why
+        end
+      end
+    end
+  end
+  -- A unit u of the plan, worth r0 per minute over the m minutes taking it
+  -- out saves: last chance (as isLast) with its trip paid (those minutes'
+  -- travel CHEAP_MIN at most, or every stop of it in a zone the rest of the
+  -- plan has a stop in)?
+  local function keptLast(u, r0, m)
+    if not lc or r0 < lcBar - 1e-9 or ratioOf(laterOf(u), m) >= lc.floor - 1e-9 then return false end
+    Route.UnitWork(u)
+    if m - u.stopMin <= Route.CHEAP_MIN + 1e-9 then return true end
+    local zones = {}
+    for _, s in ipairs(route.seq) do if unitOfStop[s] ~= u and s.zone then zones[s.zone] = true end end
+    for _, s in ipairs(u.stops) do if not (s.zone and zones[s.zone]) then return false end end
+    return true
   end
   local function fillWorth(c) return (c.ratio or 0) >= barFor(c) - 1e-9 end
   local function within(limit)
@@ -5774,6 +5970,7 @@ function Route.Select(stops, here, opts)
                 for q in pairs(e.u.qs) do lowValue[q] = true end
               elseif sharesPass(c, floorRate) then
                 apply(ctx, route, c)
+                markLast(c)
               else
                 local r = replaced[e.u]
                 local list = {}
@@ -5808,7 +6005,10 @@ function Route.Select(stops, here, opts)
         if e.u.chosen then
           local m = removalMinutes(ctx, route, e.u)
           local r0 = ratioOf(XP.unit(e.u), m)
-          if not worst or r0 < worstR - 1e-9 or (math.abs(r0 - worstR) <= 1e-9 and e.u.key < worst.key) then worst, worstR, worstM = e.u, r0, m end
+          -- (One last chance whose trip is paid stays: its bar is lcBar, keptLast.)
+          if (not worst or r0 < worstR - 1e-9 or (math.abs(r0 - worstR) <= 1e-9 and e.u.key < worst.key)) and not keptLast(e.u, r0, m) then
+            worst, worstR, worstM = e.u, r0, m
+          end
         end
       end
       if not (worst and route.minutes > 0 and route.minutes - worstM >= minMinutes
@@ -5916,6 +6116,7 @@ function Route.Select(stops, here, opts)
           for q in pairs(w.u.qs) do gone[#gone + 1] = q end
         end
         if rateWithin() > before + 1e-9 then
+          markLast(cand)
           table.sort(names, function(a, b) return tostring(a) < tostring(b) end)
           table.sort(gone, function(a, b) return tostring(a) < tostring(b) end)
           swaps[#swaps + 1] = { add = names, drop = gone }
@@ -5938,6 +6139,11 @@ function Route.Select(stops, here, opts)
   -- never reaches a new hub). A plan with a batch or any quest with work in
   -- it never does this.
   local nextHub, lone
+  -- (Last chance and worth doing now, but not taken: { [q] = { ratio, bar,
+  -- xp, title, zone, why, round } }, the best choice each was weighed in at
+  -- the last round of the fill that weighed it; those the plan took in the
+  -- end are taken out below.)
+  local expire, round = {}, 0
   local function hasWork()
     for _, s in ipairs(route.seq) do
       if s.kind == "objective" or (s.kind == "pickup" and num(s.guess)) then return true end
@@ -5948,8 +6154,25 @@ function Route.Select(stops, here, opts)
     local fits = within(horizon)
     while true do
       local missed, far = nil, {}
+      round = round + 1
       local function weigh(c)
         if fits(c) then return true end
+        if lc and isLast(c) then
+          local bar = barFor(c)
+          for _, u in ipairs(c.units) do
+            for q, s in pairs(u.qs) do
+              local e = expire[q]
+              -- (Only a quest last chance itself: questLast.)
+              local why = (not e or e.round ~= round or c.ratio > e.ratio + 1e-9) and questLast(c, u, q)
+              if why then
+                local kill = 0
+                for _, o in ipairs(u.stops) do if o.q == q and o.kind == "objective" then kill = kill + (num(o.killXp) or 0) end end
+                expire[q] = { ratio = c.ratio, bar = bar, xp = (num(s.xp) or 0) + kill, title = s.title, zone = u.home and u.home.zone or s.zone,
+                  why = why, round = round }
+              end
+            end
+          end
+        end
         if stopsFit(c) and route.minutes + c.added <= horizon + 1e-9 and crossPays(c) then
           if c.batch and c.nq >= Route.BATCH_QUESTS and (not missed or c.ratio > missed.ratio + 1e-9) then missed = c end
           if barFor(c) == math.huge and c.ratio >= floorRate - 1e-9 then
@@ -5958,11 +6181,14 @@ function Route.Select(stops, here, opts)
         end
         return false
       end
-      local c = best(choices(ctx, route, units, yield, weigh, allowedNow()), zoneChanges(route.seq, here), here)
+      local c = best(choices(ctx, route, units, yield, weigh, allowedNow()), zoneChanges(route.seq, here), here, lc and lastPaid or nil)
       if c then
         -- (A quest of a group in it that does not pass by itself left the
         -- group: the choices are weighed again, the group and it apart.)
-        if sharesPass(c, barFor(c)) then apply(ctx, route, c) end
+        if sharesPass(c, barFor(c)) then
+          apply(ctx, route, c)
+          markLast(c)
+        end
       else
         nextHub = missed and { zone = missed.zone, quests = missed.nq, travel = missed.detour, ratio = missed.ratio } or nil
         lone = nil
@@ -6172,6 +6398,7 @@ function Route.Select(stops, here, opts)
         if c and stopsFit(c) and route.minutes + c.added <= horizon + 1e-9 and crossPays(c) then
           if fillWorth(c) then
             apply(ctx, route, c)
+            markLast(c)
             nearBlock[e.s.id] = { pickup = true }
             added = added + 1
           else
@@ -6335,9 +6562,39 @@ function Route.Select(stops, here, opts)
       local u = unitOfStop[s]
       s.value = u and u.ratio and round1(u.ratio) or nil
       if u and u.ratio then worth[s.q] = round1(u.ratio) end
+      -- (Taken as last chance: why, and the level it happens at.)
+      local why = lc and u and u.lastQ and u.lastQ[s.q]
+      s.lastChance = why and { why = why, at = lc.level } or nil
       kept[#kept + 1] = s
       has[s.q] = true
     end
+  end
+  -- Last chance, for the plan and its diagnostics: the level looked at, the
+  -- floor now and then, the quests taken as last chance, and those left to
+  -- expire (worth doing now, not in the plan), the most experience first.
+  local lastInfo
+  if lc then
+    local taken, left, seenQ = {}, {}, {}
+    for _, s in ipairs(kept) do
+      if s.lastChance and not seenQ[s.q] then
+        seenQ[s.q] = true
+        taken[#taken + 1] = { q = s.q, why = s.lastChance.why }
+      end
+    end
+    for q, e in pairs(expire) do
+      if not has[q] then
+        left[#left + 1] = { q = q, why = e.why, ratio = round1(e.ratio), bar = e.bar < math.huge and round1(e.bar) or nil,
+          xp = floor(e.xp + 0.5), title = e.title, zone = e.zone }
+      end
+    end
+    table.sort(taken, function(a, b) return tostring(a.q) < tostring(b.q) end)
+    table.sort(left, function(a, b) if a.xp ~= b.xp then return a.xp > b.xp end return tostring(a.q) < tostring(b.q) end)
+    -- (Kept with the plan: the true count and experience, LAST_CHANCE_LEFT_KEPT entries at most.)
+    local leftXp = 0
+    for _, e in ipairs(left) do leftXp = leftXp + e.xp end
+    local leftN = #left
+    for i = #left, Route.LAST_CHANCE_LEFT_KEPT + 1, -1 do left[i] = nil end
+    lastInfo = { level = lc.level, floor = round1(floorRate), later = round1(lc.floor), taken = taken, left = left, leftN = leftN, leftXp = leftXp }
   end
   -- What is left: on another continent, in a zone the plan goes to ("for
   -- the next route"), or farther (by zone). Each quest counts once.
@@ -6424,7 +6681,7 @@ function Route.Select(stops, here, opts)
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
     green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft, reordered = reordered, xp = route.xp, killXp = route.kill,
     floor = floorRate, seeds = seeds, nextHub = nextHub, lone = lone, loneFloor = loneFloor or nil,
-    groupLeft = next(groupLeft) and groupLeft or nil }
+    groupLeft = next(groupLeft) and groupLeft or nil, lastChance = lastInfo }
 end
 
 local function count(set)
@@ -8104,11 +8361,17 @@ function Route:NewPlan(built, yield, opts)
   local plain = {}
   for _, s in ipairs(built.stops) do if not s.extra then plain[#plain + 1] = s end end
   local anyway, onWay = {}, {}
+  -- Last chance (Route.LAST_CHANCE_LEVELS): each quest's worth a level up,
+  -- once for the plan (Route:LastChanceData); the kills then on each
+  -- objective (Route.SetLaterKills, with its minutes below).
+  local lastChance = num(safe(UnitLevel, "player")) and num(built.level) and self:LastChanceData(built.stops, built.level, calib.work, yield) or nil
+  local laterLevel = lastChance and lastChance.level
   if next(needs) then
     local work = Route.WithWork(Route.PlanWork(plain, needs), at, ctx)
     Route.SetMinutes(work, needs, speedRaw, calib.work, built.level)
+    if laterLevel then Route.SetLaterKills(work, needs, speedRaw, laterLevel) end
     local first = Route.Select(work, at, { flights = flights, level = built.level, yield = yield, speed = speed, speedRaw = speedRaw, prev = prev, hearth = hearth,
-      needs = needs, horizon = horizon, minMinutes = minMinutes, floor = floorRate, rested = rested })
+      needs = needs, horizon = horizon, minMinutes = minMinutes, floor = floorRate, rested = rested, lastChance = lastChance })
     for _, s in ipairs(first) do
       if s.kind == "pickup" then anyway[s.q] = true end
       if placed(s) then onWay[#onWay + 1] = s end
@@ -8125,6 +8388,7 @@ function Route:NewPlan(built, yield, opts)
   local noWork
   offered, noWork = Route.WithWork(offered, at, ctx)
   Route.SetMinutes(offered, needs, speedRaw, calib.work, built.level)
+  if laterLevel then Route.SetLaterKills(offered, needs, speedRaw, laterLevel) end
   yield()
   local outlook = Route.Outlook(offered, at, flights, nil, built.level, hearth, speed, rested, speedRaw)
   -- Still on the last plan's way: the next stop is no more than
@@ -8142,7 +8406,7 @@ function Route:NewPlan(built, yield, opts)
   local function choose(withPrev)
     local k, b, i = Route.Select(offered, at, { outlook = outlook, flights = flights, level = built.level,
       prev = withPrev and prev or nil, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
-      minMinutes = minMinutes, floor = floorRate, rested = rested })
+      minMinutes = minMinutes, floor = floorRate, rested = rested, lastChance = lastChance })
     local orderOpts = { hearth = hearth, crossings = crossings, speed = speed, speedRaw = speedRaw }
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts)
@@ -8309,6 +8573,10 @@ function Route:NewPlan(built, yield, opts)
   -- No hub was left: the lone quests far away weighed at the floor
   -- (Route.Select's loneFloor; Route.PlanBar does the same for this plan).
   r.loneFloor = info.loneFloor and true or nil
+  -- Last chance (Route.Select's info.lastChance): { level, floor, later,
+  -- taken = { { q, why } }, left = { { q, why, ratio, bar, xp, title, zone } } },
+  -- for the view's left-out line, /ia datos and the looks on the way (Route.PlanBar).
+  r.lastChance = info.lastChance
   -- Shorter than minMinutes: nothing else passed the floor (Route.ShortText
   -- says so, with the hub that came closest, Route.Select's nextHub: its
   -- zone, quests with work, minutes of travel and worth; the lone quests far
@@ -9279,6 +9547,8 @@ function Route:Payload(r)
       killXp = s.kind == "objective" and num(s.killXp) or nil,
       minutes = num(s.minutes) and round1(s.minutes + (num(s.guess) or 0)) or nil,
       predicted = s.predicted or nil, opensAfter = s.predicted and s.afterTurnin or nil, onWay = s.onWay or nil,
+      -- (Taken as last chance: worth less than killing creatures from the next level.)
+      lastChance = s.lastChance and true or nil,
       -- (The same for an older app: it knew only green quests on the way.)
       greenOnWay = s.onWay == "green" or nil,
       nearestFlight = nearFlight(s, r.flights), zoneOrder = s.zone and zoneOrder[s.zone] or nil,
@@ -10688,6 +10958,9 @@ end
 -- no hub left (r.loneFloor). c, when known: { detour (minutes of travel it
 -- adds), batch } as Route.ChoiceShape gives them; lone and far is no batch
 -- and more than CHEAP_MIN minutes of travel.
+-- c.last: the quest is last chance (Route:LookedLast) and its trip is paid
+-- (every stop of it in a zone the plan has a stop in): past the least, the
+-- floor x (1 + LAST_CHANCE_MARGIN) is enough, as in Route.Select.
 function Route.PlanBar(r, c)
   local floorRate = num(r and r.floor) or 0
   local m = num(r and r.minutes) or 0
@@ -10697,7 +10970,35 @@ function Route.PlanBar(r, c)
     end
     return Route.FLOOR_RELAX * floorRate
   end
-  return math.max(floorRate, Route.FILL_SHARE * (num(r.xp) or 0) / math.max(m, 0.5))
+  local bar = math.max(floorRate, Route.FILL_SHARE * (num(r.xp) or 0) / math.max(m, 0.5))
+  local lcBar = floorRate * (1 + Route.LAST_CHANCE_MARGIN)
+  if type(c) == "table" and c.last and floorRate > 0 and bar > lcBar then return lcBar end
+  return bar
+end
+
+-- Is a quest a look found (its stops `list`, their minutes and kills
+-- worked out at `level`; need: its need) last chance for plan r (made with
+-- the rule on: r.lastChance), worth `ratio` per minute over the `added`
+-- minutes it adds? As Route.Select's: at least the floor x (1 +
+-- LAST_CHANCE_MARGIN) now, and its experience a level up (Route:LastChanceData,
+-- Route.SetLaterKills) over the same minutes under the floor then. Returns
+-- true and why, or false.
+function Route:LookedLast(r, list, ratio, added, level, need)
+  local lc = type(r) == "table" and type(r.lastChance) == "table" and r.lastChance or nil
+  local floorRate = num(r and r.floor) or 0
+  if not lc or floorRate <= 0 or not num(ratio) or ratio < floorRate * (1 + Route.LAST_CHANCE_MARGIN) - 1e-9 then return false end
+  local data = self:LastChanceData(list, level, type(r.calib) == "table" and num(r.calib.work) or nil)
+  local q = list[1] and list[1].q
+  local e = data and data.q[q]
+  if not e then return false end
+  local later = 0
+  if not e.why then
+    later = e.xp
+    Route.SetLaterKills(list, { [q] = need }, num(r.speedRaw) or num(r.speed), data.level)
+    for _, x in ipairs(list) do if x.kind == "objective" then later = later + (num(x.killLater) or 0) end end
+  end
+  if later / math.max(num(added) or 0, 0.5) < data.floor - 1e-9 then return true, e.why or "low" end
+  return false
 end
 
 -- What the stops of one quest (list, their minutes worked out) are worth
@@ -10776,9 +11077,10 @@ function Route:AddLooked(r, rows)
   -- the route's zones or the current one, on the route's continents (as a
   -- quest picked up joins: Route:AddQuest), and not what the steering
   -- leaves out. A quest without such work is not added at all.
-  local zones, conts, n = {}, {}, 0
+  local zones, conts, n, planZones = {}, {}, 0, {}
   for _, s in pairs(r.stops) do
     zones[s.zone or ""] = true
+    if s.zone then planZones[s.zone] = true end
     if s.cont then conts[s.cont] = true end
     n = n + 1
   end
@@ -10840,7 +11142,11 @@ function Route:AddLooked(r, rows)
       if x.kind == "objective" then work = work + (num(x.minutes) or 0) end
     end
     local detour = math.max(0, added - own)
-    local bar = Route.PlanBar(r, { detour = detour, batch = work >= Route.BATCH_WORK - 1e-9 })
+    -- (Last chance with every stop where the plan already goes: Route:LookedLast.)
+    local paid = true
+    for _, x in ipairs(list) do if not (x.zone and planZones[x.zone]) then paid = false end end
+    local last = paid and self:LookedLast(r, list, ratio, added, level, need) or false
+    local bar = Route.PlanBar(r, { detour = detour, batch = work >= Route.BATCH_WORK - 1e-9, last = last })
     if bar == math.huge then
       return nil, string.format("a lone quest %.1f min of travel away, the plan short of its least (%d min)", detour,
         num(r.minMinutes) or Route.PLAN_MIN_MINUTES)
@@ -11260,6 +11566,51 @@ function Route:OptionsLeaveOut(q, level, toPickUp)
   if not q.complete and cap > 0 and rel > cap then return "levelCap" end
   if toPickUp and greenWay(q.level, level, num(self:Option("greenBelow")) or 0) then return "green" end
   return nil
+end
+
+-- The later values of the last-chance rule (Route.LAST_CHANCE_LEVELS) for
+-- the candidates `stops` (their experience worked out at `level`), for
+-- Route.Select (opts.lastChance): { level (the later one), floor
+-- (Route.Floor there, work factor `work`, not rested), q = { [q] = { xp =
+-- its reward then (Route.RescaleXp), why = why it leaves the pool then:
+-- "green" (a quest to pick up green under the option, only on the way),
+-- "maxLevel" (past its highest level, QuestHelp.MaxLevel), or the reason
+-- Route:OptionsLeaveOut gives then and not now ("grey" with grey quests
+-- off) } } }; a complete quest never leaves. nil when the rule is off
+-- (Route.LastChanceLevel). The kills then are the stops' own
+-- (Route.SetLaterKills). yield: called every LAST_CHANCE_YIELD quests.
+Route.LAST_CHANCE_YIELD = 25
+function Route:LastChanceData(stops, level, work, yield)
+  local later = Route.LastChanceLevel(level)
+  if not later then return nil end
+  local log = Route.Log()
+  local QH = ns.QuestHelp
+  local out = { level = later, floor = (Route.Floor(later, work, 0)), q = {} }
+  local n = 0
+  for _, s in ipairs(stops or {}) do
+    local q = num(s.q)
+    if q and not out.q[q] then
+      n = n + 1
+      if yield and n % Route.LAST_CHANCE_YIELD == 0 then yield() end
+      local entry = log[q]
+      local toPickUp = entry == nil
+      local e = { xp = Route.RescaleXp(num(s.xp) or 0, num(s.lvl), level, later) or 0 }
+      out.q[q] = e
+      if not (s.complete or (entry and entry.complete)) then
+        local qe = entry or { id = q, level = num(s.lvl), title = s.title }
+        local ok, why = pcall(self.OptionsLeaveOut, self, qe, later, toPickUp)
+        if ok and why then
+          local okNow, now = pcall(self.OptionsLeaveOut, self, qe, level, toPickUp)
+          if okNow and not now then e.why = why end
+        end
+        if not e.why and toPickUp and QH and QH.MaxLevel then
+          local okMax, m = pcall(QH.MaxLevel, q)
+          if okMax and num(m) and later > m and level <= m then e.why = "maxLevel" end
+        end
+      end
+    end
+  end
+  return out
 end
 
 -- A quest picked up after the plan: its stops join the route by the rules
@@ -12246,6 +12597,8 @@ function Route:Details(i)
   end
   -- A quest in the log whose work needs a rare creature, taken because it is right there.
   if s and s.onWay == "rare" and (st.kind == "objective" or st.kind == "turnin") then what(L.ROUTE_D_RARE) end
+  -- Taken as last chance (Route.LAST_CHANCE_LEVELS): why it can't wait.
+  if s and s.lastChance then what(Route.LastChanceLine(s)) end
   if st.kind == "fly" then
     local a, b = r.flights and r.flights[st.from], r.flights and r.flights[st.to]
     what(string.format(L.ROUTE_D_FLY, a and a.name or "?", b and b.name or "?"))
@@ -12604,17 +12957,81 @@ function Route:ProfessionLeftText(r)
 end
 
 -- "3 group quests, 2 grey quests left out", or nil. (Green quests: with
--- the option that leaves them out named.)
+-- the option that leaves them out named.) Then what is left to expire
+-- (Route.LastChanceLeftText).
 function Route:ExcludedText(r)
   r = r or self:Current()
-  if not r or type(r.excluded) ~= "table" then return nil end
+  if not r then return nil end
   local parts = {}
-  for _, k in ipairs(EXCLUDED_ORDER) do
+  for _, k in ipairs(type(r.excluded) == "table" and EXCLUDED_ORDER or {}) do
     local n = r.excluded[k]
     if n and n > 0 then parts[#parts + 1] = string.format(L[EXCLUDED_TEXT[k]], n, L.ROUTE_OPT_GREEN_TITLE) end
   end
-  if #parts == 0 then return nil end
-  return string.format(L.ROUTE_LEFT_OUT, table.concat(parts, ", "))
+  local out = {}
+  if #parts > 0 then out[#out + 1] = string.format(L.ROUTE_LEFT_OUT, table.concat(parts, ", ")) end
+  out[#out + 1] = Route.LastChanceLeftText(r)
+  if #out == 0 then return nil end
+  return table.concat(out, " ")
+end
+
+-- Route.LAST_CHANCE_LEFT_NAMED: the quests left to expire named at most;
+-- LAST_CHANCE_LEFT_KEPT: kept with the plan at most (r.lastChance.left: its
+-- leftN and leftXp count them all).
+Route.LAST_CHANCE_LEFT_NAMED = 3
+Route.LAST_CHANCE_LEFT_KEPT = 20
+-- "Left to expire at 57: 3 quests, about 9,400 XP (Fuel for the Zapping in
+-- Feralas, ...)." (in `texts`, L by default): the quests plan r left out
+-- that were last chance and worth doing now (r.lastChance.left), or nil.
+function Route.LastChanceLeftText(r, texts)
+  texts = texts or L
+  local lc = type(r) == "table" and type(r.lastChance) == "table" and r.lastChance or nil
+  local left = lc and type(lc.left) == "table" and lc.left or {}
+  if #left == 0 then return nil end
+  local xp, names, n = 0, {}, num(lc.leftN) or #left
+  for i, e in ipairs(left) do
+    xp = xp + (num(e.xp) or 0)
+    if i <= Route.LAST_CHANCE_LEFT_NAMED then
+      local title = tostring(e.title or ("#" .. tostring(e.q)))
+      names[#names + 1] = e.zone and string.format(texts.ROUTE_LAST_CHANCE_IN, title, tostring(e.zone)) or title
+    end
+  end
+  xp = num(lc.leftXp) or xp
+  if n > Route.LAST_CHANCE_LEFT_NAMED then names[#names + 1] = "..." end
+  local count = n == 1 and texts.ROUTE_LAST_CHANCE_ONE or string.format(texts.ROUTE_LAST_CHANCE_N, n)
+  return string.format(texts.ROUTE_LAST_CHANCE_LEFT, num(lc.level) or 0, count, Route.Thousands(floor(xp + 0.5)), table.concat(names, ", "))
+end
+
+-- The step's line for a quest taken as last chance (s.lastChance = { why,
+-- at }), in `texts` (L by default), or nil.
+function Route.LastChanceLine(s, texts)
+  texts = texts or L
+  local e = type(s) == "table" and type(s.lastChance) == "table" and s.lastChance or nil
+  if not e then return nil end
+  local at = num(e.at) or 0
+  if e.why == "green" then return string.format(texts.ROUTE_D_LAST_GREEN, at) end
+  if e.why == "grey" then return string.format(texts.ROUTE_D_LAST_GREY, at) end
+  if e.why == "maxLevel" then return string.format(texts.ROUTE_D_LAST_MAX, at) end
+  if e.why == "low" then return string.format(texts.ROUTE_D_LAST_LOW, at) end
+  return string.format(texts.ROUTE_D_LAST_OUT, at)
+end
+
+-- /ia datos: "level 57, floor 431.2 xp/min now, 455.4 then; taken: 1201
+-- green; left: 1305 low 480 xp/min (bar 610)" (", no room": it passed its
+-- bar, the plan had no room for it), or nil (the rule off for plan r).
+function Route.LastChanceText(r)
+  local lc = type(r) == "table" and type(r.lastChance) == "table" and r.lastChance or nil
+  if not lc then return nil end
+  local taken, left = {}, {}
+  for _, e in ipairs(type(lc.taken) == "table" and lc.taken or {}) do taken[#taken + 1] = tostring(e.q) .. " " .. tostring(e.why) end
+  for _, e in ipairs(type(lc.left) == "table" and lc.left or {}) do
+    local bar = num(e.bar) and ("bar " .. tostring(e.bar) .. ((num(e.ratio) or 0) >= e.bar and ", no room" or ""))
+      or "a lone quest far away, the plan short of its least"
+    left[#left + 1] = string.format("%s %s %s xp/min (%s)", tostring(e.q), tostring(e.why), tostring(e.ratio), bar)
+  end
+  local more = (num(lc.leftN) or #left) - #left
+  if more > 0 then left[#left + 1] = string.format("... and %d more", more) end
+  return string.format("level %s, floor %s xp/min now, %s then; taken: %s; left: %s", tostring(lc.level), tostring(lc.floor), tostring(lc.later),
+    #taken > 0 and table.concat(taken, ", ") or "none", #left > 0 and table.concat(left, ", ") or "none")
 end
 
 -- "Not grouped: X (its quest giver is 1,800 yd out of the way); Y (worth
@@ -14166,6 +14583,9 @@ function Route:Diagnostics()
   d.greenBelow = num(self:Option("greenBelow")) or 0
   d.greenCheck = Route.GreenCheck(num(safe(UnitLevel, "player")) or r.level)
   d.onWay = Route.OnWayText(r)
+  -- Last chance (Route.LAST_CHANCE_LEVELS): the level looked at, the floor
+  -- now and then, the quests taken as last chance and those left to expire.
+  d.lastChance = Route.LastChanceText(r)
   d.tooHard = r.excluded and r.excluded.hard or 0
   -- The first stops of the order with their worth, to understand an order.
   local first = {}

@@ -941,6 +941,16 @@ function QuestHelp.XpKind(id)
   return "delivery"
 end
 
+-- The highest character level the game offers quest id at (QuestieDB's
+-- requiredMaxLevel), or nil: none, no QuestieDB, or a quest it doesn't
+-- know. (Route:LastChanceData: a quest to pick up past it leaves the pool.)
+function QuestHelp.MaxLevel(id)
+  local db = database()
+  if not db or not num(id) then return nil end
+  local m = num(get(db.quest, id, "requiredMaxLevel"))
+  return m and m > 0 and m or nil
+end
+
 -- Every spawn point with a position of the NPCs of a startedBy or
 -- finishedBy list (`by`: with `p`, only those friendly to the player, as a
 -- giver must be), else of its objects: { { name, key ("n" or "o" and its
