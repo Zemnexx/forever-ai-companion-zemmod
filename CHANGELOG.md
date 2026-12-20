@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.28.0 (addon 1.35.0)
+
+### Changed: quests on their last level
+
+The route ranked quests by experience per minute today and left the weaker ones for later. For many of them later is worth less, or never comes: a quest you haven't picked up turns green 5 levels below you and is then only taken on the way, its reward shrinks from 6 levels below, and its creatures give less with every level you gain. Meanwhile a quest had to reach three quarters of the plan's rate to get in past the first 45 minutes, which is well above what real play earns. So a quest worth doing now was cut, and a level later it was gone.
+
+- **Each quest is valued twice:** at your level, and one level up, with the same rules. A quest is on its **last chance** when it beats killing mobs by a tenth today, and one level up it either drops out (it turns green or grey, or the game stops offering it) or gives less than killing mobs.
+- **A last-chance quest only has to beat killing mobs** (by a tenth), not three quarters of the plan's rate, when its trip is already paid: it is in a zone the plan visits anyway, it is part of a hub, or it is a few minutes off the way. A lone one far away keeps the old bar, and nothing changes in a plan's first 45 minutes.
+- **The hub about to expire goes first.** When two choices are within a quarter of each other, the last-chance one is taken first: the other will still be there.
+- **You see it.** A last-chance step says so in its details ("Last level for this quest: from 57 it is green, and the route only picks it up on the way." or "Last level worth doing: from 57 it gives less than killing mobs."). The left-out line says what is left to expire: "Left to expire at 57: 3 quests, about 9,400 XP (...)".
+- **The AI** is told which stops are on their last level, and to keep them in its order.
+- The rule is off at level 59 and 60: nothing is saved for later there.
+- `/ia datos`: a `lastChance` line with the level looked at, the bar now and then, the quests taken as last chance and those left, each with why.
+
+Plans get fuller, so the planned experience per hour can read lower while the experience collected over a level should rise. Tested against a stand-in only, where the earlier plans came out the same. Not known from the game: how many quests it catches in real play (the `lastChance` line shows it), and whether Questie's data has the level a quest stops being offered at on Forever.
+
 ## 2.27.0 (addon 1.34.1)
 
 From a deep dive into the route's travel model, its places and what it learns (2026-12-15), after the owner's run where the route walked from Valormok into Felwood instead of flying to Splintertree Post. Builds 5 to 7 of the review's work plan, with the owner's idea for what follows a hub: travel on to the next one.
