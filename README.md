@@ -198,7 +198,7 @@ Turn on **Voice questions** in the app's dashboard. It needs invisible sending, 
 
 ### Forever AI Armory (optional second addon)
 
-[Forever AI Armory](https://github.com/Zemnexx/forever-ai-companion-armory) is a separate, optional addon that helps you plan your character's build: talents, gear and rotation. It has no connection of its own. It asks through this addon, and the app answers with the AI you already chose, so it needs no account or key of its own.
+[Forever AI Armory](https://github.com/Zemnexx/forever-ai-companion-armory) is a separate, optional addon that helps you plan your character's build: talents, gear and rotation. It has no connection of its own. It asks through this addon, and the app answers with the AI you already chose, so it needs no account or key of its own. It keeps a profile per talent spec, Primary and Secondary, each with its own build and analyses: the Armory follows your spec when it changes in the game, and you can switch by hand.
 
 To get it, open **The Armory** in the app's dashboard and install it from there, then restart WoW and type `/armory`. The app keeps it up to date like the main addon. It needs invisible sending. What it does and how to use it is described in its own repository.
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.29.0 (addon 1.35.0)
+
+### Added: a profile per talent spec in the Armory (Armory 0.11.0)
+
+- **Two profiles per character, Primary and Secondary.** Each has its own build (spec, goal, role, notes), talent plan, gear plan, rotation, Lab results, buffs seen, calibration and auction-house searches. What the Armory had for a character becomes the profile of the spec the game is in when the update first loads; nothing is lost.
+- **It follows your spec.** When your spec changes in the game, the Armory moves to that spec's profile and says so in the chat. It reads the spec number the game reports (`C_SpecializationInfo.GetActiveSpecGroup`, 1 in the primary spec on the live client); on a client that reports none, it recognizes each spec by its talents.
+- **Switch by hand** with the two labels at the top right of the Armory window ("Primary: Retribution", "Secondary") or `/armory profile 2`. A choice made by hand holds until your spec next changes, across `/reload` too, so the two profiles also work as two builds for a character with one spec.
+- **Analyses use your character as it is now** and are saved into the profile that asked, also when the answer arrives after a switch. When the profile in use is not the game's spec, the window says so.
+- **The app keeps a combat model per profile,** so a rotation analyzed in one profile no longer replaces the other's, and a gear plan uses its own profile's stat weights. The model the app already held stays with the current profile.
+- `/armory debug` has a `spec` line: what the game reports, each profile's talents, and what decided the profile in use.
+
+Tested against a stand-in only. Seen on the live client: the spec number function exists and answers 1 in the primary spec. Not seen yet: its value in the secondary spec, which events a spec switch fires, and how the labels fit in the window's header.
+
 ## 2.28.0 (addon 1.35.0)
 
 ### Changed: quests on their last level
