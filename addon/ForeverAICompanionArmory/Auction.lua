@@ -28,14 +28,16 @@ function Auction:Busy()
 end
 
 -- What was found for an item name: { itemId, unit (copper), at } or nil.
+-- Kept per character, not per profile: an item's id and price are the same
+-- whatever the spec.
 function Auction:Found(name)
-  local char = ns.Store:Char()
+  local char = ns.Store:Character()
   local found = char and char.auction
   return type(found) == "table" and type(name) == "string" and found[name:lower()] or nil
 end
 
 local function remember(name, itemId, unit)
-  local char = ns.Store:Char()
+  local char = ns.Store:Character()
   if not char then return end
   char.auction = char.auction or {}
   char.auction[name:lower()] = { itemId = itemId, unit = unit, at = time() }

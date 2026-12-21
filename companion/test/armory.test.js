@@ -13,7 +13,8 @@ import { runModel, shapeRotation, shapeBuffs, describeCondition, keepFromRun, ot
 import { applyIdea, measureIdea, shapeIdeas } from '../src/armory/discover.js';
 import { buildArmorySystem, buildArmoryMessage, repairMessage } from '../src/armory/prompts.js';
 import { MODEL_SPEC } from '../src/armory/model-spec.js';
-import { armoryConfig, createArmory, KINDS } from '../src/armory/index.js';
+import { armoryConfig, createArmory, KINDS, storeKey } from '../src/armory/index.js';
+import { resolveContext } from '../src/context-cache.js';
 import { openArmoryStore } from '../src/armory/store.js';
 import { DEFAULTS, loadConfig, wowPaths } from '../src/config.js';
 import { install } from '../src/install.js';
@@ -568,6 +569,73 @@ test('a rotation request is simulated, and its model kept for the gear plan and 
   assert.ok(ideas.calls[0].system.includes('armory_model'));
   assert.ok(found.data.ideas[0].measured.pct > 8);
   assert.equal(found.data.baseline, true);
+});
+
+// A request from another profile of the same character (its second talent spec).
+const inProfile = (req, keySuffix, spec) => ({ ...req, ext: { ...req.ext, input: { ...req.ext.input, spec: spec || req.ext.input.spec, keySuffix } } });
+
+test('each profile keeps its own model: two rotations, neither overwrites the other', async () => {
+  const store = tmpStore();
+  const one = scripted({ summary: 'Arms.', assumptions: [], talents: ACCOUNTED, model: MELEE_MODEL });
+  await createArmory({ store, askImpl: one.askImpl }).handle(request('rotation'), { cfg });
+  const before = JSON.stringify(store.get('Player-1-ABC'));
+  const strong = { ...MELEE_MODEL, player: { ...MELEE_MODEL.player, stats: { ...MELEE_MODEL.player.stats, attackPower: 1600 } } };
+  const two = scripted({ summary: 'Fury.', assumptions: [], talents: ACCOUNTED, model: strong });
+  await createArmory({ store, askImpl: two.askImpl }).handle(inProfile(request('rotation'), '#2', 'Fury'), { cfg });
+  assert.equal(JSON.stringify(store.get('Player-1-ABC')), before, 'the first profile\'s model is untouched');
+  const first = store.get('Player-1-ABC');
+  const second = store.get('Player-1-ABC#2');
+  assert.equal(first.spec, 'Arms');
+  assert.equal(second.spec, 'Fury');
+  assert.equal(first.model.player.stats.attackPower, 1000);
+  assert.equal(second.model.player.stats.attackPower, 1600);
+  // The second profile's next rotation is shown its own last analysis, not the first's.
+  const again = scripted({ summary: 'Fury again.', assumptions: [], talents: ACCOUNTED, model: strong });
+  await createArmory({ store, askImpl: again.askImpl }).handle(inProfile(request('rotation'), '#2', 'Fury'), { cfg });
+  const sent = JSON.parse(again.calls[0].messages[0].content.split('\n')[1]);
+  assert.equal(sent.armory_model.player.stats.attackPower, 1600, 'the kept model of its own profile');
+  // ...and the first profile's next rotation is shown its own.
+  const back = scripted({ summary: 'Arms again.', assumptions: [], talents: ACCOUNTED, model: MELEE_MODEL });
+  await createArmory({ store, askImpl: back.askImpl }).handle(request('rotation'), { cfg });
+  assert.equal(JSON.parse(back.calls[0].messages[0].content.split('\n')[1]).armory_model.player.stats.attackPower, 1000);
+});
+
+test('a gear plan in the second profile reads that profile\'s weights', async () => {
+  const store = tmpStore();
+  store.set('Player-1-ABC', { weights: { perPoint: { attackPower: 1 } }, spec: 'Arms' });
+  store.set('Player-1-ABC#2', { weights: { perPoint: { attackPower: 7 } }, spec: 'Fury' });
+  const gearAnswer = { summary: 'g', weights: { STRENGTH: 2 }, slots: [{ slot: 'head', picks: [{ name: 'Bag Helm', itemId: 77, source: { type: 'world' }, confidence: 'high' }] }] };
+  const two = scripted(gearAnswer);
+  await createArmory({ store, askImpl: two.askImpl, fetchImpl: noNetwork }).handle(inProfile(request('gear'), '#2', 'Fury'), { cfg });
+  assert.deepEqual(JSON.parse(two.calls[0].messages[0].content.split('\n')[1]).armory_weights, { perPoint: { attackPower: 7 } });
+  // Without a suffix (an older Armory, or the first profile): the character's own key, as before.
+  const one = scripted(gearAnswer);
+  await createArmory({ store, askImpl: one.askImpl, fetchImpl: noNetwork }).handle(request('gear'), { cfg });
+  assert.deepEqual(JSON.parse(one.calls[0].messages[0].content.split('\n')[1]).armory_weights, { perPoint: { attackPower: 1 } });
+});
+
+test('the store key: the character\'s key plus a well-formed suffix; anything else is ignored', () => {
+  const req = (keySuffix, charKey = 'Player-1-ABC') => ({ charKey, ext: { input: { keySuffix } } });
+  assert.equal(storeKey(req(undefined)), 'Player-1-ABC');
+  assert.equal(storeKey({ charKey: 'Player-1-ABC', ext: { name: 'armory' } }), 'Player-1-ABC', 'an older Armory sends no input key');
+  assert.equal(storeKey(req('#2')), 'Player-1-ABC#2');
+  for (const bad of ['', '#', '#12', '2', '#a', ' #2', '#2 ', 2, null, { x: 1 }, ['#2'], '#2\n', '../x']) {
+    assert.equal(storeKey(req(bad)), 'Player-1-ABC', JSON.stringify(bad));
+  }
+  // The whole key stays within the store's 80 characters.
+  const long = 'P'.repeat(100);
+  assert.equal(storeKey(req(undefined, long)), 'P'.repeat(80));
+  assert.equal(storeKey(req('#2', long)), `${'P'.repeat(78)}#2`);
+  assert.equal(storeKey({ ext: { input: { keySuffix: '#2' } } }), '', 'no character, no key');
+});
+
+test('the context cache stays one entry per character, whichever profile asks', () => {
+  const cache = {};
+  const ask = (keySuffix, hash) => ({ charKey: 'Player-1-ABC', ext: { input: { keySuffix } }, context: { stats: { a: hash } }, hashes: { stats: hash } });
+  resolveContext(ask(undefined, 1), cache);
+  resolveContext(ask('#2', 2), cache);
+  assert.deepEqual(Object.keys(cache), ['Player-1-ABC']);
+  assert.deepEqual(resolveContext({ charKey: 'Player-1-ABC', ext: { input: { keySuffix: '#2' } }, same: { stats: 2 } }, cache), []);
 });
 
 test('a rotation for several enemies at once reaches the AI, the simulator and the answer', async () => {

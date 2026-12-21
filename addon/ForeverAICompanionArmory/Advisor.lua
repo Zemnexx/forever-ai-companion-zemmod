@@ -154,7 +154,9 @@ local function refresh()
   if ns.UI and ns.UI.Refresh then ns.UI:Refresh() end
 end
 
--- Asks for an analysis. Returns true, or false and why not.
+-- Asks for an analysis. Returns true, or false and why not. It is asked for
+-- the profile in use, with the character as it is now, and its answer is
+-- kept in that profile even when another one is in use by the time it comes.
 function Advisor:Ask(kind)
   local spec = REQUESTS[kind]
   if not spec then return false, "kind" end
@@ -162,7 +164,8 @@ function Advisor:Ask(kind)
   if not a then return false, L.NEED_COMPANION end
   if self:IsAsking(kind) then return false, L.ALREADY_ASKING end
   if a.Busy and a.Busy() then return false, L.COMPANION_BUSY end
-  local profile = ns.Store:Profile()
+  local slot = ns.Store:Active()
+  local profile = ns.Store:Profile(slot)
   if not profile.spec or profile.spec == "" then return false, L.PICK_SPEC end
 
   local sections = spec.sections()
@@ -171,12 +174,16 @@ function Advisor:Ask(kind)
 
   local started = time()
   -- The weapon in hand now: a result for another one is said to be out of date.
-  ns.Store:SetAsking(kind, { state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0 })
+  ns.Store:SetAsking(kind, { state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0 }, slot)
   local input = { spec = profile.spec, goal = profile.goal, role = profile.role, notes = profile.notes }
   -- The gear plan stays away from what the player left out (dungeons, raids or questing).
   if kind == "gear" then input.without = ns.Store:GearWithout() end
   -- The rotation for fighting several enemies at once, when the player ticked it.
   if kind == "rotation" and ns.Store:Aoe() then input.aoe = true end
+  -- Which profile's combat model the app should keep this under: nothing for
+  -- the profile with the character's own key, "#2" for another
+  -- (Store:KeySuffix). The main addon sends the character's key itself.
+  input.keySuffix = ns.Store:KeySuffix(slot)
   local id, why = a.Request(self.PLUGIN, {
     kind = kind,
     input = input,
@@ -185,22 +192,22 @@ function Advisor:Ask(kind)
     summary = string.format("%s: %s (%s, %s)", L.TITLE, L["KIND_" .. kind:upper()], profile.spec, L["GOAL_" .. profile.goal:upper()]),
     timeout = spec.timeout,
     onStatus = function(state, detail, requestId)
-      local asking = ns.Store:Asking(kind)
+      local asking = ns.Store:Asking(kind, slot)
       if not asking or asking.t ~= started then return end
       if state == "sent" then
         asking.state, asking.id = "sent", requestId
         asking.trimmed = type(detail) == "table" and (detail.trimmed or 0) > 0 or nil
       elseif state == "failed" then
-        ns.Store:SetAsking(kind, { state = "error", t = time(), message = tostring(detail) })
+        ns.Store:SetAsking(kind, { state = "error", t = time(), message = tostring(detail) }, slot)
       end
       refresh()
     end,
   })
   if not id then
-    ns.Store:SetAsking(kind, nil)
+    ns.Store:SetAsking(kind, nil, slot)
     return false, why or L.COMPANION_BUSY
   end
-  local asking = ns.Store:Asking(kind)
+  local asking = ns.Store:Asking(kind, slot)
   if asking and asking.t == started then asking.id = id end
   refresh()
   return true
@@ -213,19 +220,39 @@ function Advisor:Waited(kind)
   return time() - (asking.t or time()), REQUESTS[kind].timeout
 end
 
--- An answer from the app (also one that arrives after /reload).
+-- The profile whose request this answer is for: the one asking with that
+-- id, else the one in use (a request no profile remembers any more).
+function Advisor.OwnerOf(kind, id)
+  local c = ns.Store:Character()
+  if c and id then
+    for slot, p in pairs(c.profiles) do
+      local asking = type(p) == "table" and type(p.asking) == "table" and p.asking[kind]
+      if type(asking) == "table" and asking.id == id then return slot end
+    end
+  end
+  return ns.Store:Active()
+end
+
+local function isAsking(asking)
+  return asking ~= nil and (asking.state == "preparing" or asking.state == "sent")
+end
+
+-- An answer from the app (also one that arrives after /reload), kept in the
+-- profile that asked.
 function Advisor:OnResult(result)
   if type(result) ~= "table" or not REQUESTS[result.kind] then return end
   local kind = result.kind
-  local asking = ns.Store:Asking(kind)
+  local slot = Advisor.OwnerOf(kind, result.id)
+  local mine = slot == ns.Store:Active()
+  local asking = ns.Store:Asking(kind, slot)
   -- An answer to an older request than the one being asked now: the newer
   -- one is still waited for. A result it brings is kept all the same (it is
   -- a real analysis, paid for, and newer than what is shown); its failure is
   -- not news any more.
-  if asking and asking.id and result.id and asking.id ~= result.id and self:IsAsking(kind) then
+  if asking and asking.id and result.id and asking.id ~= result.id and isAsking(asking) then
     if result.ok and type(result.data) == "table" then
-      ns.Store:SaveResult(kind, result)
-      if kind == "gear" then
+      ns.Store:SaveResult(kind, result, nil, slot)
+      if kind == "gear" and mine then
         ns.Items.Forget()
         self:PrimeItems()
       end
@@ -235,18 +262,22 @@ function Advisor:OnResult(result)
     return
   end
   if result.ok and type(result.data) == "table" then
-    ns.Store:SaveResult(kind, result, asking and asking.weapon)
-    ns.Store:SetAsking(kind, nil)
-    if kind == "gear" then
+    ns.Store:SaveResult(kind, result, asking and asking.weapon, slot)
+    ns.Store:SetAsking(kind, nil, slot)
+    if kind == "gear" and mine then
       ns.Items.Forget()
       self:PrimeItems()
     end
-    Util.chat(string.format(L.READY, L["KIND_" .. kind:upper()]))
+    if mine then
+      Util.chat(string.format(L.READY, L["KIND_" .. kind:upper()]))
+    else
+      Util.chat(string.format(L.READY_OTHER, L["KIND_" .. kind:upper()], ns.Spec.Name(slot)))
+    end
     if ns.Button and ns.Button.Notify then ns.Button:Notify() end
   else
     -- Given up waiting: said in the Armory's own words (the app may still be at work).
     local message = result.timedOut and string.format(L.TIMED_OUT, math.floor(REQUESTS[kind].timeout / 60)) or result.text or L.FAILED
-    ns.Store:SetAsking(kind, { state = "error", t = time(), message = message, timedOut = result.timedOut })
+    ns.Store:SetAsking(kind, { state = "error", t = time(), message = message, timedOut = result.timedOut }, slot)
   end
   if ns.UI and ns.UI.OnAnalysisDone then ns.UI:OnAnalysisDone(kind) end
   refresh()
@@ -268,10 +299,13 @@ end
 function Advisor:Reconcile()
   local a = api()
   local pending = a and a.Pending and a.Pending(self.PLUGIN) or {}
-  for _, kind in ipairs(ns.Store.KINDS) do
-    local asking = ns.Store:Asking(kind)
-    if asking and (asking.state == "preparing" or (asking.state == "sent" and not pending[asking.id or ""])) then
-      ns.Store:SetAsking(kind, nil)
+  local c = ns.Store:Character()
+  for _, p in pairs(c and c.profiles or {}) do
+    for _, kind in ipairs(ns.Store.KINDS) do
+      local asking = type(p) == "table" and type(p.asking) == "table" and p.asking[kind]
+      if type(asking) == "table" and (asking.state == "preparing" or (asking.state == "sent" and not pending[asking.id or ""])) then
+        p.asking[kind] = nil
+      end
     end
   end
 end

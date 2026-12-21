@@ -1,8 +1,10 @@
 -- What the Armory remembers between sessions (ForeverAICompanionArmory_DB):
---   chars[key]   per character: the build the player is going for (profile),
---                the last result of each analysis, what is being asked now, the
---                buffs seen on the character (auras, Auras.lua) and the rest of
---                Store.CHAR_KEYS
+--   chars[key]   per character: a profile per talent spec (profiles[slot]:
+--                the build the player is going for, the last result of each
+--                analysis, what is being asked, the buffs seen, calibration,
+--                the auction house's slot searches; Store.PROFILE_KEYS), which
+--                profile is in use, what the spec detection needs (Spec.lua),
+--                and the named-item lookups at the auction house, shared
 --   seen         items the addon has seen in the game, for every character
 --   ui           the window's place and options
 local _, ns = ...
@@ -17,6 +19,11 @@ Store.ROLES = { "dps", "tank", "healer" }
 -- What the gear plan may send the player to do. Each can be left out of the
 -- plan; at least one of them stays in.
 Store.GEAR_SOURCES = { "dungeon", "raid", "quest" }
+-- Profiles a character has: one per talent spec the game gives (Forever:
+-- a primary and a secondary). A slot the game ever reports beyond these is
+-- still kept (Store:Char), and named "Spec 3".
+Store.SLOTS = 2
+Store.MAX_SLOT = 4
 local MAX_SEEN = 1500
 
 function Store:Init()
@@ -33,40 +40,185 @@ function Store:Init()
   return db
 end
 
--- What is kept per character: the build the player is going for, the results,
+-- What is kept per profile: the build the player is going for, the results,
 -- what is being asked, the rotation's kind of fight, the gear sources left
--- out, the buffs seen (Auras.lua), calibration (Calibrate.lua) and the auction
--- house (Auction.lua, AuctionScan.lua). A key an older version kept besides
--- these (data of a feature since removed) is dropped when the addon loads.
-Store.CHAR_KEYS = {
+-- out, the buffs seen (Auras.lua), calibration (Calibrate.lua), the auction
+-- house's slot searches (AuctionScan.lua: scored with this profile's stat
+-- weights) and the talents last seen in this spec (fp, Spec.lua).
+Store.PROFILE_KEYS = {
   profile = true, results = true, asking = true, aoe = true, gearWithout = true,
-  auras = true, calib = true, auction = true, ahScan = true, ahLast = true,
+  auras = true, calib = true, ahScan = true, ahLast = true, fp = true,
 }
-function Store.Tidy(c)
-  if type(c) ~= "table" then return end
-  for key in pairs(c) do
-    if not Store.CHAR_KEYS[key] then c[key] = nil end
+-- What is kept per character besides the profiles: which one is in use
+-- (active, manual: chosen by hand), the game's spec when last read (game),
+-- which profile sends the character's bare key to the app (bare), a change
+-- of talents not yet given to a profile (pending, Spec.lua), whether the
+-- data from before profiles was placed without the game's word (blind), and what the
+-- named-item lookup found at the auction house (auction, Auction.lua: item
+-- ids and prices, the same whatever the spec). A key an older version kept
+-- besides these (data of a feature since removed) is dropped when the addon
+-- loads.
+Store.CHAR_KEYS = {
+  profiles = true, active = true, manual = true, game = true, bare = true, pending = true, blind = true, auction = true,
+}
+
+local function slotOf(v)
+  v = tonumber(v)
+  if not v or v % 1 ~= 0 or v < 1 or v > Store.MAX_SLOT then return nil end
+  return v
+end
+Store.SlotOf = slotOf
+
+local function tidyProfile(p)
+  for key in pairs(p) do
+    if not Store.PROFILE_KEYS[key] then p[key] = nil end
   end
 end
 
--- This character's data.
-function Store:Char()
+-- A character saved by 0.10.0 or before has one flat set of the profile's
+-- keys: they stay as they are until that character logs in (Store:Character
+-- then makes them a profile).
+function Store.Tidy(c)
+  if type(c) ~= "table" then return end
+  local flat = type(c.profiles) ~= "table"
+  for key in pairs(c) do
+    if not Store.CHAR_KEYS[key] and not (flat and Store.PROFILE_KEYS[key]) then c[key] = nil end
+  end
+  if flat then
+    c.profiles = nil
+    return
+  end
+  for slot, p in pairs(c.profiles) do
+    if not slotOf(slot) or type(p) ~= "table" then
+      c.profiles[slot] = nil
+    else
+      tidyProfile(p)
+    end
+  end
+end
+
+-- The game's spec when it can be read (Spec.lua, signal A), else nil.
+local function gameSlot()
+  local Spec = ns.Spec
+  if not Spec or not Spec.Group then return nil end
+  local ok, slot = pcall(Spec.Group)
+  return ok and slotOf(slot) or nil
+end
+
+-- This character's record: the profiles and which one is in use. A
+-- character saved before profiles existed gets them now: its data becomes
+-- the profile of the spec the game is in (the first when that cannot be
+-- read), and that profile keeps the bare key the app knows its model by.
+function Store:Character()
   if not ns.db then return nil end
   local key = Util.charKey()
   local c = ns.db.chars[key]
-  if not c then
+  if type(c) ~= "table" then
     c = {}
     ns.db.chars[key] = c
   end
-  c.profile = c.profile or {}
-  c.results = c.results or {}
-  c.asking = c.asking or {}
+  if type(c.profiles) ~= "table" then
+    local slot = gameSlot()
+    local first = slot or 1
+    local p = {}
+    for k in pairs(Store.PROFILE_KEYS) do
+      if c[k] ~= nil then
+        p[k] = c[k]
+        c[k] = nil
+      end
+    end
+    c.profiles = { [first] = p }
+    c.active, c.bare, c.game, c.manual = first, first, slot, nil
+    -- Placed without the game's word: the first time it says, the data
+    -- moves to the spec it names (Spec.Decide).
+    c.blind = slot == nil or nil
+  end
+  c.active = slotOf(c.active) or 1
+  c.bare = slotOf(c.bare) or c.active
+  c.game = slotOf(c.game)
+  if c.manual ~= true then c.manual = nil end
   return c
 end
 
+-- The profile in use.
+function Store:Active()
+  local c = self:Character()
+  return c and c.active or 1
+end
+
+-- A profile's data: the one in use, or the one of `slot`. A profile never
+-- used starts empty.
+function Store:Char(slot)
+  local c = self:Character()
+  if not c then return nil end
+  slot = slotOf(slot) or c.active
+  local p = c.profiles[slot]
+  if type(p) ~= "table" then
+    p = {}
+    c.profiles[slot] = p
+  end
+  p.profile = type(p.profile) == "table" and p.profile or {}
+  p.results = type(p.results) == "table" and p.results or {}
+  p.asking = type(p.asking) == "table" and p.asking or {}
+  return p
+end
+
+-- Whether a profile was ever used: a build, a result or talents seen.
+function Store:Used(slot)
+  local c = self:Character()
+  local p = c and c.profiles[slot]
+  if type(p) ~= "table" then return false end
+  return (type(p.profile) == "table" and p.profile.spec ~= nil) or (type(p.results) == "table" and next(p.results) ~= nil)
+    or type(p.fp) == "table"
+end
+
+-- The slots to offer: the first SLOTS, and any other that has data or is the game's.
+function Store:Slots()
+  local c = self:Character()
+  local out, seen = {}, {}
+  for slot = 1, Store.SLOTS do
+    out[#out + 1] = slot
+    seen[slot] = true
+  end
+  local extra = {}
+  for slot in pairs(c and c.profiles or {}) do
+    if slotOf(slot) and not seen[slot] then extra[#extra + 1] = slot end
+  end
+  if c and c.game and not seen[c.game] and not c.profiles[c.game] then extra[#extra + 1] = c.game end
+  table.sort(extra)
+  for _, slot in ipairs(extra) do out[#out + 1] = slot end
+  return out
+end
+
+-- Puts a profile in use. manual: chosen by the player, and kept until the
+-- game's spec next changes. False when that profile already was in use
+-- (the manual mark is set all the same).
+function Store:Use(slot, manual)
+  local c = self:Character()
+  slot = slotOf(slot)
+  if not c or not slot then return false end
+  self:Char(slot)
+  local changed = c.active ~= slot
+  c.active = slot
+  c.manual = manual and true or nil
+  return changed
+end
+
+-- What the app keeps this profile's combat model under, added to the
+-- character's key: nothing for the profile that had the character's data
+-- before profiles existed (or the first one used), "#2" for another. Stored
+-- (bare), not worked out from the slot, so the app's model stays with the
+-- data it was made from.
+function Store:KeySuffix(slot)
+  local c = self:Character()
+  slot = slotOf(slot) or (c and c.active) or 1
+  if not c or c.bare == slot then return nil end
+  return "#" .. slot
+end
+
 -- The build the player is going for. Defaults: leveling as damage.
-function Store:Profile()
-  local c = self:Char()
+function Store:Profile(slot)
+  local c = self:Char(slot)
   local p = c and c.profile or {}
   p.goal = p.goal or "leveling"
   p.role = p.role or "dps"
@@ -80,7 +232,7 @@ function Store:SetProfile(field, value)
   return true
 end
 
--- Where this character wants gear from: { dungeon = true, raid = true, quest = true }.
+-- Where this profile wants gear from: { dungeon = true, raid = true, quest = true }.
 -- Kept as what is left out, so a character that never chose has all three.
 function Store:GearSources()
   local c = self:Char()
@@ -116,7 +268,7 @@ function Store:GearWithout()
   return #out > 0 and out or nil
 end
 
--- Whether this character's rotation is asked for fighting several enemies at once.
+-- Whether this profile's rotation is asked for fighting several enemies at once.
 function Store:Aoe()
   local c = self:Char()
   return c ~= nil and c.aoe == true
@@ -128,18 +280,19 @@ function Store:SetAoe(on)
 end
 
 -- A result: { data, at, model, tokens, text, profile, weapon }.
-function Store:Result(kind)
-  local c = self:Char()
+function Store:Result(kind, slot)
+  local c = self:Char(slot)
   return c and c.results[kind] or nil
 end
 
 -- weapon: the item id in the main hand when it was asked (0 for none), or
 -- nil to take the one equipped now. Kept so the tab can tell when the
--- rotation or the gear plan was made for another weapon.
-function Store:SaveResult(kind, result, weapon)
-  local c = self:Char()
+-- rotation or the gear plan was made for another weapon. slot: the profile
+-- that asked (an answer can arrive after a switch), else the one in use.
+function Store:SaveResult(kind, result, weapon, slot)
+  local c = self:Char(slot)
   if not c then return end
-  local p = self:Profile()
+  local p = self:Profile(slot)
   if weapon == nil and ns.Items and ns.Items.EquippedId then weapon = ns.Items.EquippedId("mainHand") or 0 end
   c.results[kind] = {
     data = result.data, text = result.text, model = result.model, tokens = result.tokens,
@@ -147,22 +300,22 @@ function Store:SaveResult(kind, result, weapon)
   }
 end
 
--- The stat weights the item scores use: from the gear plan (keyed like the
--- game's item stats), or none yet.
+-- The stat weights the item scores use: from the profile in use's gear plan
+-- (keyed like the game's item stats), or none yet.
 function Store:Weights()
   local gear = self:Result("gear")
   local w = gear and gear.data and gear.data.weights
   return type(w) == "table" and next(w) ~= nil and w or nil
 end
 
--- What is being asked now, per kind: { id, t, state, message }.
-function Store:Asking(kind)
-  local c = self:Char()
+-- What is being asked now, per kind and profile: { id, t, state, message }.
+function Store:Asking(kind, slot)
+  local c = self:Char(slot)
   return c and c.asking[kind] or nil
 end
 
-function Store:SetAsking(kind, value)
-  local c = self:Char()
+function Store:SetAsking(kind, value, slot)
+  local c = self:Char(slot)
   if c then c.asking[kind] = value end
 end
 

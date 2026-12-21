@@ -322,6 +322,9 @@ function Dump.Collect()
   d.specs = part(specs)
   d.traits = part(traits)
   d.spellbook = part(spellbook)
+  -- Which spec the game is in: each candidate's answer, the config id, the
+  -- talents' fingerprint now and each profile's (Spec.lua).
+  d.spec = part(function() return plain(ns.Spec.Raw()) end)
   -- What the Armory made of all that: /armory debug, and the trees as it sends them.
   d.read = part(function() return plain(ns.Scan.Diagnose()) end)
   d.talents = part(function() return plain(ns.Scan.Talents()) or "<nil>" end)

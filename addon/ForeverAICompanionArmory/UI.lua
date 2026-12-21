@@ -382,6 +382,8 @@ function UI:Build()
   who:SetPoint("LEFT", title, "RIGHT", 10, -1)
   color(who, "muted")
   self.who = who
+  -- The profiles, one per talent spec, at the top right: drawn by RefreshProfiles.
+  self.profileChips = {}
   local close = CreateFrame("Button", nil, f, "UIPanelCloseButton")
   close:SetPoint("TOPRIGHT", -2, -2)
   close:SetScript("OnClick", function() f:Hide() end)
@@ -660,6 +662,7 @@ function UI:BuildProfile(page)
   intro:SetWidth(width)
   intro:SetText(L.PROFILE_INTRO)
   color(intro, "muted")
+  self.intro = intro
 
   local function label(textValue, anchor, gap)
     local fs = text(p, "GameFontNormal")
@@ -797,6 +800,11 @@ end
 
 function UI:RefreshProfile()
   local profile = ns.Store:Profile()
+  -- On a profile that is not the game's spec, said first.
+  local note = ns.Spec.Note()
+  local warn = COLORS.warn
+  self.intro:SetText(note and string.format("|cff%02x%02x%02x%s|r\n\n%s", math.floor(warn[1] * 255), math.floor(warn[2] * 255),
+    math.floor(warn[3] * 255), note, L.PROFILE_INTRO) or L.PROFILE_INTRO)
   self:FillSpecs()
   for value, c in pairs(self.goalChips) do c:SetOn(value == profile.goal) end
   for value, c in pairs(self.roleChips) do c:SetOn(value == profile.role) end
@@ -1176,8 +1184,60 @@ local function profileLine()
   return ns.Panels.ProfileText(profile)
 end
 
+-- The profiles at the top right: the one in use is lit, the game's spec is
+-- named in gold, and each is named with its build's spec when it has one.
+function UI:RefreshProfiles()
+  local c = ns.Store:Character()
+  if not c or not self.profileChips then return end
+  local slots = ns.Store:Slots()
+  local shown, x = {}, 0
+  for i = #slots, 1, -1 do
+    local slot = slots[i]
+    local b = self.profileChips[slot]
+    if not b then
+      b = chip(self.frame, "", function() UI:ChooseProfile(slot) end)
+      b:SetHeight(22)
+      hintWith(b, function()
+        local now = ns.Store:Character()
+        local lines = { L.PROFILE_TIP }
+        if now.active == slot then lines[#lines + 1] = now.manual and L.PROFILE_TIP_HAND or L.PROFILE_TIP_IN_USE end
+        if now.game == slot then lines[#lines + 1] = L.PROFILE_TIP_GAME end
+        return ns.Spec.Label(slot), table.concat(lines, "\n")
+      end)
+      self.profileChips[slot] = b
+    end
+    b.label:SetText(ns.Spec.Label(slot))
+    b:SetWidth(math.max(64, (b.label:GetStringWidth() or 40) + 22))
+    b:ClearAllPoints()
+    b:SetPoint("TOPRIGHT", self.frame, "TOPRIGHT", -34 - x, -10)
+    x = x + b:GetWidth() + 6
+    b:SetOn(slot == c.active)
+    color(b.label, slot == c.game and "gold" or "text")
+    b:Show()
+    shown[slot] = true
+  end
+  for slot, b in pairs(self.profileChips) do
+    if not shown[slot] then b:Hide() end
+  end
+end
+
+-- The player picked a profile in the window.
+function UI:ChooseProfile(slot)
+  ns.Spec.Choose(slot)
+end
+
+-- Another profile came into use: what was queued for the one before stops,
+-- the other profile's export closes, and every tab is drawn from the new one.
+function UI:OnProfileChanged()
+  self.queue, self.queued = nil, nil
+  if self.export then self.export:Hide() end
+  if self.scroll and self.scroll.SetVerticalScroll then self.scroll:SetVerticalScroll(0) end
+  self:Refresh()
+end
+
 function UI:Refresh()
   if not self:IsShown() then return end
+  self:RefreshProfiles()
   local tab = self:Current()
   for name, b in pairs(self.tabs) do
     local on = name == tab
@@ -1237,6 +1297,9 @@ function UI:Refresh()
       UI.lastError = tab .. " tab: " .. tostring(blocks)
       blocks = { { t = "p", text = tostring(blocks), color = "warn" } }
     end
+    -- On a profile that is not the game's spec, said first.
+    local note = ns.Spec.Note()
+    if note and type(blocks) == "table" then table.insert(blocks, 1, { t = "p", text = note, color = "warn" }) end
     -- Kept to be drawn again at another width while the window is resized.
     self.blocks = blocks
     -- A block that cannot be drawn must not leave the rest of the window as it was.

@@ -296,18 +296,26 @@ local function hash(s)
   return string.format("%06x", h)
 end
 
--- Talent choices, which change tooltip numbers too.
-local function talentHash()
-  local ranks = safe(ns.Scan.Ranks)
-  if type(ranks) ~= "table" then return "?" end
+Calibrate.Hash = hash
+
+-- Talent ranks as one text: "id:rank" for each talent with a point, by id.
+-- The profiles' spec detection (Spec.lua) compares the same text.
+function Calibrate.RankString(ranks)
   local ids = {}
-  for id, rank in pairs(ranks) do
+  for id, rank in pairs(type(ranks) == "table" and ranks or {}) do
     if (tonumber(rank) or 0) > 0 then ids[#ids + 1] = id end
   end
   table.sort(ids, function(a, b) return tostring(a) < tostring(b) end)
   local parts = {}
   for _, id in ipairs(ids) do parts[#parts + 1] = tostring(id) .. ":" .. tostring(ranks[id]) end
-  return hash(table.concat(parts, ","))
+  return table.concat(parts, ",")
+end
+
+-- Talent choices, which change tooltip numbers too.
+local function talentHash()
+  local ranks = safe(ns.Scan.Ranks)
+  if type(ranks) ~= "table" then return "?" end
+  return hash(Calibrate.RankString(ranks))
 end
 
 -- The stats a tooltip can scale with, now (never the ones kept from before a fight).

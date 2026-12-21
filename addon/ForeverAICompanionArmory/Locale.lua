@@ -5,7 +5,7 @@ local _, ns = ...
 
 local L = {
   TITLE = "Forever AI Armory",
-  HELP = "/armory opens the window. /armory talents, gear, rotation or lab opens that tab. /armory debug shows what the addon could read from the game. /armory dump saves the game's raw talent data to a file. /armory export shows your rotation as plain text to copy. /armory buffs lists the buffs the addon has seen on this character, with their spell ids. /armory resetwindow puts the window back in the middle at its default size.",
+  HELP = "/armory opens the window. /armory talents, gear, rotation or lab opens that tab. /armory debug shows what the addon could read from the game. /armory dump saves the game's raw talent data to a file. /armory export shows your rotation as plain text to copy. /armory buffs lists the buffs the addon has seen on this character, with their spell ids. /armory profile shows your profiles, one per talent spec; /armory profile 1 or 2 (or primary, secondary) switches. /armory resetwindow puts the window back in the middle at its default size.",
   WINDOW_RESET = "The window is back in the middle at its default size.",
   DUMP_DONE = "Saved what the game says about your talents (%d talent nodes).",
   DUMP_NEXT = "Now type /reload, then send this file from your game folder: WTF\\Account\\(your account)\\SavedVariables\\ForeverAICompanionArmory.lua",
@@ -68,6 +68,7 @@ local L = {
   AGO_HOUR = "%d h ago",
   AGO_DAY = "%d d ago",
   READY = "%s ready. Type /armory to see it.",
+  READY_OTHER = "%s ready, in your %s profile. Switch to it to see it.",
   READY_EARLIER = "%s from your earlier request arrived and is shown; the newer one is still on its way.",
   FAILED = "The analysis failed. Try again.",
   ALREADY_ASKING = "That analysis is already on its way.",
@@ -470,6 +471,26 @@ local L = {
   DEFENSE_WORTH_BOTH = "%s: %s less damage taken per second, %s more seconds to live",
   DEFENSE_WORTH_TAKEN = "%s: %s less damage taken per second",
   DEFENSE_WORTH_TIME = "%s: %s more seconds to live",
+
+  -- Profiles: one per talent spec (Store.lua, Spec.lua)
+  PROFILE_1 = "Primary",
+  PROFILE_2 = "Secondary",
+  PROFILE_N = "Spec %d",
+  PROFILE_LABEL = "%s: %s",
+  PROFILE_NOW = "now on your %s profile (%s)",
+  PROFILE_NOW_PLAIN = "now on your %s profile",
+  PROFILE_HINT = "your talents changed. If you switched specs, pick your %s profile (/armory profile %d, or %s at the top of the Armory's window); the Armory follows your spec switches by itself from then on.",
+  PROFILE_NOT_GAME = "You are on your %s profile while the game is in your %s spec. Analyses use your character as it is now.",
+  PROFILE_IN_USE = "in use",
+  PROFILE_IN_USE_HAND = "in use, chosen by hand",
+  PROFILE_GAME = "the game is in this spec",
+  PROFILE_EMPTY = "not used yet",
+  PROFILE_HOW = "Switch with /armory profile 1 or 2 (or primary, secondary). When you change your spec in the game, the Armory switches by itself.",
+  PROFILE_UNKNOWN = "There is no profile \"%s\". Use /armory profile 1 or 2 (or primary, secondary).",
+  PROFILE_TIP = "A profile per talent spec: its own build, analyses, buffs seen, calibration and auction searches. Click to use this one.",
+  PROFILE_TIP_IN_USE = "In use.",
+  PROFILE_TIP_GAME = "The game is in this spec.",
+  PROFILE_TIP_HAND = "Chosen by hand: it stays until you change your spec in the game.",
 
   -- Lab
   NO_BASELINE = "Analyze the rotation first and ideas that change your numbers get measured by the simulator.",

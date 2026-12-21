@@ -62,7 +62,8 @@ function Core.WatchPoints()
   points.known = available
   if before == nil or available <= before then return end
   if points.loginAt and now() - points.loginAt < SETTLE then return end
-  local result = ns.Store:Result("talents")
+  -- The build of the spec the game is in (a profile picked by hand may be another).
+  local result = ns.Store:Result("talents", ns.Spec.GameSlot())
   local data = result and result.data
   -- A test-mode build is a placeholder, not a plan to follow.
   if type(data) ~= "table" or data.test or type(data.order) ~= "table" then return end
@@ -83,11 +84,15 @@ on({ "PLAYER_LOGIN" }, function()
   points.loginAt = now()
   pcall(Core.WatchPoints)
   pcall(ns.Calibrate.Poke, "PLAYER_LOGIN")
+  -- Which spec the game is in: a switch while logged out is picked up now.
+  pcall(ns.Spec.Poke, "PLAYER_LOGIN")
 end)
 
 on(TALENT_EVENTS, function(event)
   ns.Scan.Changed("talents")
   touch()
+  -- A switch of spec comes as talent events too: the profile follows once they settle.
+  pcall(ns.Spec.Poke, event)
   pcall(Core.WatchPoints)
   -- Talents and levels change tooltip numbers: readings start a new group.
   pcall(ns.Calibrate.Poke, event, true)
@@ -95,6 +100,15 @@ on(TALENT_EVENTS, function(event)
   if event == "PLAYER_LEVEL_UP" and C_Timer and C_Timer.After then
     C_Timer.After(2, function() pcall(Core.WatchPoints) end)
   end
+end)
+
+-- The modern client's events for a switch of spec (Spec.lua). Either may be
+-- missing on this client; registering one only fails then.
+on({ "ACTIVE_COMBAT_CONFIG_CHANGED", "PLAYER_SPECIALIZATION_CHANGED" }, function(event, unit)
+  if event == "PLAYER_SPECIALIZATION_CHANGED" and unit ~= nil and unit ~= "player" then return end
+  ns.Scan.Changed("talents")
+  touch()
+  ns.Spec.Poke(event)
 end)
 
 -- The modern client's own event for a change of unspent points.
@@ -117,6 +131,7 @@ on({ "PLAYER_REGEN_ENABLED" }, function()
   -- The procs of the fight just over are among the buffs still on; the
   -- game hid the buffs during the fight, so this is when they are read.
   pcall(ns.Auras.CombatEnded)
+  pcall(ns.Spec.CombatEnded)
   ns.Calibrate.CombatEnded()
 end)
 
@@ -169,7 +184,14 @@ SLASH_FOREVERAICOMPANIONARMORY1 = "/armory"
 SLASH_FOREVERAICOMPANIONARMORY2 = "/faa"
 SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
   local word = Util.trim(msg or ""):lower()
-  if word == "" then
+  local rest = word:match("^profile%s+(.+)$")
+  if rest then
+    -- Switches by hand: kept until the game's spec next changes.
+    local slot = ns.Spec.Parse(rest)
+    if slot then ns.Spec.Choose(slot) else Util.chat(string.format(L.PROFILE_UNKNOWN, rest)) end
+  elseif word == "profile" or word == "profiles" then
+    for _, line in ipairs(ns.Spec.Lines()) do Util.chat(line) end
+  elseif word == "" then
     ns.UI:Toggle()
   elseif TABS[word] then
     ns.UI:Show(TABS[word])
@@ -184,6 +206,9 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     Util.chat(read and auras or ("buffs seen: " .. tostring(auras)))
     local calibrated, line = pcall(ns.Calibrate.Diagnose)
     Util.chat(calibrated and line or ("calibration: " .. tostring(line)))
+    -- Which spec the game is in, as each signal reads it, and the profiles.
+    local specRead, spec = pcall(ns.Spec.Diagnose)
+    Util.chat(specRead and spec or ("spec: " .. tostring(spec)))
     Util.chat("companion: " .. tostring(ns.Advisor:Blocked() or ("ready, app " .. tostring(ns.Advisor:AppState()))))
     -- Whether answers can get back, as the main addon sees it (its newer versions tell).
     local api = ns.Advisor.API()

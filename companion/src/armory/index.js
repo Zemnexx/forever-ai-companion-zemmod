@@ -323,7 +323,20 @@ function summarize(kind, data) {
   return data.summary || kind;
 }
 
-// store: what is kept per character (store.js); tests pass their own, and
+// The key the Armory keeps a profile's data under (store.js): the
+// character's key, plus the profile's suffix the addon sends ("#2" for the
+// secondary talent spec; nothing for the profile that had the character's
+// data first). A suffix that is not "#" and one digit is ignored, so an
+// older addon, which sends none, keeps its one key.
+const MAX_KEY = 80;
+export function storeKey(req) {
+  const suffix = req?.ext?.input?.keySuffix;
+  const extra = typeof suffix === 'string' && /^#\d$/.test(suffix) ? suffix : '';
+  const base = str(req?.charKey, MAX_KEY - extra.length);
+  return base ? base + extra : '';
+}
+
+// store: what is kept per character profile (store.js); tests pass their own, and
 // a fetch and a clock for the item id checks.
 export function createArmory({ store = null, askImpl = ask, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   let opened = store;
@@ -339,7 +352,9 @@ export function createArmory({ store = null, askImpl = ask, fetchImpl = globalTh
       opened = opened || openArmoryStore();
       const ctx = req.context && typeof req.context === 'object' ? req.context : {};
       const profile = profileOf(req, kind);
-      const charKey = str(req.charKey, 80);
+      // What this profile keeps (the model, the weights, the baseline) is
+      // under its own key; the context cache stays on the character's.
+      const charKey = storeKey(req);
       // Kept by an older version, read as this one reads it.
       const kept = currentKept(opened.get(charKey));
       const iterations = Math.min(Math.max(num(cfg.armory?.iterations) || 300, 50), 2000);

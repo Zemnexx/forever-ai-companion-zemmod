@@ -271,13 +271,15 @@ function Scan:Start(slot)
   if not parts then return false, "level" end
   local AH = C_AuctionHouse
   if not (AH and AH.SendBrowseQuery and AH.GetBrowseResults) then
-    self:Remember({ group = plan.group, ended = "unavailable", at = time(), seconds = 0, sent = { browse = 0, more = 0, search = 0 }, pages = {}, read = 0 })
+    self:Remember({ group = plan.group, ended = "unavailable", at = time(), seconds = 0, sent = { browse = 0, more = 0, search = 0 }, pages = {}, read = 0 }, ns.Store:Active())
     redraw()
     return false, "unavailable"
   end
   watchOtherSearches()
+  -- The profile whose stat weights score it: what is found is kept there,
+  -- even when another profile comes into use before the scan ends.
   self.run = {
-    slot = slot, group = plan.group, plan = plan, parts = parts, part = 1, level = level, weights = weights,
+    profile = ns.Store:Active(), slot = slot, group = plan.group, plan = plan, parts = parts, part = 1, level = level, weights = weights,
     started = now(), at = time(), pages = { 0, 0 }, pagesRead = 0, sent = { browse = 0, more = 0, search = 0 },
     entries = {}, order = {}, throttleWaits = 0, cut = {},
   }
@@ -965,7 +967,7 @@ function Scan:Finish(reason)
   for i, part in ipairs(run.parts) do record.levels[i] = { part.minLevel, part.maxLevel } end
   -- A scan that read nothing leaves the results of the one before.
   if run.pagesRead > 0 and run.results then record.kept = self:Save(run, record) end
-  self:Remember(record)
+  self:Remember(record, run.profile)
   redraw()
 end
 
@@ -974,10 +976,10 @@ end
 -- levels, then the rest by gain; the best item found when none beats what is
 -- worn; and the price of each of the AI's picks for the slot that was found.
 function Scan:Save(run, record)
-  local char = ns.Store:Char()
+  local char = ns.Store:Char(run.profile)
   if not char then return 0 end
   local picks, prices = {}, {}
-  local gear = ns.Store:Result("gear")
+  local gear = ns.Store:Result("gear", run.profile)
   for _, slot in ipairs(gear and gear.data and gear.data.slots or {}) do
     if Scan.Group(slot.slot) == run.group then
       for _, pick in ipairs(slot.picks or {}) do
@@ -1017,9 +1019,11 @@ function Scan:Save(run, record)
   return #keep
 end
 
-function Scan:Remember(record)
-  self.last = record
-  local char = ns.Store:Char()
+-- slot: the profile the scan was made for (the one in use when nil).
+function Scan:Remember(record, slot)
+  slot = slot or ns.Store:Active()
+  self.last, self.lastProfile = record, slot
+  local char = ns.Store:Char(slot)
   if char then char.ahLast = record end
 end
 
@@ -1087,9 +1091,10 @@ function Scan.Finds()
   return #out > 0 and out or nil
 end
 
--- The last scan's record (this session's, else the one saved), or nil.
+-- The last scan's record of the profile in use (this session's, else the
+-- one saved), or nil.
 function Scan:Last()
-  if self.last then return self.last end
+  if self.last and self.lastProfile == ns.Store:Active() then return self.last end
   local char = ns.Store:Char()
   return char and type(char.ahLast) == "table" and char.ahLast or nil
 end
