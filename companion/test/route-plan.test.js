@@ -340,7 +340,7 @@ test('the horizon: two poor quests near lose to six good ones a flight away; a f
   assert.deepEqual(short.q, [1102, 1101, 1103, 1104, 1105, 1106]);
   assert.equal(short.fly, true);
   assert.ok(short.minutes <= 50.5, String(short.minutes));
-  assert.match(short.outlook.find((l) => /Ashenvale/.test(l)), /^-\. Ashenvale .*here, \d+ xp\/h$/);
+  assert.match(short.outlook.find((l) => /Ashenvale/.test(l)), /^-\. Ashenvale .*here, \d+ xp\/h; left out: 1002 \d+ xp\/min with the rides, bar \d+ \(75% of the plan's rate\)$/);
   // As long as the plan may take (PLAN_MAX_MINUTES): the whole hub, and not
   // the poor quests: past PLAN_MIN_MINUTES the fill takes only what is worth
   // Route.FILL_SHARE of its rate, and theirs (green, in far corners, their
