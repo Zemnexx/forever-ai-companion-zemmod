@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.29.0 (addon 1.35.0)
+## 2.29.0 (addon 1.36.0)
 
 ### Added: a profile per talent spec in the Armory (Armory 0.11.0)
 
@@ -10,6 +10,13 @@
 - **Analyses use your character as it is now** and are saved into the profile that asked, also when the answer arrives after a switch. When the profile in use is not the game's spec, the window says so.
 - **The app keeps a combat model per profile,** so a rotation analyzed in one profile no longer replaces the other's, and a gear plan uses its own profile's stat weights. The model the app already held stays with the current profile.
 - `/armory debug` has a `spec` line: what the game reports, each profile's talents, and what decided the profile in use.
+
+### Changed (addon 1.36.0, from the owner's next run): why a quest is left out, and sea trips
+
+At 57 the owner's plan was 70 minutes and worth less than killing mobs, with quests in five other zones listed as "not in this plan" and nothing saying why.
+
+- **Every quest left out has a verdict.** The route keeps what stopped each candidate: "446 XP/min with the rides, under killing mobs (459)", "a lone quest far away", "across the sea, and the trip has only 2 of the 3 quests with work it needs", "worth it, but there is no room", and so on. The zone outlook shows it for each zone not in the plan, in place of its rate, which only counted the trip to the zone's nearest stop and so read too high. `/ia datos` has a `verdicts` list, the best rates first.
+- **One sea trip counts all its quests.** The route crossed the sea only when a single zone across had 3 quests with work, so two neighbouring zones with 2 each never counted (Tirisfal and Eastern Plaguelands, together more experience than the whole plan). Now one trip can take up to 3 zones across, weighed whole: one crossing, every ride between them, and the same bars as any other choice. It still needs 3 quests with work across, hand-ins still never pull the route across on their own, and a tour of single quests far apart still loses on its rides.
 
 Tested against a stand-in only. Seen on the live client: the spec number function exists and answers 1 in the primary spec. Not seen yet: its value in the secondary spec, which events a spec switch fires, and how the labels fit in the window's header.
 
