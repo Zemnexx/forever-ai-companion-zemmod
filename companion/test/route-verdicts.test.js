@@ -124,21 +124,21 @@ test('every reason has its words, in the view in both languages and in /ia datos
     local out = {}
     for _, e in ipairs({ { "bar", "mobs" }, { "bar", "share" }, { "bar", "relaxed" }, { "bar", "last" }, { "bar", "kept" }, { "bar", "close" }, { "lone" },
       { "sea" }, { "sea", "back" }, { "room", "time" }, { "room", "stops" }, { "split" }, { "group" }, { "way", "far" }, { "way", "notWorth" }, { "near" },
-      { "opener" }, { "crossings" }, { "swap" }, { "none" }, { "away" } }) do
+      { "opener" }, { "crossings" }, { "crossings", "both" }, { "order" }, { "swap" }, { "none" }, { "away" } }) do
       local v = { why = e[1], kind = e[2], ratio = 446.2, bar = 459, n = 1, q = 5 }
       out[#out + 1] = { ns.Route.VerdictText(v) or false, ns.Route.VerdictDiag(v) or false }
     end
     out[#out + 1] = { ns.Route.VerdictText({ why = "bar", kind = "mobs", ratio = 458.8, bar = 459.1 }), "" }
     RESULT = ns.Json.Encode(out)`, { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
   const en = run('enUS'), es = run('esES');
-  assert.equal(new Set(en.map((e) => e[0])).size, 22, JSON.stringify(en));
-  assert.equal(new Set(es.map((e) => e[0])).size, 22, JSON.stringify(es));
+  assert.equal(new Set(en.map((e) => e[0])).size, 24, JSON.stringify(en));
+  assert.equal(new Set(es.map((e) => e[0])).size, 24, JSON.stringify(es));
   for (let i = 0; i < en.length; i++) assert.notEqual(en[i][0], es[i][0]);
-  assert.equal(new Set(en.map((e) => e[1])).size, 22);
+  assert.equal(new Set(en.map((e) => e[1])).size, 24);
   assert.equal(en[0][0], '446 XP/min with the rides, under killing mobs (459)');
   assert.equal(en[0][1], '446 xp/min with the rides, bar 459 (killing mobs)');
   assert.equal(en[7][1], 'across the sea, the trip has 1 quest with work, needs 3 (446 xp/min with the rides)');
-  assert.equal(en[21][0], '458.8 XP/min with the rides, under killing mobs (459.1)', 'a miss by a hair keeps its decimal');
+  assert.equal(en[23][0], '458.8 XP/min with the rides, under killing mobs (459.1)', 'a miss by a hair keeps its decimal');
   assert.doesNotMatch(JSON.stringify([en, es]), /\u2014/);
 });
 
@@ -259,4 +259,90 @@ test('a trip covers SEA_ZONES zones at most, and the plan again keeps it', () =>
   assert.equal(plan(four, 'ns.Route.SEA_ZONES = 2').cross, 0, 'two zones hold two quests with work only');
   const again = plan(four, 'PLAN(true)');
   assert.deepEqual(again.q, three.q);
+});
+
+// A quest whose giver and hand-in are in the Barrens and whose creatures are in the Vale.
+const THERE_AND_BACK = `
+  NPCS[40031] = { name = "Giver 31", friendlyToFaction = "H", spawns = { [17] = { { 60, 60 } } } }
+  NPCS[50031] = { name = "Beast 31", spawns = { [33] = { { 41, 21 }, { 42, 21 } } } }
+  QUESTS[31] = QUEST_ROW("Bring It Home", 17, 48, 40031, { objectives = { { { 50031 } } }, finishedBy = { { 40031 } } })
+  QUESTS[31].requiredLevel = 40
+`;
+
+test('a quest given and handed in on this side and worked across, in a zone the plan crosses once to: all its stops go into one place of the order, so it is never weighed, and the verdict says it is on both sides', () => {
+  const out = plan(SIDE + VALE + WOOD + THERE_AND_BACK);
+  assert.equal(out.cross, 1, out.path);
+  assert.match(out.path, /Stranglethorn Vale/);
+  assert.ok(!out.q.includes(31), out.q.join());
+  assert.equal(out.verdicts.find((l) => l.startsWith('31 ')),
+    '31 Bring It Home (The Barrens): its stops are on both sides of the sea: placed together they would need more than 2 crossings');
+  // With room for a third crossing it goes in somewhere, so it is weighed: its rate, not the crossings.
+  const three = plan(SIDE + VALE + WOOD + THERE_AND_BACK, 'ns.Route.CROSS_MAX = 3');
+  const line = three.verdicts.find((l) => l.startsWith('31 '));
+  assert.ok(three.q.includes(31) || /across the sea again|xp\/min with the rides/.test(line), line);
+});
+
+// Route.Select on stops by hand with the sea between, the character in the
+// Barrens. STOP: one stop; FOLLOW: a quest that opens with hand-in `after`,
+// all of it in one place.
+const STOPS = `
+  local function STOP(kind, id, map, x, y, xp, minutes, extra)
+    local s = ns.Route.Place(map, x, y)
+    s.id, s.kind, s.q, s.title, s.lvl, s.rel, s.xp, s.minutes = kind:sub(1, 1) .. id, kind, id, "Q" .. id, 48, 0, xp, minutes
+    for k, v in pairs(extra or {}) do s[k] = v end
+    list[#list + 1] = s
+  end
+  local function FOLLOW(id, after, map, x, y)
+    STOP("pickup", id, map, x, y, 20000, 0.5, { afterTurnin = after, predicted = true, depth = 1 })
+    STOP("objective", id, map, x, y, 20000, 5)
+    STOP("turnin", id, map, x, y, 20000, 0.5, { afterObjective = true })
+  end
+`;
+const byHand = (build, locale = 'enUS') => JSON.parse(runLua(SEA + BOOT + `FLOOR_ON()
+  local list = {}
+  ${STOPS}
+  ${build}
+  local here = ns.Route.Place(1413, 55, 50)
+  local kept, _, info = ns.Route.Select(list, here, { level = 48, floor = ns.Route.Floor(48, 1, 0), minMinutes = 10, horizon = 180 })
+  local has, r = {}, { outlook = info.outlook, verdicts = info.verdicts, stops = {} }
+  for _, s in ipairs(kept) do has["q" .. s.q] = true end
+  local why, text = {}, {}
+  for _, e in ipairs(info.verdicts and info.verdicts.list or {}) do
+    why["q" .. e.q] = e.why .. (e.kind and ("/" .. e.kind) or "")
+    text["q" .. e.q] = ns.Route.VerdictText(e)
+  end
+  RESULT = ns.Json.Encode({ has = has, why = why, text = text, lines = ns.Route.VerdictLines(r) or {} })`, { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
+// A hub of three across, and quest 5 worked there and handed in back here: the plan goes there and back.
+const HUB_AND_BACK = `
+  for i = 1, 3 do
+    STOP("objective", 20 + i, 1434, 40 + i, 20, 20000, 5)
+    STOP("turnin", 20 + i, 1434, 40 + i, 20, 20000, 0.5, { afterObjective = true })
+  end
+  STOP("objective", 5, 1434, 45, 20, 40000, 5)
+  STOP("turnin", 5, 1413, 60, 40, 40000, 0.5, { afterObjective = true })
+`;
+
+test('a follow-up all across the sea, opened by a hand-in back on this side: with the crossings unlimited it goes in, so "crossings"', () => {
+  const out = byHand(HUB_AND_BACK + 'FOLLOW(6, "t5", 1434, 50, 20)');
+  assert.ok(out.has.q5 && out.has.q21, JSON.stringify(out));
+  assert.equal(out.why.q6, 'crossings');
+  assert.deepEqual(out.lines, ['6 Q6 (Stranglethorn Vale): would need more than 2 crossings']);
+  assert.equal(out.text.q6, 'it would need more than 2 sea crossings');
+});
+
+test('a quest that goes in nowhere, whatever the crossings, is not called a crossings case: a follow-up here, opened by a hand-in across, its area already in the route before the crossing', () => {
+  // (On one continent a follow-up goes with the area of its opener; across the sea, with the area of its own place.)
+  const build = `
+    STOP("objective", 1, 1413, 56, 50, 20000, 5); STOP("turnin", 1, 1413, 56, 50, 20000, 0.5, { afterObjective = true })
+    for i = 1, 3 do
+      STOP("objective", 20 + i, 1434, 40 + i, 20, 20000, 5)
+      STOP("turnin", 20 + i, 1434, 40 + i, 20, 20000, 0.5, { afterObjective = true })
+    end
+    FOLLOW(6, "t21", 1413, 56, 51)`;
+  const out = byHand(build);
+  assert.ok(out.has.q1 && out.has.q21, JSON.stringify(out));
+  assert.equal(out.why.q6, 'order');
+  assert.deepEqual(out.lines, ["6 Q6 (The Barrens): could not be placed in the plan's order"]);
+  assert.equal(out.text.q6, "it could not be placed in the plan's order");
+  assert.equal(byHand(build, 'esES').text.q6, 'no se pudo colocar en el orden del plan');
 });

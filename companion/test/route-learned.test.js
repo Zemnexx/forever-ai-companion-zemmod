@@ -120,6 +120,39 @@ test('a fresh plan no better keeps the AI\'s order (and says so in /ia datos); a
   assert.equal(stopped.stopped, true);
 });
 
+test('the character has moved when the fresh plan is ready: both plans are rated from there over a length that covers the order in use, not the fresh plan\'s', () => {
+  const out = json(`
+    ns.Route:SetNotes("Ashenvale first")
+    local r = PLAN(true)
+    -- (The fresh plan as worked out, for its own numbers.)
+    local new, fresh = ns.Route.NewPlan, nil
+    ns.Route.NewPlan = function(self, built, step, opts)
+      local f, lb = new(self, built, step, opts)
+      if opts and opts.dryRun then fresh = f end
+      return f, lb
+    end
+    local steps = {}
+    for _, st in ipairs(r.steps) do if st.stop then steps[#steps + 1] = { kind = st.kind, stop = st.stop } end end
+    r.ai = { state = "asking", id = "ai1" }
+    ns.Route:OnResult({ id = "ai1", ok = true, model = "Test AI", data = { steps = steps, steer = { applied = "Ashenvale first." } } })
+    local a = { horizon = r.horizon, refilling = ns.Route.refilling }
+    GO(1440, 0.45, 0.5)
+    ${FINISH}
+    local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
+    local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
+    local over = math.ceil(m - 1e-9)
+    a.minutes, a.over = m, over
+    a.whole = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5)
+    a.check = ns.Route:Current().refillCheck
+    a.freshRate = ns.Route.PlanRate(fresh, over, ns.Route.Here(), r.floor)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD(1));
+  assert.equal(out.refilling, true);
+  assert.ok(out.minutes > out.horizon, JSON.stringify(out));
+  assert.equal(out.over, out.horizon + 1);
+  assert.equal(out.check.kept, out.whole, 'the order in use, nothing cut');
+  assert.equal(out.check.fresh, out.freshRate, 'the fresh plan over the same length');
+});
+
 // Three flight points in a row (1 - 2 - 3), 8,000 yd apart along their paths:
 // 267 s a leg by the tables.
 const NET = `

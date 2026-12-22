@@ -585,3 +585,15 @@ test('one rate for "which order is better", as the addon\'s Route.OrderRate: the
   const short = { ...base, horizonMinutes: 1 };
   assert.equal(orderRate(base.localOrder, { ...short, check: { floor: 300 } }, stops, flights), orderRate(base.localOrder, short, stops, flights));
 });
+
+// (Route.OrderRate's for the same stops, by hand: 65 of the 130 at 5 minutes, 130 at 10, 130 + 500 at 15, 130 + 900 at 19, all at 20 and 25.)
+const SHARE_RATES = [780, 780, 2520, 3253, 3390, 2712];
+
+test('the stop that straddles the plan\'s length counts by the part of it that fits, creatures and quest alike: the same numbers as the addon\'s (route-run.test.js)', () => {
+  // Two stops with no place (5 minutes to each) and 5 minutes of work: 0 to 10, 10 to 20.
+  const stops = [{ id: 'o1', kind: 'objective', quest: 1, minutes: 5, killXp: 100 }, { id: 't1', kind: 'turnin', quest: 1, minutes: 5, xp: 1000 }];
+  const map = new Map(stops.map((s) => [s.id, s]));
+  const steps = [{ kind: 'objective', stop: 'o1' }, { kind: 'turnin', stop: 't1' }];
+  const rate = (horizonMinutes) => orderRate(steps, { at: { zone: 'Ashenvale' }, stops, rested: 30, horizonMinutes, travel: { unplacedMinutes: 5 } }, map, new Map());
+  assert.deepEqual([5, 10, 15, 19, 20, 25].map(rate), SHARE_RATES);
+});

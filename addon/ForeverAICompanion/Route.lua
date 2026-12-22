@@ -3550,6 +3550,12 @@ end
 -- `horizon` minutes, the kill experience in all (rested included) and the
 -- minutes of travel (the legs, the crossings and the hearthstone: the
 -- minutes less the work).
+-- Within `horizon`: a stop done by then counts whole, one begun after it
+-- not at all, and one that straddles it by the part of its minutes (its leg,
+-- its work, its guess) that fits, the creatures and the quest's experience
+-- alike. A plan's horizon is its own minutes rounded up, so counted whole or
+-- not at all a few yards' ride took the last hand-in out of the rate
+-- (Route.RateLength stretches the length for the ride itself).
 function Route.OrderMinutes(steps, r, ctx, horizon, from)
   local last = {}
   for i, st in ipairs(steps) do
@@ -3566,21 +3572,25 @@ function Route.OrderMinutes(steps, r, ctx, horizon, from)
     if s then
       -- (A quest to pick up whose work has no place: its guessed work, GUESS_MIN.)
       local leg = legMinutes(ctx, pos, s)
+      local before = minutes
       minutes = minutes + leg + stopMinutes(s) + (num(s.guess) or 0)
       travel = travel + leg
       pos = s
+      -- (The part of the stop that fits in the horizon.)
+      local share = 1
+      if horizon and minutes > horizon then share = before < horizon and (horizon - before) / (minutes - before) or 0 end
       local k = s.kind == "objective" and num(s.killXp) or 0
       if k > 0 then
         local bonus = math.min(k, restLeft)
         restLeft = restLeft - bonus
         k = k + bonus
         xp, kills = xp + k, kills + k
-        if not horizon or minutes <= horizon then inside = inside + k end
+        inside = inside + k * share
       end
       if last[s.q] == i and whole[s.q] then
         local gain = num(s.xp) or 0
         xp = xp + gain
-        if not horizon or minutes <= horizon then inside = inside + gain end
+        inside = inside + gain * share
       end
     elseif st.kind == "hearth" and r.hearth then
       minutes = minutes + Route.HEARTH_CAST_MIN
@@ -3612,24 +3622,26 @@ end
 -- against a fresh one under the steer, Route:OnResult's AI order against the
 -- route's own, and the app's same check, route.js orderRate). Over the
 -- steps still to do (`steps`), from where the character stands (`from`):
--- the experience finished within the plan's length (`length` minutes) and
+-- the experience within the plan's length (`length` minutes; of the stop
+-- that straddles its end the part that fits, Route.OrderMinutes) and
 -- the floor's (floorRate, experience per minute: killing creatures where
 -- the player stands) for the minutes of it the order leaves unused, per
 -- hour of that length:
 --   (XP within the length + floor x the unused minutes) / the length.
 -- So a shorter order is not charged for the time it doesn't fill, nor a
--- kept one for the minutes already played. Experience per hour.
+-- kept one for the minutes already played. Experience per hour; and the
+-- minutes the order takes.
 function Route.OrderRate(steps, r, ctx, length, from, floorRate)
   length = math.max(num(length) or 0, 1)
   local minutes, _, inside = Route.OrderMinutes(steps, r, ctx, length, from)
   local unused = math.max(0, length - minutes)
-  return floor(((inside or 0) + (num(floorRate) or 0) * unused) / length * 60 + 0.5)
+  return floor(((inside or 0) + (num(floorRate) or 0) * unused) / length * 60 + 0.5), minutes
 end
 
 -- Plan r's rate by Route.OrderRate: its steps still to do, from `from`
 -- (where the character stands; the plan's start when not given), over
 -- `length` minutes (its own, r.horizon, when not given), at floorRate (its
--- own floor, r.floor, when not given).
+-- own floor, r.floor, when not given). And the minutes those steps take.
 function Route.PlanRate(r, length, from, floorRate)
   local todo, hearthUsed = {}, false
   for _, st in ipairs(r.steps or {}) do
@@ -3639,6 +3651,22 @@ function Route.PlanRate(r, length, from, floorRate)
   local ctx = Route.TimeContext(r.flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {}, r.speedRaw)
   return Route.OrderRate(todo, r, ctx, num(length) or num(r.horizon) or Route.PLAN_MAX_MINUTES, placed(from) and from or r.at,
     num(floorRate) or num(r.floor))
+end
+
+-- The length, in minutes, that orders of plan r taking m1 and m2 minutes
+-- from where the character stands now (either may be nil) are rated over
+-- (Route.OrderRate): the plan's own (r.horizon), or as many more as the
+-- longer of them takes, rounded up. The plan's length was set from where it
+-- started, so an order measured some yards on, or the AI's with a little
+-- more travel, would else lose its last hand-ins to it. Never past the play
+-- time the player gave (the steer's), nor, without one, the longest plan
+-- (r.horizonMax). The app's check rates over the plan's length as sent: it
+-- measures from where the plan started, where its own order fits.
+function Route.RateLength(r, m1, m2)
+  local base = num(r.horizon) or Route.PLAN_MAX_MINUTES
+  local need = math.ceil(math.max(num(m1) or 0, num(m2) or 0) - 1e-9)
+  local cap = type(r.steer) == "table" and num(r.steer.horizonMinutes) or num(r.horizonMax) or Route.PLAN_MAX_MINUTES
+  return math.min(math.max(cap, base), math.max(base, need))
 end
 
 -- The travel of an order of stops (a list of stops) from `from`, in minutes:
@@ -4897,9 +4925,10 @@ end
 -- (between positions lo and hi, which grows as stops go in), after what it
 -- needs: its quest's earlier stops, a group's pick-ups before its
 -- objectives, a follow-up after the hand-in that opens it. Returns the new
--- seq and the minutes added, or nil when it can't go in.
+-- seq and the minutes added, or nil when it can't go in. anyCross: as if
+-- CROSS_MAX were not there (why a unit did not go in, Route.Select's verdicts).
 local function differ(x, y) return (x ~= nil and y ~= nil and x ~= y) and 1 or 0 end
-local function insertUnit(ctx, seq, u, lo, hi, here)
+local function insertUnit(ctx, seq, u, lo, hi, here, anyCross)
   local t = {}
   for i, x in ipairs(seq) do t[i] = x end
   local added = u.extraMinutes or 0
@@ -4915,7 +4944,7 @@ local function insertUnit(ctx, seq, u, lo, hi, here)
     -- CROSS_MAX: the continent before and after each position, and the
     -- crossings the route has (a stop on no known continent changes nothing).
     local side, before, after, crossings = sideOf(s), {}, {}, 0
-    if side then
+    if side and not anyCross then
       local cur = sideOf(here)
       for k = 1, #t + 1 do
         before[k] = cur
@@ -4932,7 +4961,7 @@ local function insertUnit(ctx, seq, u, lo, hi, here)
     local bestK, bestD
     for k = low, hi do
       local ok = true
-      if side then
+      if side and not anyCross then
         local delta = differ(before[k], side) + differ(side, after[k]) - differ(before[k], after[k])
         ok = delta <= 0 or crossings + delta <= Route.CROSS_MAX
       end
@@ -4974,12 +5003,12 @@ end
 
 -- Puts a unit (or several of one area) in the route: into its area when the
 -- route goes there, else as a new area at the end. Returns { seq, added,
--- n (stops added) } or nil.
-local function insertAt(ctx, route, list, lo, hi)
+-- n (stops added) } or nil. anyCross: as insertUnit's.
+local function insertAt(ctx, route, list, lo, hi, anyCross)
   local seq, added = route.seq, 0
   for _, u in ipairs(list) do
     local before = #seq
-    local nseq, a = insertUnit(ctx, seq, u, lo, hi, route.here)
+    local nseq, a = insertUnit(ctx, seq, u, lo, hi, route.here, anyCross)
     if not nseq then return nil end
     hi = hi + (#nseq - before)
     seq, added = nseq, added + a
@@ -4991,12 +5020,12 @@ end
 -- where its first stop adds the least travel, or at the end, whichever
 -- costs less in all; with `atEnd` (the last plan's areas, in their order),
 -- at the end only. area: the area the units go into (a zone batch's, new:
--- Route.Select), their first one's when not given.
-local function tryUnits(ctx, route, list, atEnd, area)
+-- Route.Select), their first one's when not given; anyCross: as insertUnit's.
+local function tryUnits(ctx, route, list, atEnd, area, anyCross)
   area = area or list[1].area
   local lo, hi = areaRange(route, area)
   if lo then
-    local seq, added = insertAt(ctx, route, list, lo, hi)
+    local seq, added = insertAt(ctx, route, list, lo, hi, anyCross)
     if not seq then return nil end
     return { seq = seq, added = added, n = #seq - #route.seq, area = area, units = list }
   end
@@ -5014,12 +5043,12 @@ local function tryUnits(ctx, route, list, atEnd, area)
     start = start + route.areas[b + 1].n
   end
   local endAt = #route.seq + 1
-  local seq, added = insertAt(ctx, route, list, endAt, endAt)
+  local seq, added = insertAt(ctx, route, list, endAt, endAt, anyCross)
   local at = #route.areas + 1
   if bestB then
     local s0 = 1
     for i = 1, bestB do s0 = s0 + route.areas[i].n end
-    local seq2, added2 = insertAt(ctx, route, list, s0, s0)
+    local seq2, added2 = insertAt(ctx, route, list, s0, s0, anyCross)
     if seq2 and (not seq or added2 < added) then seq, added, at = seq2, added2, bestB + 1 end
   end
   if not seq then return nil end
@@ -6539,6 +6568,37 @@ function Route.Select(stops, here, opts)
     end
   end
   if split > 0 then fill() end
+  -- A quest the fill's last round never weighed because it goes in nowhere
+  -- (choices: tryUnits gave nothing): does it go in with CROSS_MAX out of
+  -- the way? Then the crossings kept it out, "both" when its own stops lie
+  -- on both sides of the sea (they go into one place of the order together:
+  -- there and back for it alone). Else something else did ("order": a
+  -- follow-up opened by a hand-in across the sea from it, its own area
+  -- already in the route before that hand-in). Asked here, while the order
+  -- is the one it was tried on. noPlace[q] = { why, kind }.
+  local noPlace = {}
+  do
+    local allowed = allowedNow()
+    for _, u in ipairs(units) do
+      local never = not u.chosen and not u.blocked and allowed(u)
+      for q in pairs(u.qs) do if verdicts[q] or verdictOff[q] then never = false end end
+      if never then
+        local e = { why = "order" }
+        if tryUnits(ctx, route, { u }, nil, nil, true) then
+          local first, both
+          for _, s in ipairs(u.stops) do
+            local side = sideOf(s)
+            if side and first and side ~= first then both = true end
+            first = first or side
+          end
+          e = { why = "crossings", kind = both and "both" or nil }
+        end
+        for q in pairs(u.qs) do noPlace[q] = e end
+        yield()
+      end
+    end
+    yield()
+  end
   -- The on-the-way pass: green quests the option leaves to the on-the-way
   -- rule (Route.GREEN_FLOORS), easy elite and group quests, and dungeon
   -- quests (Route.ELITE_EASY_BELOW), quests in the log above the level
@@ -6973,7 +7033,7 @@ function Route.Select(stops, here, opts)
           if u.noValue then e = { why = "none" }
           elseif not finalOk(u) then e = { why = "split" }
           elseif u.after and not inSeqNow[u.after] then e = { why = "opener" }
-          else e = { why = "crossings" } end
+          else e = noPlace[q] or { why = "order" } end
         end
         left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar),
           n = e.n, quests = e.quests, trip = e.trip and table.concat(e.trip, " + ") or nil, group = g and g.group or nil,
@@ -9052,10 +9112,13 @@ function Route:RefillUnderSteer(r)
     if done ~= done0 then return end
     -- (Both by one rate, Route.OrderRate: the steps still to do from where
     -- the character stands, over the order in use's length, at its floor:
-    -- like with like.)
+    -- like with like. The length covers the order in use from here,
+    -- Route.RateLength; the fresh plan's minutes don't stretch it.)
     local here = Route.Here()
-    local keptRate = Route.PlanRate(r, num(r.horizon), here)
-    local freshRate = Route.PlanRate(fresh, num(r.horizon), here, num(r.floor))
+    local _, keptMin = Route.PlanRate(r, nil, here)
+    local length = Route.RateLength(r, keptMin)
+    local keptRate = Route.PlanRate(r, length, here)
+    local freshRate = Route.PlanRate(fresh, length, here, num(r.floor))
     local check = { fresh = freshRate, kept = keptRate, source = r.source,
       ms = floor((debugprofilestop and debugprofilestop() or GetTime() * 1000) - startedAt + 0.5) }
     if freshRate <= keptRate * (1 + Route.REFILL_MARGIN) then
@@ -9777,7 +9840,7 @@ end
 Route.VERDICT_BARS = { mobs = "ROUTE_VERDICT_MOBS", share = "ROUTE_VERDICT_SHARE", relaxed = "ROUTE_VERDICT_RELAXED", last = "ROUTE_VERDICT_LAST",
   kept = "ROUTE_VERDICT_KEPT", close = "ROUTE_VERDICT_CLOSE" }
 Route.VERDICT_PLAIN = { split = "ROUTE_VERDICT_SPLIT", near = "ROUTE_VERDICT_NEAR", opener = "ROUTE_VERDICT_OPENER", swap = "ROUTE_VERDICT_SWAP",
-  none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY" }
+  none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY", order = "ROUTE_VERDICT_ORDER" }
 function Route.VerdictText(e, texts)
   if type(e) ~= "table" then return nil end
   texts = texts or L
@@ -9795,7 +9858,9 @@ function Route.VerdictText(e, texts)
   if e.why == "room" then return string.format(texts.ROUTE_VERDICT_STOPS, rate, Route.MAX_STOPS) end
   if e.why == "group" then return string.format(texts.ROUTE_VERDICT_GROUP, rate, bar) end
   if e.why == "way" then return e.kind == "far" and texts.ROUTE_VERDICT_WAY_FAR or texts.ROUTE_VERDICT_WAY_LOW end
-  if e.why == "crossings" then return string.format(texts.ROUTE_VERDICT_CROSSINGS, Route.CROSS_MAX) end
+  if e.why == "crossings" then
+    return string.format(e.kind == "both" and texts.ROUTE_VERDICT_BOTH_SIDES or texts.ROUTE_VERDICT_CROSSINGS, Route.CROSS_MAX)
+  end
   return texts[Route.VERDICT_PLAIN[e.why] or ""]
 end
 
@@ -9828,7 +9893,10 @@ function Route.VerdictDiag(e)
       or "only on the way (green, easy elite, dungeon, rare or above the limit): near, but worth less than the plan (or no room)"
   elseif e.why == "near" then out = "only when its giver is close by"
   elseif e.why == "opener" then out = "a follow-up, its opener's hand-in is not in the plan"
-  elseif e.why == "crossings" then out = string.format("would need more than %d crossings", Route.CROSS_MAX)
+  elseif e.why == "crossings" then
+    out = string.format(e.kind == "both" and "its stops are on both sides of the sea: placed together they would need more than %d crossings"
+      or "would need more than %d crossings", Route.CROSS_MAX)
+  elseif e.why == "order" then out = "could not be placed in the plan's order"
   elseif e.why == "swap" then out = "of the last plan, replaced by a better quest"
   elseif e.why == "none" then out = "gives no experience"
   elseif e.why == "away" then out = "on another continent no known way reaches"
@@ -10361,12 +10429,15 @@ function Route:OnResult(res)
   -- Its zone changes, its travel, the experience of what it does
   -- (Route.OrderXp): refused for the first that is worse than the route's
   -- own by more than its margin, saying which. Both are rated by the one
-  -- rate too, over the plan's length at its floor (Route.OrderRate: shown).
+  -- rate too, over one length that covers both from here (Route.RateLength)
+  -- at the plan's floor (Route.OrderRate: shown).
   local travel = { ai = Route.TravelMinutes(aiSeq, from, ctx), own = Route.TravelMinutes(ownLike, from, ctx) }
   local aiZones, ownZones = zoneChanges(aiSeq, from), zoneChanges(ownLike, from)
   local xpAi, xpOwn = Route.OrderXp(aiSeq, r), Route.OrderXp(ownSeq, r)
-  local horizon = num(r.horizon) or Route.PLAN_MAX_MINUTES
-  local function rate(list) return Route.OrderRate(list, r, ctx, horizon, from, num(r.floor)) end
+  local aiMin = (Route.OrderMinutes(aiSteps, r, ctx, nil, from))
+  local ownMin = (Route.OrderMinutes(ownSteps, r, ctx, nil, from))
+  local length = Route.RateLength(r, aiMin, ownMin)
+  local function rate(list) return (Route.OrderRate(list, r, ctx, length, from, num(r.floor))) end
   local aiRate, ownRate = rate(aiSteps), rate(ownSteps)
   -- The app's same check: when it sent the route's own order back, its numbers.
   local app = type(data.xpRates) == "table" and data.xpRates or nil
@@ -10378,7 +10449,8 @@ function Route:OnResult(res)
     if appZones and num(appZones.ai) and num(appZones.own) then aiZones, ownZones = appZones.ai, appZones.own end
     if appTravel and num(appTravel.ai) and num(appTravel.own) then travel = { ai = appTravel.ai, own = appTravel.own } end
     if appXp and num(appXp.ai) and num(appXp.own) then xpAi, xpOwn = appXp.ai, appXp.own end
-    if num(app.ai) and num(app.own) then aiRate, ownRate = app.ai, app.own end
+    -- (The app sends no minutes with its rates: none are kept with them.)
+    if num(app.ai) and num(app.own) then aiRate, ownRate, aiMin, ownMin = app.ai, app.own, nil, nil end
   end
   local why
   if kept then why = (app.why == "zones" or app.why == "leftOut") and app.why or "travel"
@@ -10390,7 +10462,9 @@ function Route:OnResult(res)
   r.aiZones = { ai = aiZones, own = ownZones, refused = why == "zones" or nil }
   r.aiTravel = { ai = round1(travel.ai), own = round1(travel.own), refused = why == "travel" or nil }
   r.aiXp = { ai = xpAi, own = xpOwn, refused = why == "leftOut" or nil }
-  r.aiRates = { ai = aiRate, own = ownRate }
+  -- (With the minutes each takes from here and the length they were rated over.)
+  r.aiRates = { ai = aiRate, own = ownRate, aiMinutes = aiMin and round1(aiMin), ownMinutes = ownMin and round1(ownMin),
+    over = aiMin and ownMin and length or nil }
   if why then
     local note = { travel = "addon: AI order travels more, route's kept", zones = "addon: AI order changed zones more often, route's kept",
       leftOut = "addon: AI order leaves out too much, route's kept" }
@@ -15142,9 +15216,18 @@ function Route:Diagnostics()
     for _, e in ipairs(r.changed.dropped or {}) do parts[#parts + 1] = string.format("-%d %s (%s)", e.q, tostring(e.title), e.why) end
     d.changed = table.concat(parts, ", ")
   end
-  -- The AI's order against the route's own (Route:OnResult): rated over the
-  -- plan's length; its travel for the same stops, and its experience.
-  if r.aiRates then d.aiRates = string.format("AI %d xp/h, route %d xp/h", r.aiRates.ai or 0, r.aiRates.own or 0) end
+  -- The AI's order against the route's own (Route:OnResult): rated over one
+  -- length (Route.RateLength), with the minutes each takes (none with the
+  -- app's own rates); its travel for the same stops, and its experience.
+  local rates = r.aiRates
+  if type(rates) == "table" then
+    if num(rates.aiMinutes) and num(rates.ownMinutes) and num(rates.over) then
+      d.aiRates = string.format("AI %d xp/h (%.1f min), route %d xp/h (%.1f min), over %d min", rates.ai or 0, rates.aiMinutes,
+        rates.own or 0, rates.ownMinutes, floor(rates.over + 0.5))
+    else
+      d.aiRates = string.format("AI %d xp/h, route %d xp/h", rates.ai or 0, rates.own or 0)
+    end
+  end
   local t = r.aiTravel
   if type(t) == "table" then
     d.aiTravel = string.format("AI %.1f min, route's own %.1f min for the same stops (margin %.1f)%s", num(t.ai) or 0, num(t.own) or 0,

@@ -869,7 +869,8 @@ function wholeIn(steps, stops) {
 // stop's travel and work ("minutes") in turn, a hearthstone step jumping to
 // where it is bound; a quest's experience counts at its last stop in the
 // order, only when the order holds all of its stops, and only within the
-// horizon (the plan's length); the creatures an objective kills ("killXp")
+// horizon (the plan's length: a stop that straddles its end counts by the
+// part of its minutes, travel and work, that fits); the creatures an objective kills ("killXp")
 // at that objective, doubled as far as the rested pool ("rested") goes (as
 // Route.OrderMinutes); and the minutes of the horizon the order leaves
 // unused at the floor (the addon's "check".floor, experience per minute;
@@ -890,16 +891,20 @@ export function orderRate(steps, plan, stops, flights, crossings = crossingsOf(p
   steps.forEach((st, i) => {
     const s = st.stop && stops.get(st.stop);
     if (s) {
+      const before = minutes;
       minutes += legMinutes(pos, s, flights, tr, cross) + (Number(s.minutes) || 0);
       pos = s;
+      // The part of the stop that fits in the horizon.
+      let share = 1;
+      if (horizon && minutes > horizon) share = before < horizon ? (horizon - before) / (minutes - before) : 0;
       let k = s.kind === 'objective' ? Number(s.killXp) || 0 : 0;
       if (k > 0) {
         const bonus = Math.min(k, restLeft);
         restLeft -= bonus;
         k += bonus;
-        if (!horizon || minutes <= horizon) inside += k;
+        inside += k * share;
       }
-      if (last.get(s.quest) === i && whole.has(s.quest) && (!horizon || minutes <= horizon)) inside += Number(s.xp) || 0;
+      if (last.get(s.quest) === i && whole.has(s.quest)) inside += (Number(s.xp) || 0) * share;
     } else if (st.kind === 'hearth' && plan?.hearth) {
       minutes += tr.hearthMinutes;
       if (plan.hearth.wx != null) pos = plan.hearth;

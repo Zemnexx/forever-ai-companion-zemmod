@@ -419,7 +419,7 @@ test('the AI\'s order in the game: more travel than the route\'s own for the sam
   assert.equal(en.fair.refused, false);
   assert.equal(en.fair.travel.ai, en.fair.travel.own);
   assert.equal(en.fair.rates.ai, en.fair.rates.own);
-  assert.match(en.fair.diag, /^AI \d+ xp\/h, route \d+ xp\/h$/);
+  assert.match(en.fair.diag, /^AI \d+ xp\/h \([\d.]+ min\), route \d+ xp\/h \([\d.]+ min\), over \d+ min$/);
   const es = run('esES');
   assert.match(es.notes, /El orden de la IA viajaba más \(unos \d+ min, el de la ruta \d+ para las mismas paradas\): se usa el orden de la ruta\./);
 });
@@ -485,4 +485,77 @@ test('the app: a predicted pick-up goes after the hand-in that opens it; "why" a
   assert.equal(long.steps[24].how, 'Walk.');
   assert.equal(long.steps[25].why, undefined);
   assert.equal(long.steps[25].how, undefined);
+});
+
+test('a plan cut anywhere: the addon and the app give the same rate', () => {
+  const out = json(`
+    local r = PLAN(true)
+    -- (The app is sent the minutes to one decimal: the same ones here.)
+    for _, s in pairs(r.stops) do s.minutes = math.floor((s.minutes + (s.guess or 0)) * 10 + 0.5) / 10; s.guess = nil end
+    local a = { payload = ns.Route:Payload(r), rates = {} }
+    for h = 1, r.horizon + 2 do a.rates[h] = ns.Route.PlanRate(r, h) end
+    RESULT = ns.Json.Encode(a)`, {}, WORLD30 + HUBS);
+  const plan = out.payload;
+  const stops = new Map(plan.stops.map((s) => [s.id, s]));
+  const flights = new Map(plan.flights.map((f) => [Number(f.id), f]));
+  assert.ok(out.rates.length > 10);
+  out.rates.forEach((rate, i) => assert.equal(xpPerHour(plan.localOrder, { ...plan, horizonMinutes: i + 1 }, stops, flights), rate, `over ${i + 1} min`));
+});
+
+// The orders rated over a length that covers them from where the character stands (Route.RateLength).
+const EXP2 = WORLD30 + `
+  LEVEL = 53
+  ns.Route.Speed = function() return 11, 75 end
+  GetQuestLogRewardXP = function() return nil end
+  for i = 2, 3 do OFFER(100 + i, "Hub " .. i, 1440, 50 + i * 0.5, 50, 53) end
+  OFFER(301, "Barrens A", 1413, 30, 40, 52); OFFER(302, "Barrens B", 1413, 70, 60, 52)
+`;
+test('the character rides 200 yd off while the AI answers: both rates are what the orders give from there with nothing cut, over the length stretched to them; the diagnostics say the minutes and the length', () => {
+  const out = json(`
+    FLOOR_ON()
+    ns.Core:CharData().flights[1414].known = { { id = 1 }, { id = 2 }, { id = 3 }, { id = 5 }, { id = 6 } }
+    local r = PLAN(true)
+    -- The route's own order given back from where the character stands, and what both rates are with nothing cut.
+    local function answer(id, extra)
+      r.ai = { state = "asking", id = id, t0 = GetTime() }
+      local own = {}
+      for _, st in ipairs(r.steps) do if st.stop then own[#own + 1] = { kind = st.kind, stop = st.stop } end end
+      local data = { steps = own }
+      for k, v in pairs(extra or {}) do data[k] = v end
+      ns.Route:OnResult({ id = id, ok = true, model = "Test AI", data = data })
+      return { rates = r.aiRates, diag = ns.Route:Diagnostics().aiRates }
+    end
+    local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
+    local function whole()
+      local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
+      local over = math.ceil(m - 1e-9)
+      return { minutes = m, shown = math.floor(m * 10 + 0.5) / 10, over = over, rate = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5) }
+    end
+    local a = { horizon = r.horizon, wholeSame = whole(), same = answer("ai1") }
+    GO(1440, 0.45, 0.5)
+    a.whole, a.after = whole(), answer("ai2")
+    -- The app's own rates come without minutes: none are shown.
+    a.app = answer("ai3", { xpRates = { ai = 111, own = 222, keptLocal = true, why = "travel" }, travelMinutes = { ai = 30, own = 20 } })
+    RESULT = ns.Json.Encode(a)`, {}, EXP2);
+  // From the same spot: the plan's own minutes and length.
+  assert.deepEqual(out.same.rates, { ai: out.wholeSame.rate, own: out.wholeSame.rate, aiMinutes: out.wholeSame.shown, ownMinutes: out.wholeSame.shown, over: out.horizon });
+  // Moved: past the plan's length.
+  assert.ok(out.whole.minutes > out.horizon, JSON.stringify(out));
+  const { rates, diag } = out.after;
+  assert.deepEqual(rates, { ai: out.whole.rate, own: out.whole.rate, aiMinutes: out.whole.shown, ownMinutes: out.whole.shown, over: out.horizon + 1 });
+  assert.equal(diag, `AI ${rates.ai} xp/h (${rates.aiMinutes.toFixed(1)} min), route ${rates.own} xp/h (${rates.ownMinutes.toFixed(1)} min), over ${out.horizon + 1} min`);
+  assert.equal(out.app.diag, 'AI 111 xp/h, route 222 xp/h');
+  assert.deepEqual(out.app.rates, { ai: 111, own: 222 });
+});
+
+test('Route.RateLength: the plan\'s length, stretched to the longer order, never past the steer\'s play time nor, without one, the longest plan', () => {
+  const out = json(`
+    local L = ns.Route.RateLength
+    local plan = { horizon = 87, horizonMax = 180 }
+    RESULT = ns.Json.Encode({ L(plan), L(plan, 80, 86.2), L(plan, 87, nil), L(plan, 87.01, 85), L(plan, nil, 95.5), L(plan, 170, 200),
+      L({ horizon = 50, horizonMax = 60, steer = { horizonMinutes = 60 } }, 50.4), L({ horizon = 60, horizonMax = 60, steer = { horizonMinutes = 60 } }, 61, 70),
+      -- A steer that came after the plan: its play time, over the plan's own most.
+      L({ horizon = 240, horizonMax = 180, steer = { horizonMinutes = 240 } }, 250), L({ horizon = 30, horizonMax = 180, steer = { horizonMinutes = 30 } }, 80),
+      L({ horizon = 87, horizonMax = 180, steer = { avoidZones = { "Tanaris" } } }, 88.5), L({}, 20) })`);
+  assert.deepEqual(out, [87, 87, 87, 88, 96, 180, 51, 60, 240, 30, 89, 180]);
 });

@@ -677,3 +677,34 @@ test('the outlook across the sea: a bind with no world position is not taken for
   assert.match(out.diag, /across: boat from Ratchet, about \d+ min/);
   assert.equal(out.hearth, 0);
 });
+
+test('a plan there and back, the character 200 yd on when the AI answers: both rates are what the orders give from there with nothing cut, over the length stretched to them', () => {
+  const out = json(`
+    FLOOR_ON()
+    local r = PLAN(true)
+    -- The route's own order given back from where the character stands, and what both rates are with nothing cut.
+    local function answer(id, extra)
+      r.ai = { state = "asking", id = id, t0 = GetTime() }
+      local own = {}
+      for _, st in ipairs(r.steps) do if st.stop then own[#own + 1] = { kind = st.kind, stop = st.stop } end end
+      local data = { steps = own }
+      for k, v in pairs(extra or {}) do data[k] = v end
+      ns.Route:OnResult({ id = id, ok = true, model = "Test AI", data = data })
+      return { rates = r.aiRates, diag = ns.Route:Diagnostics().aiRates }
+    end
+    local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
+    local function whole()
+      local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
+      local over = math.ceil(m - 1e-9)
+      return { minutes = m, over = over, rate = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5) }
+    end
+    local a = { horizon = r.horizon, cross = COUNT(r, "cross") }
+    GO(1413, 0.55, 0.55)
+    a.whole, a.after = whole(), answer("ai1")
+    RESULT = ns.Json.Encode(a)`, {}, SEA + THERE_AND_BACK);
+  assert.equal(out.cross, 2);
+  assert.ok(out.whole.minutes > out.horizon, JSON.stringify(out));
+  assert.equal(out.after.rates.over, out.horizon + 1);
+  assert.equal(out.after.rates.own, out.whole.rate);
+  assert.equal(out.after.rates.ai, out.whole.rate);
+});

@@ -590,3 +590,20 @@ test('one steer rule: a quest found on the way (a look) whose ender is in an avo
   assert.deepEqual(run('nil'), { added: true, t: 'Ashenvale' }, 'without the steer: added, handed in at its giver');
   assert.deepEqual(run('{ avoidZones = { "Orgrimmar" } }'), { added: false, t: false });
 });
+
+test('a plan under a steer with a play time is rated over that play time, not past it, however far the character has gone', () => {
+  const out = json(FLIGHTS + `
+    ns.Route:SetNotes("I have 30 minutes")
+    ANSWER(PLAN(true), "ai1", { horizonMinutes = 30, applied = "30 minutes." })
+    local r = PLAN(true)
+    local a = { horizon = r.horizon, max = r.horizonMax, steer = r.steer and r.steer.horizonMinutes }
+    GO(1440, 0.05, 0.05)
+    ANSWER(r, "ai2")
+    a.rates, a.diag = r.aiRates, ns.Route:Diagnostics().aiRates
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.equal(out.steer, 30);
+  assert.equal(out.max, 30);
+  assert.ok(out.rates.ownMinutes > 30, JSON.stringify(out));
+  assert.equal(out.rates.over, 30);
+  assert.match(out.diag, /, over 30 min$/);
+});

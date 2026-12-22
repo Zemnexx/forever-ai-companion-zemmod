@@ -423,3 +423,23 @@ test('one rate for "which order is better" (Route.OrderRate), the floor on: the 
   // A step done: the rest from where it was done, not charged the minutes it took.
   assert.ok(out.afterFirst > out.charged, `${out.afterFirst} against ${out.charged}`);
 });
+
+test('the stop that straddles the plan\'s length counts by the part of it that fits, creatures and quest alike: the same numbers as the app\'s (route-app.test.js)', () => {
+  const out = json(`
+    local stops = { o1 = { id = "o1", kind = "objective", q = 1, minutes = 5, killXp = 100 }, t1 = { id = "t1", kind = "turnin", q = 1, minutes = 4, guess = 1, xp = 1000 } }
+    local r = { at = { zone = "Ashenvale" }, stops = stops, rested = 30 }
+    local steps = { { kind = "objective", stop = "o1" }, { kind = "turnin", stop = "t1" } }
+    local ctx = ns.Route.TimeContext({}, 7, nil, {})
+    local a = { rates = {}, inside = {}, all = {} }
+    for i, h in ipairs({ 5, 10, 15, 19, 20, 25 }) do
+      a.rates[i] = ns.Route.OrderRate(steps, r, ctx, h)
+      a.all[i] = { ns.Route.OrderMinutes(steps, r, ctx, h) }
+      a.inside[i] = table.remove(a.all[i], 3)
+    end
+    a.none = select(3, ns.Route.OrderMinutes(steps, r, ctx))
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.rates, [780, 780, 2520, 3253, 3390, 2712]);
+  assert.deepEqual(out.inside, [65, 130, 630, 1030, 1130, 1130]);
+  for (const all of out.all) assert.deepEqual(all, [20, 1130, 130, 10], 'the minutes, the experience in all, the kills and the travel do not change');
+  assert.equal(out.none, 1130, 'no horizon: everything');
+});
