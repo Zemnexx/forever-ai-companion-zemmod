@@ -30,6 +30,7 @@ Scan.shows = {}
 Scan.how = {}     -- part -> how it was read (Diagnose)
 
 local MAX_DESC = 420
+local MAX_TIP = 480
 local MAX_SPELLS = 110
 local MAX_SEEN_SENT = 80
 
@@ -527,6 +528,64 @@ function Scan.Talents()
   return talentCache or nil
 end
 
+-- What a talent's tooltip says at a rank, its lines joined with " | " and the
+-- two sides of a line kept apart by two spaces, as a spell's tip has them
+-- (Calibrate.Numbers reads both). A classic tree only describes the
+-- rank the character has. nil when the game gives nothing.
+function Scan.TalentTip(id, rank)
+  local how = Scan.shows[id]
+  if not how then return nil end
+  if how.tab then
+    local lines = talentTip(how.tab, how.index)
+    return lines and description(lines, MAX_TIP) or nil
+  end
+  local text = traitDescription(how.entryID, rank, how.name)
+  return text and text:sub(1, MAX_TIP) or nil
+end
+
+-- A talent's description at a rank, as Scan.Talents has it for the rank the
+-- character is at, or nil where the game describes no other rank.
+function Scan.TalentDesc(id, rank)
+  local how = Scan.shows[id]
+  if not how or how.tab then return nil end
+  local text = traitDescription(how.entryID, rank, how.name)
+  return text and oneLine(text):sub(1, MAX_DESC) or nil
+end
+
+-- Whether the game calls a spell passive: true, false, or nil when it does not say.
+local function isPassive(spellID)
+  if not spellID then return nil end
+  for _, fn in ipairs({ C_Spell and C_Spell.IsSpellPassive or false, IsPassiveSpell or false }) do
+    local r = fn and results(fn, spellID)
+    if r and not Util.secret(r[1]) and type(r[1]) == "boolean" then return r[1] end
+  end
+  return nil
+end
+
+-- The ability a talent grants, for one the character has not taken yet:
+-- shaped like an entry of Scan.Spells and marked planned, with the talent's
+-- own tooltip at that rank. Its id is the spell the game names for the
+-- talent, and is left out where the game names none. nil for a passive
+-- talent: its tooltip says "Passive", or shows no cost, cast time or
+-- cooldown and the game does not call its spell an active one.
+function Scan.TalentAbility(id, rank, treeName)
+  local how = Scan.shows[id]
+  local tip = how and Scan.TalentTip(id, rank)
+  if not tip then return nil end
+  local word = type(SPELL_PASSIVE) == "string" and clean(SPELL_PASSIVE) or "Passive"
+  for line in (tip .. " | "):gmatch("(.-) | ") do
+    line = Util.trim(line)
+    if line == "Passive" or line == word then return nil end
+  end
+  local passive = isPassive(how.spellID)
+  if passive then return nil end
+  if passive == nil then
+    local n = ns.Calibrate.Numbers(tip) or {}
+    if not (n.cost or n.costPct or n.cast or n.cd or n.channeled or n.nextMelee) then return nil end
+  end
+  return { name = how.name, id = how.spellID, tab = treeName, planned = true, tip = tip }
+end
+
 -- Points per talent right now: { [id] = rank }, read without the tooltips.
 function Scan.Ranks()
   local section = safe(classicTalents, true) or safe(traitTalents, true)
@@ -657,7 +716,7 @@ local function spellEntry(name, rank, spellID, tabName, passive, lines)
       if lines[i] ~= rank then out[#out + 1] = lines[i] end
     end
     local text = table.concat(out, " | ")
-    if text ~= "" then e.tip = text:sub(1, 480) end
+    if text ~= "" then e.tip = text:sub(1, MAX_TIP) end
   end
   return e
 end

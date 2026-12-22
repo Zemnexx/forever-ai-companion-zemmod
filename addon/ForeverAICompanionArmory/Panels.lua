@@ -68,13 +68,82 @@ function Panels.Status(kind)
   return text, "muted"
 end
 
--- Levels a character may gain before a result is said to be out of date.
+-- Levels a character may gain before a result is said to be out of date, and
+-- the talent points, which come one per level.
 local STALE_LEVELS = 2
 -- The tabs whose numbers depend on the weapon in hand.
 local BY_WEAPON = { rotation = true, gear = true }
 
+-- The points per talent in the profile in use's spec, by id as text: those
+-- the game has now (now: Build.Effective), or, while the game is in another
+-- spec, those last seen in that one. nil when not known.
+local function ranksOf(now)
+  local c = ns.Store:Character()
+  if c and c.game and c.game ~= c.active then return ns.Spec.RanksSeen(c.active) end
+  if not now then return nil end
+  local out = {}
+  for id, rank in pairs(now.real) do out[tostring(id)] = rank end
+  return out
+end
+
+-- Whether the talents are others than the ones a result was made with (t:
+-- result.talents; now: Build.Effective): a talent has fewer points than it
+-- counted, or there are STALE_LEVELS more points in all. The point of one
+-- level gained is neither.
+local function talentsChanged(t, now)
+  if type(t.ranks) ~= "string" then return type(t.sig) == "string" and now.sig ~= t.sig end
+  local was, is = ns.Spec.ParseRanks(t.ranks), {}
+  local gained = 0
+  for id, rank in pairs(now.ranks) do
+    is[tostring(id)] = rank
+    gained = gained + rank
+  end
+  for id, rank in pairs(was) do
+    if (is[id] or 0) < rank then return true end
+    gained = gained - rank
+  end
+  return gained >= STALE_LEVELS
+end
+
+-- Which talents a result counted (result.talents, Advisor.Assumed): the
+-- planned points not spent yet, by name, abilities first; the unspent ones
+-- it left out; and whether the talents are others by now. Spending points
+-- as planned leaves them as they were. A result saved before this
+-- was remembered says nothing. The talents of the profile in use can only be
+-- compared while the game is in its spec.
+local MAX_PLANNED = 6
+local function talentsCounted(blocks, result, kind)
+  local t = result.talents
+  if type(t) ~= "table" then return end
+  local now = Util.safe(ns.Build.Effective)
+  local c = ns.Store:Character()
+  if now and talentsChanged(t, now) and not (c and c.game and c.game ~= c.active) then
+    add(blocks, { t = "p", text = kind == "rotation" and L.STALE_TALENTS or L.STALE_TALENTS_OTHER, color = "warn" })
+  end
+  local ranks = ranksOf(now) or {}
+  local points, abilities, others = 0, {}, {}
+  for _, p in ipairs(type(t.planned) == "table" and t.planned or {}) do
+    local left = p.to - math.max(p.from, ranks[tostring(p.id)] or 0)
+    if left > 0 then
+      points = points + left
+      local list = p.ability and abilities or others
+      list[#list + 1] = tostring(p.name)
+    end
+  end
+  if points > 0 then
+    for _, name in ipairs(others) do abilities[#abilities + 1] = name end
+    local names = table.concat(abilities, ", ", 1, math.min(#abilities, MAX_PLANNED))
+    if #abilities > MAX_PLANNED then names = string.format(L.CAL_MORE, names, #abilities - MAX_PLANNED) end
+    add(blocks, { t = "p", text = points == 1 and string.format(L.PLANNED_ONE, names) or string.format(L.PLANNED_POINTS, points, names) })
+  end
+  if (tonumber(t.uncounted) or 0) > 0 then
+    add(blocks, { t = "p", text = string.format(t.noPlan and L.UNSPENT_NO_PLAN or L.UNSPENT_NO_PLACE, t.uncounted), color = "warn" })
+  end
+end
+
 -- Why a result no longer fits the character, one line per reason: levels
--- gained since it was made, or another main-hand weapon (rotation and gear).
+-- gained since it was made, another main-hand weapon (rotation and gear), or
+-- other talents (all that were asked with them).
 local function stale(blocks, result, kind)
   local data = result.data
   if data.test then return end
@@ -87,6 +156,7 @@ local function stale(blocks, result, kind)
   if BY_WEAPON[kind] and result.weapon ~= nil and (ns.Items.EquippedId("mainHand") or 0) ~= result.weapon then
     add(blocks, { t = "p", text = L.STALE_WEAPON, color = "warn" })
   end
+  talentsCounted(blocks, result, kind)
 end
 
 -- A result made for another build than the one chosen now, or in test mode,
@@ -768,6 +838,7 @@ local CHECK_REASONS = {
   weapon = "CHECK_WHY_WEAPON", nospell = "CHECK_WHY_NOSPELL", rank = "CHECK_WHY_RANK", nonumber = "CHECK_WHY_NONUMBER",
   ambiguous = "CHECK_WHY_AMBIGUOUS", duration = "CHECK_WHY_DURATION", stat = "CHECK_WHY_STAT", negative = "CHECK_WHY_NEGATIVE",
   channel = "CHECK_WHY_CHANNEL", pertick = "CHECK_WHY_PERTICK", resource = "CHECK_WHY_RESOURCE",
+  planned = "CHECK_WHY_PLANNED",
 }
 
 local function fieldText(field)
@@ -962,6 +1033,11 @@ function Panels.Rotation()
   local result = ns.Store:Result("rotation")
   -- Without a rotation yet, what calibration measured so far.
   if not result or type(result.data) ~= "table" then
+    -- Points without a talent build to place them would not be counted.
+    local now = Util.safe(ns.Build.Effective)
+    if now and not now.plan and now.uncounted > 0 then
+      add(blocks, { t = "p", text = string.format(L.UNSPENT_FIRST, now.uncounted), color = "warn" })
+    end
     calibration(blocks)
     return blocks
   end

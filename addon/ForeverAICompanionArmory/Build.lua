@@ -3,7 +3,11 @@
 -- rules); this file compares that order with the points the character has
 -- right now, so the window always shows the next points to spend, also after
 -- the player spends some or levels up, without asking the AI again.
+-- From the same comparison come the talents an analysis works from: the
+-- points spent, plus the unspent ones where the build puts them next
+-- (Build.Effective).
 local _, ns = ...
+local Util = ns.Util
 
 local Build = {}
 ns.Build = Build
@@ -90,4 +94,79 @@ function Build.NextTalent(order, ranks, section)
   local talent = Build.Index(section)[first.id]
   if not talent or not talent.name then return nil end
   return talent.name, talent.tree
+end
+
+-- The talents an analysis works from ----------------------------------------------
+
+-- A profile's stored talent build, or nil. A test-mode build is a
+-- placeholder, not a plan to follow.
+function Build.Plan(slot)
+  local result = ns.Store:Result("talents", slot)
+  local data = result and result.data
+  if type(data) ~= "table" or data.test or type(data.order) ~= "table" or #data.order == 0 then return nil end
+  return data
+end
+
+-- Puts up to `points` points where the build has them next (Progress), under
+-- the rules the app replays a build with (talents.js there): never over a
+-- talent's maximum, enough points in its tree for its row, and what it
+-- requires at its maximum. Stops at the first point the game would refuse.
+-- Returns the ranks with those points, the points added per talent, the
+-- talents that got them in the build's order, and how many were placed.
+function Build.Place(order, ranks, section, points)
+  local talents, treePoints, now = {}, {}, {}
+  for id, rank in pairs(ranks) do now[id] = rank end
+  for i, tree in ipairs(section.trees or {}) do
+    treePoints[i] = 0
+    for _, talent in ipairs(tree.talents or {}) do
+      talents[talent.id] = { max = talent.max or 0, row = talent.row or 1, requires = talent.requires, tree = i }
+      treePoints[i] = treePoints[i] + (now[talent.id] or 0)
+    end
+  end
+  local added, ids, placed = {}, {}, 0
+  for _, p in ipairs(Build.Progress(order, ranks).next) do
+    local talent = talents[p.id]
+    if placed >= points or not talent then break end
+    local needs = talent.requires and talents[talent.requires]
+    if (now[p.id] or 0) >= talent.max
+      or treePoints[talent.tree] < (talent.row - 1) * (section.rowPoints or 5)
+      or (needs and (now[talent.requires] or 0) < needs.max) then break end
+    now[p.id] = (now[p.id] or 0) + 1
+    treePoints[talent.tree] = treePoints[talent.tree] + 1
+    if not added[p.id] then ids[#ids + 1] = p.id end
+    added[p.id] = (added[p.id] or 0) + 1
+    placed = placed + 1
+  end
+  return now, added, ids, placed
+end
+
+-- The talents a profile's analyses work from: the points the character has
+-- spent, plus the unspent ones where that profile's talent build puts them
+-- next. nil when the game gives no talents. Returns:
+--   section    the talents as read now, without descriptions (Scan.Ranks)
+--   real       { [id] = points spent }
+--   ranks      { [id] = points with the planned ones } (real without any)
+--   planned    { { id, name, from (spent), to (with the planned points) } }, in the build's order
+--   count      how many points are planned
+--   uncounted  unspent points with no place: no build, or one that places no more
+--   plan       whether the profile has a talent build
+--   sig        a fingerprint of `ranks`: the same before and after the
+--              planned points are spent as planned
+function Build.Effective(slot)
+  local real, section = ns.Scan.Ranks()
+  if not section then return nil end
+  local unspent = math.max(Util.num(section.available) or 0, 0)
+  local plan = Build.Plan(slot)
+  local out = { section = section, real = real, ranks = real, planned = {}, count = 0, plan = plan ~= nil }
+  if plan and unspent > 0 then
+    local ranks, added, ids, count = Build.Place(plan.order, real, section, unspent)
+    local index = Build.Index(section)
+    out.ranks, out.count = ranks, count
+    for i, id in ipairs(ids) do
+      out.planned[i] = { id = id, name = index[id].name, from = real[id] or 0, to = (real[id] or 0) + added[id] }
+    end
+  end
+  out.uncounted = unspent - out.count
+  out.sig = ns.Calibrate.Hash(ns.Calibrate.RankString(out.ranks))
+  return out
 end

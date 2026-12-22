@@ -17,7 +17,8 @@ const MAX_NAMED = 12;
 const key = (v) => str(v, NAME_LEN).toLowerCase();
 
 // The names of the talents the character has points in (armory_talents as
-// the addon sent it), as the game gave them, each once.
+// the addon sent it), as the game gave them, each once. Points planned but
+// not spent yet are in "rank" like the others, so those talents count too.
 export function talentNames(section) {
   const names = [];
   for (const tree of list(section?.trees)) {

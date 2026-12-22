@@ -80,6 +80,13 @@ local L = {
   OTHER_BUILD = "This was made for %s. Analyze again for the build chosen now.",
   STALE_LEVEL = "This was made at level %d and you are level %d now. Analyze again for numbers that fit your level.",
   STALE_WEAPON = "This was made with another weapon in your main hand. Analyze again for the one you have now.",
+  STALE_TALENTS = "Your talents changed since this rotation was made. Analyze again.",
+  STALE_TALENTS_OTHER = "Your talents changed since this was made. Analyze again.",
+  PLANNED_ONE = "Includes 1 point you have not spent yet: %s.",
+  PLANNED_POINTS = "Includes %d points you have not spent yet: %s.",
+  UNSPENT_NO_PLAN = "Unspent points were not counted (%d): there was no talent build to place them. Analyze the talent build first, then this again.",
+  UNSPENT_NO_PLACE = "Unspent points were not counted (%d): your talent build has no place for them right now.",
+  UNSPENT_FIRST = "You have unspent points (%d) and no talent build to place them, so they would not be counted. Analyze the talent build first.",
   NOTES = "Notes",
 
   -- The companion app, at the bottom of the window
@@ -418,6 +425,7 @@ local L = {
   CHECK_WHY_CHANNEL = "channeled in only one of the model and the tooltip",
   CHECK_WHY_PERTICK = "the tooltip does not say whether it is per tick",
   CHECK_WHY_RESOURCE = "another resource than its tooltip",
+  CHECK_WHY_PLANNED = "a talent you have not taken yet changes it",
   CHECK_WHY_OTHER = "could not be compared",
 
   -- What changed since the last rotation analysis

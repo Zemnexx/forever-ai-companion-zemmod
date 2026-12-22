@@ -101,6 +101,17 @@ local function parse(r)
   for id, rank in tostring(r or ""):gmatch("([^,:]+):(%d+)") do out[id] = tonumber(rank) end
   return out
 end
+-- Ranks as text (Calibrate.RankString) back to { ["105323"] = 1 }.
+Spec.ParseRanks = parse
+
+-- The points per talent last seen in a profile's spec, by the talent's id as
+-- text: { ["105323"] = 1 }, or nil when that spec was never seen.
+function Spec.RanksSeen(slot)
+  local c = ns.Store:Character()
+  local p = c and c.profiles[slot]
+  local fp = type(p) == "table" and p.fp
+  return type(fp) == "table" and type(fp.r) == "string" and parse(fp.r) or nil
+end
 
 -- Whether going from ranks a to ranks b changed the whole build: a rank
 -- lost, or more than a point or two gained.

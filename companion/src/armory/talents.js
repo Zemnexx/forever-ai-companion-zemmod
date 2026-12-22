@@ -136,11 +136,13 @@ export function talentsForPrompt(section) {
 }
 
 // Just the talents taken, with what they do (rotation and gear requests).
+// "planned": how many of a talent's points the player has not spent yet (the
+// addon counts unspent points where the player's talent build puts them).
 export function takenTalents(section) {
   const out = [];
   for (const tree of list(section?.trees)) {
     const taken = list(tree?.talents).filter((t) => (num(t?.rank) || 0) > 0)
-      .map((t) => ({ name: t.name, rank: `${t.rank}/${t.max}`, desc: t.desc }));
+      .map((t) => ({ name: t.name, rank: `${t.rank}/${t.max}`, ...((num(t.planned) || 0) > 0 ? { planned: num(t.planned) } : {}), desc: t.desc }));
     if (taken.length) out.push({ tree: tree.name, points: tree.points, talents: taken });
   }
   return out.length ? out : null;

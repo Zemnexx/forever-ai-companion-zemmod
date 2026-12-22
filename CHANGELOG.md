@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.30.0 (addon 1.36.1)
+
+### Changed: Armory analyses count your unspent talent points (Armory 0.12.0)
+
+On a new secondary spec with no point spent, "Analyze everything" returned a talent build with Holy Shock and then a rotation for the character without any talent, idle 52% of the time.
+
+- **A rotation, a gear plan and the Lab now work from the points you have, not only those you spent.** Unspent points are counted where your profile's talent build puts them next, in its order and under the game's rules, and never more than you have. So an analysis fits your build while leveling and at 60. The talent build itself is still made from your talents as they are.
+- **Abilities you have not learned yet are in the rotation** when a counted point grants them (Holy Shock, Seal of Command), read from the talent's own tooltip. They have no calibration until you take them, so their numbers are rougher.
+- **Each tab says what it counted:** "Includes 36 points you have not spent yet: Holy Shock, Seal of Command, ...", counting down as you spend them. Without a talent build for the profile, unspent points are left out and the tab says to analyze the talent build first.
+- **"Your talents changed since this rotation was made"** shows when a talent has fewer points than the analysis counted, or two or more points were gained since. Spending your points as planned does not show it, and neither does a single level.
+- **The app's tooltip check** no longer undoes what a counted talent changes: a cost, cast time or cooldown below its tooltip is left alone when such a talent names the ability, and listed as not compared.
+- Tested against the stand-in only. In the game it still needs a look at how a not yet learned ability's tooltip reads and at the unspent count in the secondary spec (`/armory dump`).
+
 ## 2.29.0 (addon 1.36.1)
 
 ### Added: a profile per talent spec in the Armory (Armory 0.11.0)

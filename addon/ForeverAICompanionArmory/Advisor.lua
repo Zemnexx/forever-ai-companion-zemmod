@@ -10,6 +10,9 @@
 --             combat numbers, talents, gear effects, the buffs seen on the
 --             character with their spell ids, and the game client's build
 --   discover  all of the above
+-- Every kind but the talent build works from the points spent plus the unspent
+-- ones where the profile's talent build puts them next (Build.Effective);
+-- those, and the abilities they grant, are marked "planned".
 -- Rotations and interactions also carry what calibration measured of how
 -- this character's abilities scale (Calibrate.lua), once there is something.
 -- What the AI is told to do with it is written in the app, not here.
@@ -52,12 +55,99 @@ function Advisor.Auras()
   return ok and type(section) == "table" and section or {}
 end
 
+-- The talents an analysis works from, shaped as Scan.Talents gives them. e:
+-- what Build.Effective says, or nil. A talent with planned points has them
+-- in its "rank" and says how many they are in "planned", and is described at
+-- that rank where the game does; the points per tree, "spent" and "available"
+-- follow. Without planned points: Scan.Talents as it is.
+function Advisor.Talents(e)
+  local full = ns.Scan.Talents()
+  if not full or not e then return full end
+  -- The full read is kept between changes; it must be of the same moment as e.
+  local ranks = {}
+  for _, tree in ipairs(full.trees) do
+    for _, talent in ipairs(tree.talents) do ranks[talent.id] = talent.rank end
+  end
+  local text = ns.Calibrate.RankString
+  if full.available ~= e.section.available or text(ranks) ~= text(e.real) then
+    ns.Scan.Changed("talents")
+    full = ns.Scan.Talents()
+  end
+  if not full or e.count == 0 then return full end
+  local planned = {}
+  for _, p in ipairs(e.planned) do planned[p.id] = p end
+  local out = {}
+  for k, v in pairs(full) do out[k] = v end
+  out.trees, out.planned = {}, e.count
+  out.spent, out.available = (full.spent or 0) + e.count, math.max((full.available or 0) - e.count, 0)
+  for i, tree in ipairs(full.trees) do
+    local copy = {}
+    for k, v in pairs(tree) do copy[k] = v end
+    copy.talents = {}
+    for j, talent in ipairs(tree.talents) do
+      local p = planned[talent.id]
+      if p then
+        local t = {}
+        for k, v in pairs(talent) do t[k] = v end
+        t.rank, t.planned = p.to, p.to - p.from
+        t.desc = ns.Scan.TalentDesc(talent.id, p.to) or (p.to >= talent.max and talent.descMax) or talent.desc
+        if t.descMax == t.desc then t.descMax = nil end
+        copy.points = (copy.points or 0) + t.planned
+        talent = t
+      end
+      copy.talents[j] = talent
+    end
+    out.trees[i] = copy
+  end
+  return out
+end
+
+-- The spellbook with the abilities the planned points grant after it, each
+-- marked "planned" (Scan.TalentAbility); an ability the character already
+-- knows is not repeated. A failure leaves only that ability out.
+function Advisor.SpellsWith(e)
+  local spells = ns.Scan.Spells()
+  if type(spells) ~= "table" or not e or e.count == 0 then return spells end
+  local out, known = {}, {}
+  for i, spell in ipairs(spells) do
+    out[i] = spell
+    known[spell.name:lower()] = true
+    if spell.id then known[spell.id] = true end
+  end
+  local index = ns.Build.Index(e.section)
+  for _, p in ipairs(e.planned) do
+    if p.from == 0 then
+      local ok, ability = pcall(ns.Scan.TalentAbility, p.id, p.to, index[p.id] and index[p.id].tree)
+      if ok and ability then
+        p.ability = true
+        if not known[ability.name:lower()] and not (ability.id and known[ability.id]) then out[#out + 1] = ability end
+      end
+    end
+  end
+  return out
+end
+
+-- What a result remembers of the talents it was asked with: their
+-- fingerprint and their ranks as text (the planned points included, what the
+-- tabs compare with the talents now), the planned ones, and the unspent points that had no place
+-- (noPlan: because the profile had no talent build).
+function Advisor.Assumed(e)
+  if not e then return nil end
+  local planned = {}
+  for i, p in ipairs(e.planned) do planned[i] = { id = p.id, name = p.name, from = p.from, to = p.to, ability = p.ability } end
+  return {
+    sig = e.sig, ranks = ns.Calibrate.RankString(e.ranks), planned = #planned > 0 and planned or nil,
+    uncounted = e.uncounted > 0 and e.uncounted or nil, noPlan = not e.plan or nil,
+  }
+end
+
 -- The spellbook for a rotation: each ability with the numbers of its tooltip
 -- as the addon reads them ("parsed", Calibrate.Numbers), which the app checks
 -- the AI's model against, so the app never reads a tooltip its own way. The
 -- spellbook itself is not changed, and a failure only leaves numbers out.
-function Advisor.Spells()
-  local spells = ns.Scan.Spells()
+-- e: as Advisor.SpellsWith takes it.
+function Advisor.Spells(e)
+  local spells = Advisor.SpellsWith(e)
   if type(spells) ~= "table" then return spells end
   local out = {}
   for i, spell in ipairs(spells) do
@@ -85,6 +175,8 @@ function Advisor.Finds()
   return ok and type(section) == "table" and section or nil
 end
 
+-- sections(e): e is what Build.Effective says of the profile that asks. The
+-- talent build itself is asked with the talents as they are.
 local REQUESTS = {
   talents = {
     only = with("gear"), timeout = WAIT,
@@ -94,13 +186,13 @@ local REQUESTS = {
   gear = {
     only = with("gear", "emptySlots", "inventory", "bank", "professions", "reputations", "lockouts", "auctionPrices"), timeout = WAIT,
     -- The character's gold is in the main addon's "character" section already.
-    sections = function() return { talents = ns.Scan.Talents(), seen = ns.Scan.Seen(), auction_finds = Advisor.Finds() } end,
+    sections = function(e) return { talents = Advisor.Talents(e), seen = ns.Scan.Seen(), auction_finds = Advisor.Finds() } end,
   },
   rotation = {
     only = with("gear", "buffs", "pet"), timeout = WAIT,
-    sections = function()
+    sections = function(e)
       return {
-        talents = ns.Scan.Talents(), spells = Advisor.Spells(), combat = ns.Scan.Combat(), scaling = Advisor.Scaling(),
+        talents = Advisor.Talents(e), spells = Advisor.Spells(e), combat = ns.Scan.Combat(), scaling = Advisor.Scaling(),
         auras = Advisor.Auras(), client = Advisor.Client(),
       }
     end,
@@ -108,9 +200,9 @@ local REQUESTS = {
   },
   discover = {
     only = with("gear", "inventory", "bank", "buffs", "pet"), timeout = WAIT,
-    sections = function()
+    sections = function(e)
       return {
-        talents = ns.Scan.Talents(), spells = ns.Scan.Spells(), combat = ns.Scan.Combat(), seen = ns.Scan.Seen(),
+        talents = Advisor.Talents(e), spells = Advisor.SpellsWith(e), combat = ns.Scan.Combat(), seen = ns.Scan.Seen(),
         scaling = Advisor.Scaling(),
       }
     end,
@@ -168,13 +260,17 @@ function Advisor:Ask(kind)
   local profile = ns.Store:Profile(slot)
   if not profile.spec or profile.spec == "" then return false, L.PICK_SPEC end
 
-  local sections = spec.sections()
+  -- The points spent and the planned ones; a failure there leaves the talents as they are.
+  local effective = kind ~= "talents" and Util.safe(ns.Build.Effective, slot) or nil
+  local sections = spec.sections(effective)
   if spec.needs == "talents" and not sections.talents then return false, L.NO_TALENT_DATA end
   if spec.needs == "spells" and not sections.spells then return false, L.NO_SPELL_DATA end
 
   local started = time()
-  -- The weapon in hand now: a result for another one is said to be out of date.
-  ns.Store:SetAsking(kind, { state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0 }, slot)
+  -- The weapon in hand and the talents counted: a result for others is said to be out of date.
+  ns.Store:SetAsking(kind, {
+    state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0, talents = Advisor.Assumed(effective),
+  }, slot)
   local input = { spec = profile.spec, goal = profile.goal, role = profile.role, notes = profile.notes }
   -- The gear plan stays away from what the player left out (dungeons, raids or questing).
   if kind == "gear" then input.without = ns.Store:GearWithout() end
@@ -262,7 +358,7 @@ function Advisor:OnResult(result)
     return
   end
   if result.ok and type(result.data) == "table" then
-    ns.Store:SaveResult(kind, result, asking and asking.weapon, slot)
+    ns.Store:SaveResult(kind, result, asking and asking.weapon, slot, asking and asking.talents)
     ns.Store:SetAsking(kind, nil, slot)
     if kind == "gear" and mine then
       ns.Items.Forget()

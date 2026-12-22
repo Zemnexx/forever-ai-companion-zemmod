@@ -279,7 +279,7 @@ function Store:SetAoe(on)
   if c then c.aoe = on and true or nil end
 end
 
--- A result: { data, at, model, tokens, text, profile, weapon }.
+-- A result: { data, at, model, tokens, text, profile, weapon, talents }.
 function Store:Result(kind, slot)
   local c = self:Char(slot)
   return c and c.results[kind] or nil
@@ -289,7 +289,8 @@ end
 -- nil to take the one equipped now. Kept so the tab can tell when the
 -- rotation or the gear plan was made for another weapon. slot: the profile
 -- that asked (an answer can arrive after a switch), else the one in use.
-function Store:SaveResult(kind, result, weapon, slot)
+-- talents: the talents it was asked with (Advisor.Assumed), nil when not known.
+function Store:SaveResult(kind, result, weapon, slot, talents)
   local c = self:Char(slot)
   if not c then return end
   local p = self:Profile(slot)
@@ -297,6 +298,7 @@ function Store:SaveResult(kind, result, weapon, slot)
   c.results[kind] = {
     data = result.data, text = result.text, model = result.model, tokens = result.tokens,
     at = time(), profile = { spec = p.spec, goal = p.goal, role = p.role }, weapon = weapon,
+    talents = talents,
   }
 end
 

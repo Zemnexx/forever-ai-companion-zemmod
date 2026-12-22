@@ -198,9 +198,10 @@ export function carryOver(model, kept) {
 // what kind of fight the model's own is (the other kind is simulated too).
 // kept: what the last analysis of this character kept (store.js): its
 // winning rotations are made sure of among the candidates (carryOver).
-// tooltips: { spells: armory_spells, combat: armory_combat }: the model is
-// checked against the character's tooltips first (tooltips.js) and what
-// disagrees is corrected, so everything after runs on the tooltips' numbers.
+// tooltips: { spells: armory_spells, combat: armory_combat, talents:
+// armory_talents }: the model is checked against the character's tooltips
+// first (tooltips.js) and what disagrees is corrected, so everything after
+// runs on the tooltips' numbers.
 export function runModel(rawModel, { iterations = 300, seed = 1, weights = true, tank = false, defense = null, goal = 'leveling', kept = null, tooltips = null } = {}) {
   const { model, problems, fatal } = normalizeModel(rawModel);
   if (fatal) return { model, problems, fatal: true };

@@ -116,6 +116,22 @@ function spellOf(ab, index) {
   return { reason: named.length > 1 ? 'rank' : 'nospell' };
 }
 
+// Whether a talent with points planned but not spent yet speaks of an
+// ability: its tooltip does not have what that talent changes in it. An
+// ability's own talent is not one that changes it.
+function plannedFor(talents) {
+  const planned = [];
+  for (const tree of list(talents?.trees)) {
+    for (const t of list(tree?.talents)) {
+      if ((num(t?.planned) || 0) > 0) planned.push({ name: nameKey(t.name), text: str(t.desc, 1000).toLowerCase() });
+    }
+  }
+  return (name) => {
+    const key = nameKey(name);
+    return !!key && planned.some((t) => t.name !== key && t.text.includes(key));
+  };
+}
+
 // The character's stats now, as the simulator multiplies them.
 function statsOf(combat) {
   const c = isObj(combat) ? combat : {};
@@ -164,7 +180,10 @@ function choose(candidates) {
 
 /**
  * Checks a normalized model against the tooltips, and corrects it in place.
- * game: { spells: armory_spells (with "parsed"), combat: armory_combat }.
+ * game: { spells: armory_spells (with "parsed"), combat: armory_combat,
+ * talents: armory_talents, for the planned points }. A cost, cast time or
+ * cooldown below its tooltip's is left alone when a planned talent names the
+ * ability: the tooltip will only show it once the point is spent.
  * only(ability, spell): when given, the abilities it refuses are skipped.
  * Returns null when no spell carries numbers (an older addon), else
  * { checked, of, corrected: [{ ability, id, spellId, rank, field, model,
@@ -176,6 +195,7 @@ export function checkTooltips(model, game, { only = null } = {}) {
   const index = spellIndex(game?.spells);
   if (!index.any) return null;
   const st = statsOf(game?.combat);
+  const planned = plannedFor(game?.talents);
   const resource = model.player?.resource?.type || 'none';
   const out = { checked: 0, of: 0, corrected: [], unchecked: [], matched: {} };
   for (const ab of model.abilities) {
@@ -195,6 +215,12 @@ export function checkTooltips(model, game, { only = null } = {}) {
     let compared = false;
     const corrected = (field, before, after) => {
       out.corrected.push({ ability: name, id: ab.id, spellId: spell.id ?? undefined, rank: spell.rank, field, model: before, game: after });
+    };
+
+    const sooner = (field, mine, tips) => {
+      if (mine >= tips || !planned(spell.name)) return false;
+      unchecked(field, 'planned');
+      return true;
     };
 
     const heal = ab.type === 'heal' || model.kind === 'healing';
@@ -285,7 +311,7 @@ export function checkTooltips(model, game, { only = null } = {}) {
       if (tip.res !== resource) unchecked('cost', 'resource');
       else {
         compared = true;
-        if (!near(ab.cost, tip.cost)) {
+        if (!near(ab.cost, tip.cost) && !sooner('cost', ab.cost, tip.cost)) {
           corrected('cost', round(ab.cost, 1), tip.cost);
           ab.cost = tip.cost;
         }
@@ -308,7 +334,7 @@ export function checkTooltips(model, game, { only = null } = {}) {
       }
     } else if (tip.cast !== undefined && !ab.nextSwing) {
       compared = true;
-      if (!nearTime(ab.castTime, tip.cast)) {
+      if (!nearTime(ab.castTime, tip.cast) && !sooner('castTime', ab.castTime, tip.cast)) {
         corrected('castTime', round(ab.castTime, 2), tip.cast);
         ab.castTime = tip.cast;
       }
@@ -318,7 +344,7 @@ export function checkTooltips(model, game, { only = null } = {}) {
     // proof that there is none).
     if (tip.cd !== undefined) {
       compared = true;
-      if (!nearTime(ab.cooldown, tip.cd)) {
+      if (!nearTime(ab.cooldown, tip.cd) && !sooner('cooldown', ab.cooldown, tip.cd)) {
         corrected('cooldown', round(ab.cooldown, 1), tip.cd);
         ab.cooldown = tip.cd;
       }
@@ -348,13 +374,14 @@ export function clientOf(ctx) {
 }
 
 // A short fingerprint of the talents taken (id and rank of each), to tell
-// whether two analyses were made with the same ones.
+// whether two analyses were made with the same ones. Points planned but not
+// spent are marked: spending them changes tooltips by itself.
 export function talentsKey(armoryTalents) {
   const taken = [];
   for (const tree of list(armoryTalents?.trees)) {
     for (const t of list(tree?.talents)) {
       const rank = num(t?.rank);
-      if (t?.id != null && rank > 0) taken.push(`${t.id}:${rank}`);
+      if (t?.id != null && rank > 0) taken.push(`${t.id}:${rank}${num(t.planned) > 0 ? `+${num(t.planned)}` : ''}`);
     }
   }
   if (!taken.length) return null;
@@ -400,7 +427,7 @@ export function changesSince(kept, ctx) {
     } catch {
       model = null;
     }
-    const check = model ? checkTooltips(model, { spells: ctx?.armory_spells, combat: ctx?.armory_combat }, {
+    const check = model ? checkTooltips(model, { spells: ctx?.armory_spells, combat: ctx?.armory_combat, talents: ctx?.armory_talents }, {
       only: (ab, spell) => {
         const was = rec.spells[ab.id];
         return isObj(was) && num(was.id) === spell.id && String(was.rank ?? '') === String(spell.rank ?? '');

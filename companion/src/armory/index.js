@@ -258,7 +258,7 @@ const handlers = {
     const talents = talentNames(ctx.armory_talents);
     const shape = { spells: ctx.armory_spells, auras: list(ctx.armory_auras), talents, character: ctx.character };
     // The tooltips' numbers the model is checked and corrected against.
-    const tooltips = { spells: ctx.armory_spells, combat: ctx.armory_combat };
+    const tooltips = { spells: ctx.armory_spells, combat: ctx.armory_combat, talents: ctx.armory_talents };
     // A tank's rotations are ranked by threat, and survival is estimated with
     // the defensive numbers the game gave (never the AI's).
     const tank = profile.role === 'tank';

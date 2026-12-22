@@ -63,10 +63,8 @@ function Core.WatchPoints()
   if before == nil or available <= before then return end
   if points.loginAt and now() - points.loginAt < SETTLE then return end
   -- The build of the spec the game is in (a profile picked by hand may be another).
-  local result = ns.Store:Result("talents", ns.Spec.GameSlot())
-  local data = result and result.data
-  -- A test-mode build is a placeholder, not a plan to follow.
-  if type(data) ~= "table" or data.test or type(data.order) ~= "table" then return end
+  local data = ns.Build.Plan(ns.Spec.GameSlot())
+  if not data then return end
   local name, tree = ns.Build.NextTalent(data.order, ranks, section)
   if not name then return end
   Util.chat(tree and string.format(L.NUDGE, name, tree) or string.format(L.NUDGE_NO_TREE, name))
