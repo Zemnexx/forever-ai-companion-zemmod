@@ -105,6 +105,10 @@ This fork is Windows only, doesn't publish to CurseForge and doesn't build on Gi
 - **After a scripted edit of several files, read the diff.** One was once applied to some files and not others.
 - **A fact about the live client:** `C_TaxiMap.GetTaxiNodesForMap` always reports `isUndiscovered` false on Forever; only the state from `GetAllTaxiNodes` (2 means undiscovered) tells known flight points from unknown ones.
 
+## Hand-off of 2026-12-22
+
+`docs/HANDOFF.md` holds where the work stood when the last session ended, for this repository and the Armory's: versions and branch heads, what is waiting on the owner, the owner's decisions, the quest route in one page, how to read `/ia datos`, and the tooling a new container has to rebuild. Read it after this file. Strike what is settled, and delete it with this section once it is no use.
+
 ## Open items handed over on 2026-12-04
 
 From the session that worked on `main` until then. Remove an item when it is settled.
