@@ -94,6 +94,8 @@ export const DEFAULTS = {
   signals: 500,
   pollMs: 1000,
   keepAnswers: 30,
+  // Per AI call. A chat question may take two (providers.askChat), and the
+  // addon waits 400 s for both (Core.lua PENDING_TIMEOUT).
   timeoutMs: 180000,
 
   // Let the AI search the web when it needs to (Claude, Codex).

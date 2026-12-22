@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.30.0 (addon 1.36.1)
+## 2.30.0 (addon 1.36.2)
 
 ### Changed: Armory analyses count your unspent talent points (Armory 0.12.0)
 
@@ -21,7 +21,16 @@ The owner asked which quest items they no longer needed, and the answer was "[..
 - **The limit is 8,000 now.** Only tokens actually written are paid for, so a short answer costs what it did. A `config.json` that still holds the old 2,000 gets the new default.
 - **An answer cut off before it wrote anything is asked once more** with double the room, and the tokens of both calls are shown. If that one is empty too, the chat says "The answer ran out of room before it started. Ask again, or narrow the question." in place of a bare "[...]". An answer cut off after some text is shown as before, with "[...]" at its end.
 - The Armory and the quest route are not changed: they have their own limits and handle a cut-off answer themselves.
-- Not changed, and worth knowing: the game stops waiting for an answer after 150 seconds (`PENDING_TIMEOUT` in the main addon), while the app allows 180 seconds a call. A slow first call plus the second one can pass that, and the answer then only shows with the next question.
+
+### Changed (addon 1.36.2): the game waits 400 seconds for a chat answer
+
+The game gave up on a chat answer after 150 seconds, while the app allows 180 seconds for a call to the AI and may now make two. A slow answer then only showed with the next question.
+
+- **The wait is 400 seconds** (`PENDING_TIMEOUT`). Giving up the invisible voice for the session follows the same wait, so a slow but good answer no longer switches the voice off.
+- **The mailbox timers reach the end of the wait.** Where the game does not hear the app's bells, a mailbox was opened at 240 seconds and next at 480, so an answer after 240 would still have been missed. They now run to 390 seconds, also for a question sent again after 45 seconds. A question that waits the whole time opens about 10 of the session's 50 mailboxes (5 to 7 before); a quick answer costs what it did.
+- **"No signal from the companion app... is it open on your PC?"** no longer shows after 30 seconds of waiting when the app has been seen running. It still shows when the app's state is not known.
+- With the app closed, a question now takes 400 seconds to fail in place of 150; the status line says so within seconds, as before.
+- Tested against the stand-in only.
 
 ## 2.29.0 (addon 1.36.1)
 

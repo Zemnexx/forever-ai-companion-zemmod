@@ -802,6 +802,25 @@ test('chat header shows whether the app is open, ready, and why not', () => {
   assert.equal(tip, 'App status unknown');
 });
 
+test('a long wait: with the app seen running the header does not ask whether it is open', () => {
+  const out = runLua(`
+    START()
+    ns.Personas:Set("fizzi")
+    ns.UI:Show()
+    ns.Chats:AddMessage(ns.Chats:Current(), { id = "1", question = "Hi", status = "pending", t = time() - 200 })
+    local function check() NOW = NOW + 2; ns.Live:CheckApp(); ns.UI:RefreshStatusBar(); return ns.Live:AppState() .. ":" .. ns.UI.channel.textValue end
+    PLAYING = { ok = true, st = true, beat1 = true }; check()
+    PLAYING.beat1, PLAYING.beat2 = nil, true
+    local ready = check()
+    ns.Live.app.state = "unknown"
+    ns.UI:RefreshStatusBar()
+    RESULT = ready .. "#" .. ns.UI.channel.textValue
+  `, {}, ALL_FILES, STATUS_UI);
+  const [ready, unknown] = out.split('#');
+  assert.match(ready, /^ready:Fizzi/);
+  assert.match(unknown, /^No signal from the companion app/);
+});
+
 // --- macOS: sound files are checked a moment later ------------------------------
 // WoW for Mac says PlaySoundFile will play any file that exists, empty or not;
 // only C_Sound.IsPlaying a moment later tells them apart. Trusting the first
@@ -936,14 +955,45 @@ test('no answer at all through the voice: the question fails and the voice is gi
     local chat = ns.Chats:Current()
     local entry = chat.messages[#chat.messages]
     entry.t = time() - 46; ns.Core:HasPending(); UNTIL_IDLE()
-    entry.t = time() - 151; ns.Core:HasPending()
-    local given = entry.status .. "#" .. tostring(ns.Voice.broken)
+    entry.t = time() - 390; ns.Core:HasPending()  -- the app may ask the AI twice, 180 s each
+    local waiting = entry.status .. "#" .. tostring(ns.Voice.broken)
+    entry.t = time() - 401; ns.Core:HasPending()
+    local given = waiting .. "#" .. entry.status .. "#" .. tostring(ns.Voice.broken)
     -- The answer still arrives later: it is shown, and the voice is back.
     ns.Core:ApplyInbox({ answers = { { id = entry.id, ok = true, answer = "Hola, aventurera." } } })
     RESULT = given .. "#" .. entry.status .. "#" .. tostring(entry.answer) .. "#" .. tostring(ns.Voice.broken)
   `, {}, ALL_FILES, VOICE_ON);
-  assert.equal(out, 'error#true#done#Hola, aventurera.#nil');
+  assert.equal(out, 'pending#nil#error#true#done#Hola, aventurera.#nil');
 });
+
+// The timers that open mailboxes have to reach as far as the wait itself: a
+// game that does not hear the bells gets its answer from them alone.
+for (const [how, bellsMissed, resent, mailboxes] of [
+  ['bells not heard', true, false, [8, 20, 40, 76, 120, 180, 240, 300, 340, 390]],
+  ['bells not heard, sent again after 45 s', true, true, [8, 20, 40, 54, 66, 86, 122, 166, 226, 286, 346, 386]],
+  ['bells listened for', false, false, [90, 240, 340, 390]],
+]) {
+  test(`a slow chat answer: mailboxes are opened up to the end of the 400 s wait (${how})`, () => {
+    const out = runLua(`
+      time = function() return 1700000000 + math.floor(NOW) end
+      PlaySoundFile = function(file) return file:find("ok%.wav$") ~= nil end
+      START()
+      ns.db.bellsMissed = ${bellsMissed} or nil
+      local opened = {}
+      local started = NOW
+      ns.Live.LoadNextSlot = function() opened[#opened + 1] = NOW - started end
+      ns.Chats:AddMessage(ns.Chats:Current(), { id = "1", question = "¿Hola?", status = "pending", t = time() })
+      ns.Live:OnSent()
+      for s = 2, 1000, 2 do
+        NOW = started + s
+        if ${resent} and s == 46 then ns.Live:OnSent() end
+        ns.Live:Tick()
+      end
+      RESULT = table.concat(opened, ",")
+    `, {}, ALL_FILES, RECORD_TEXT + PRELUDE_DRIVE);
+    assert.deepEqual(out.split(',').map(Number), mailboxes);
+  });
+}
 
 // --- Asking in combat ----------------------------------------------------------------
 const IN_COMBAT = RECORD_TEXT + PRELUDE_DRIVE + `
@@ -1111,7 +1161,7 @@ test('a slow question is sent again as text only: never a recording, never openi
     ns.Chats:AddMessage(chat, voiceQ)
     ns.Core:HasPending(); UNTIL_IDLE()
     r[#r + 1] = tostring(#reqs == before)
-    voiceQ.t = time() - 151; ns.Core:HasPending()
+    voiceQ.t = time() - 401; ns.Core:HasPending()
     r[#r + 1] = voiceQ.status .. "," .. tostring(ns.Voice.broken)
     RESULT = table.concat(r, "#")
   `, {}, COMBAT_FILES, VOICE_ON);

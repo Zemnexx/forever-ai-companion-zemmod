@@ -1778,7 +1778,7 @@ function UI:RefreshStatusBar()
     fill(self.dot, C[line[1]])
     local color = line[1] == "bad" and "|cffff6060" or line[1] == "warn" and "|cffffc040" or "|cffaaaaaa"
     self.channel:SetText(color .. L[line[2]] .. "|r")
-  elseif waitingLong then
+  elseif waitingLong and ns.Live:AppState() ~= "ready" then -- (seen running: the AI is only slow)
     fill(self.dot, C.warn)
     self.channel:SetText(L.NO_SIGNAL)
   elseif ns.Voice and ns.Voice:Find() and not ns.Voice.broken then

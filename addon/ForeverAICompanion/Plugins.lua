@@ -35,7 +35,7 @@ local Plugins = {}
 ns.Plugins = Plugins
 
 Plugins.VERSION = 1
-local DEFAULT_TIMEOUT = 300  -- seconds: an analysis takes longer than a chat answer
+local DEFAULT_TIMEOUT = 300  -- seconds, for a request that does not say how long it waits
 local MAX_TIMEOUT = 1800
 local KEEP_LATE = 3600       -- how long an answer that arrives after the timeout is still delivered
 local LISTEN_LATE = 900      -- ...and how long the bell is still listened for after it (Live:Tick)

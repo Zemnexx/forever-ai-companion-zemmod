@@ -24,9 +24,12 @@ Live.SIGNALS = 500
 local TICK = 2
 local SIG_PATH = "Interface\\AddOns\\ForeverAICompanion\\sig\\%03d.wav"
 local OK_PATH = "Interface\\AddOns\\ForeverAICompanion\\sig\\ok.wav"
--- Seconds after sending at which a slot is loaded anyway.
-local SCHEDULE_NO_SOUND = { 8, 20, 40, 75, 120, 240 } -- sound disabled: no signals
-local SCHEDULE_SAFETY = { 90, 240 }                   -- signals on: only as a safety net
+-- Seconds after sending at which a slot is loaded anyway. A chat question is
+-- waited for 400 s (Core.lua PENDING_TIMEOUT), so the last ones come just
+-- before that: 390, and 340 for a question sent again after 45 s, which
+-- starts these over.
+local SCHEDULE_NO_SOUND = { 8, 20, 40, 75, 120, 180, 240, 300, 340, 390 } -- sound disabled: no signals
+local SCHEDULE_SAFETY = { 90, 240, 340, 390 }                             -- signals on: only as a safety net
 -- A plugin's request (Plugins.lua) takes minutes to answer: open fewer
 -- mailboxes while waiting, as each can be opened once per session.
 local SCHEDULE_SLOW_NO_SOUND = { 45, 90, 150, 240, 360, 540 }

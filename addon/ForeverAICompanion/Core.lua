@@ -6,7 +6,10 @@ ns.Core = Core
 
 local HISTORY_TURNS_SENT = 6      -- earlier Q&A of the same chat sent along
 local HISTORY_ANSWER_CHARS = 600
-local PENDING_TIMEOUT = 150       -- seconds
+-- Seconds to wait for a chat answer. The app may ask the AI twice (providers.js
+-- askChat), up to 180 s each (config.js timeoutMs), plus sending and pickup.
+-- The timers in Live.lua (SCHEDULE_NO_SOUND, SCHEDULE_SAFETY) must cover it.
+local PENDING_TIMEOUT = 400
 
 local function chat(msg)
   print("|cff66ccffForever AI:|r " .. msg)
