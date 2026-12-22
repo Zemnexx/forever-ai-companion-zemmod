@@ -10,7 +10,7 @@ This repository is public. Nothing personal about the owner belongs in this file
 
 1. Read `CLAUDE.md` in both repositories: this one (`Zemnexx/forever-ai-companion-zemmod`) and the Armory's (`Zemnexx/forever-ai-companion-armory`, private).
 2. Check out the working branches. A cloud session starts on `main`, or on a `claude/...` branch the platform names. The owner's rule is `armory-addon` here and `work-branch` in the Armory, whatever the session was told.
-3. Confirm the state in section 2 (`git log -1` on each branch, `git status`).
+3. Confirm the state in section 2 (`git log -3` on each branch, `git status`, and `git log main..armory-addon` to see what `main` lacks: it is fast-forwarded only when the owner asks).
 4. Install what the checks need: `cd companion && npm ci`, `npm ci` in the Armory, and `apt-get install -y lua5.1` for `luac5.1 -p`.
 5. Run the tests before touching anything, so a failure is known to be old: `cd companion && npm test` (867 run, 863 pass, 4 skipped, 0 fail; about six minutes), and `npm test` in the Armory (178 pass; its round trip needs this repository checked out next to it).
 
@@ -23,8 +23,8 @@ Nothing was in progress at the hand-off: no uncommitted work, no agent running, 
 | App | 2.29.0 |
 | Main addon | 1.36.1 |
 | Armory addon | 0.11.0 |
-| This repository | `armory-addon` and `main` both at `0fc1483` |
-| Armory repository | `work-branch` and `main` both at `42cdd2f` |
+| This repository | Code at `0fc1483` on `armory-addon` and `main`. Only this hand-off was committed after it, on `armory-addon` |
+| Armory repository | Code at `42cdd2f` on `work-branch` and `main`. Only its hand-off was committed after it, on `work-branch` |
 | Last test build sent | `ForeverAICompanion-2.29.0-test-0fc1483.zip`, exe SHA-256 `9db323469c2ae6b3a8246cf020c8aae2aef1f7b0f4f887b138f3af1dbbca1c37` |
 | Live client | WoW Forever 1.60.1, build 71542, interface 16001, enUS |
 
