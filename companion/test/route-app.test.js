@@ -360,7 +360,7 @@ test('the route has its own output limit and patience, for each provider; the ch
   assert.equal(cfg.codex.maxTokens, undefined, 'Codex has no output limit to set');
   assert.equal(cfg.timeoutMs, DEFAULTS.route.timeoutMs);
   assert.equal(cfg.webSearch, false);
-  assert.equal(chat.anthropic.maxTokens, 2000, 'the chat\'s limit is unchanged');
+  assert.equal(chat.anthropic.maxTokens, 8000, 'the chat\'s limit is unchanged');
   assert.equal(chat.timeoutMs, 180000);
   // A route limit saved in config.json wins only when larger: an older,
   // smaller one (the 16,000 and 240 s of app 2.13.0) gives way to the default.

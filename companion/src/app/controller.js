@@ -13,7 +13,7 @@ import {
 import { ARMORY_EFFORTS, armoryModel, armoryPatch } from '../armory/index.js';
 import { knowledgeReadme, micCsSource, sampleContext } from '../assets.js';
 import { buildMessages, buildSystem, cleanAnswer, loadKnowledge, plainAnswer } from '../prompt.js';
-import { ask, canSearch } from '../providers.js';
+import { askChat, canSearch } from '../providers.js';
 import { startWatcher } from '../watcher.js';
 import { authStatus, findClaudeCode, openInstall, openLogin } from '../claude-code.js';
 import {
@@ -461,7 +461,7 @@ export function createController({ log = () => {}, onUpdateAvailable = () => {} 
       const req = { id: 'test', question: t('testQuestion'), context: sampleContext(), history: [] };
       const started = Date.now();
       const system = buildSystem(loadKnowledge(), 'fizzi', { canSearch: canSearch(cfg), client: req.context?.client, ...(guide ? { guide } : {}) });
-      const { text, model } = await ask(cfg, system, buildMessages(req), req);
+      const { text, model } = await askChat(cfg, system, buildMessages(req), req);
       return { text: plainAnswer(cleanAnswer(text)), model, seconds: ((Date.now() - started) / 1000).toFixed(1) };
     },
 

@@ -52,7 +52,9 @@ export const DEFAULTS = {
   anthropic: {
     model: 'claude-opus-5-5',
     effort: 'low',
-    maxTokens: 2000,
+    // The chat's output limit. The model's thinking counts against it, so too
+    // small a one can be used up before any text is written (providers.askChat).
+    maxTokens: 8000,
     apiKey: null, // null = use ANTHROPIC_API_KEY
     fallbacks: true,
   },
@@ -129,6 +131,10 @@ export const DEFAULTS = {
   closeAction: 'ask',
 };
 
+// The chat's limit up to app 2.30.0, also in the config.example.json of that
+// time: a config.json that still holds it gets the current default instead.
+const OLD_CHAT_MAX_TOKENS = 2000;
+
 function merge(base, over) {
   if (!over || typeof over !== 'object' || Array.isArray(over)) return over ?? base;
   const out = { ...base };
@@ -197,6 +203,9 @@ export function loadConfig(file = configFile()) {
     try { writeConfig(file, sealSecrets(saved)); } catch { /* left as is; retried on the next start */ }
   }
   const cfg = applyPreset(merge(DEFAULTS, user));
+  if (Number(cfg.anthropic?.maxTokens) === OLD_CHAT_MAX_TOKENS) {
+    cfg.anthropic = { ...cfg.anthropic, maxTokens: DEFAULTS.anthropic.maxTokens };
+  }
   if (envVar('WOW_DIR')) cfg.wowDir = envVar('WOW_DIR');
   if (envVar('PROVIDER')) cfg.provider = envVar('PROVIDER');
   return cfg;

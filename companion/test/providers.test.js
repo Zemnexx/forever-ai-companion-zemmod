@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LONG_ANSWER_TOKENS, ask, askClaudeApi, claudeCodeEnv } from '../src/providers.js';
+import { LONG_ANSWER_TOKENS, ask, askChat, askClaudeApi, claudeCodeEnv } from '../src/providers.js';
 import { runInLang } from '../src/i18n.js';
-import { DEFAULTS, loadConfig } from '../src/config.js';
+import { handleRequest } from '../src/watcher.js';
+import { DEFAULTS, loadConfig, saveConfig, wowPaths } from '../src/config.js';
 import { armoryConfig, armoryPatch, lookupConfig } from '../src/armory/index.js';
 
 // A stand-in for the Anthropic SDK: the same error classes the provider
@@ -140,7 +141,7 @@ test('Claude Code is told a long answer\'s limit, and nothing for a chat questio
 
 test('the Armory\'s room for an answer: 64000 by default, and saving its settings never stores a limit', () => {
   assert.equal(DEFAULTS.armory.maxTokens, 64000);
-  assert.equal(DEFAULTS.anthropic.maxTokens, 2000, 'the chat keeps its own');
+  assert.equal(DEFAULTS.anthropic.maxTokens, 8000, 'the chat keeps its own');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faic-limit-'));
   const file = path.join(dir, 'config.json');
   // What the app's Armory settings write: how thorough and the model, no limit.
@@ -151,4 +152,129 @@ test('the Armory\'s room for an answer: 64000 by default, and saving its setting
   assert.equal(cfg.armory.maxTokens, 64000, 'a saved file without it gets the new default');
   assert.equal(armoryConfig(cfg).anthropic.maxTokens, 64000);
   assert.equal(armoryConfig(cfg).anthropic.effort, 'medium');
+});
+
+// The chat (askChat) --------------------------------------------------------------
+
+// askChat over the stand-in SDK, as the app runs it over the real one.
+const chat = (sdk, cfg) => askChat(cfg, 'system', messages, {}, { askImpl: (c, s, m) => askClaudeApi(sdk.Anthropic, c, s, m) });
+const NO_ROOM = 'The answer ran out of room before it started. Ask again, or narrow the question.';
+// All of the limit went on thinking: no text block at all.
+const thoughtOnly = () => message('', 'max_tokens', { content: [{ type: 'thinking', thinking: '', signature: 'x' }] });
+
+test('chat: an answer cut off before any text is asked for once more with double the room, and both calls are counted', async () => {
+  for (const empty of [thoughtOnly(), message(' \n', 'max_tokens')]) {
+    const sdk = fakeSdk(empty, message('Go to the Deadmines.'));
+    const out = await chat(sdk, claudeCfg(4000));
+    assert.deepEqual(out, { text: 'Go to the Deadmines.', model: 'claude-opus-5-5', usage: { input: 30, cached: 10, output: 14 } });
+    assert.deepEqual(sdk.calls.map((c) => c.body.max_tokens), [4000, 8000]);
+    assert.deepEqual({ ...sdk.calls[1].body, max_tokens: 4000 }, sdk.calls[0].body, 'the same question otherwise');
+  }
+  // From the default limit: as much as fits below a long answer, so not streamed.
+  const sdk = fakeSdk(thoughtOnly(), message('Go.'));
+  await chat(sdk, claudeCfg(DEFAULTS.anthropic.maxTokens));
+  assert.deepEqual(sdk.calls.map((c) => [c.how, c.body.max_tokens]), [['create', 8000], ['create', LONG_ANSWER_TOKENS - 1]]);
+  // A second answer that is cut off but has text is shown as any other.
+  const cut = await chat(fakeSdk(thoughtOnly(), message('Go to the', 'max_tokens')), claudeCfg(4000));
+  assert.equal(cut.text, 'Go to the [...]');
+  assert.deepEqual(cut.usage, { input: 30, cached: 10, output: 14 });
+});
+
+test('chat: cut off twice before any text, the player gets a plain message in their language', async () => {
+  const sdk = fakeSdk(thoughtOnly());
+  const out = await runInLang('en', () => chat(sdk, claudeCfg(8000)));
+  assert.equal(sdk.calls.length, 2);
+  assert.equal(out.text, NO_ROOM);
+  assert.deepEqual(out.usage, { input: 30, cached: 10, output: 14 });
+  const es = await runInLang('es', () => chat(fakeSdk(thoughtOnly()), claudeCfg(8000)));
+  assert.match(es.text, /^La respuesta se quedó sin espacio antes de empezar\./);
+  // A limit set by hand with no room to double below a long answer: one call.
+  const large = fakeSdk(thoughtOnly());
+  assert.equal((await runInLang('en', () => chat(large, claudeCfg(32000)))).text, NO_ROOM);
+  assert.equal(large.calls.length, 1);
+});
+
+test('chat: a normal answer, one cut off with text, and an error are one call, as before', async () => {
+  const normal = fakeSdk(message('Go to the Deadmines.'));
+  assert.deepEqual(await chat(normal, claudeCfg(8000)), { text: 'Go to the Deadmines.', model: 'claude-opus-5-5', usage: { input: 15, cached: 5, output: 7 } });
+  assert.equal(normal.calls.length, 1);
+  const cut = fakeSdk(message('Go to the', 'max_tokens'));
+  const out = await chat(cut, claudeCfg(8000));
+  assert.equal(out.text, 'Go to the [...]');
+  assert.equal(out.truncated, true);
+  assert.deepEqual(out.usage, { input: 15, cached: 5, output: 7 });
+  assert.equal(cut.calls.length, 1);
+  const refused = fakeSdk(message('', 'refusal'));
+  await assert.rejects(runInLang('en', () => chat(refused, claudeCfg(8000))), /declined to answer/);
+  assert.equal(refused.calls.length, 1);
+});
+
+test('the Armory and the route ask without the chat\'s second try: an empty cut-off answer reaches them as it was', async () => {
+  const sdk = fakeSdk(thoughtOnly());
+  const out = await askClaudeApi(sdk.Anthropic, claudeCfg(8000), 'system', messages);
+  assert.equal(out.text, ' [...]');
+  assert.equal(out.truncated, true);
+  assert.equal(sdk.calls.length, 1);
+  // What they call by default is ask(), never the chat's askChat().
+  for (const file of ['../src/armory/index.js', '../src/route.js']) {
+    assert.doesNotMatch(fs.readFileSync(new URL(file, import.meta.url), 'utf8'), /askChat/);
+  }
+});
+
+test('OpenAI-compatible chat: no text before the server\'s limit is said plainly, in one call; the route still sees the cut-off error', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return new Response(JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }), { status: 200 });
+  });
+  const cfg = { ...DEFAULTS, provider: 'openai', timeoutMs: 1000, openai: { ...DEFAULTS.openai, apiKey: 'k' } };
+  await runInLang('en', async () => {
+    await assert.rejects(askChat(cfg, 'system', messages, {}), { message: NO_ROOM });
+    assert.equal(calls, 1);
+    await assert.rejects(ask(cfg, 'system', messages, {}), (e) => e.truncated === true && /returned no text/.test(e.message));
+  });
+});
+
+test('a question from the game goes through the second try, and both calls\' tokens reach the game', async (t) => {
+  const wow = fs.mkdtempSync(path.join(os.tmpdir(), 'faic-room-'));
+  t.after(() => fs.rmSync(wow, { recursive: true, force: true }));
+  const cfg = { ...claudeCfg(8000, { apiKey: 'k' }), wowDir: wow, slots: 2, signals: 3 };
+  const paths = wowPaths(wow);
+  fs.mkdirSync(paths.sigDir, { recursive: true });
+  for (let i = 1; i <= cfg.slots; i++) fs.mkdirSync(paths.slotDir(i), { recursive: true });
+  // The real SDK over a stand-in for the network.
+  const limits = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    limits.push(JSON.parse(init.body).max_tokens);
+    const body = { id: 'm', type: 'message', role: 'assistant', ...(limits.length === 1 ? thoughtOnly() : message('Go to the Deadmines.')) };
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const state = { nextSig: 1, answers: [], processed: [] };
+  const answer = await handleRequest({ id: 'q1', question: 'Where?', sig: 1, lang: 'enUS' }, { cfg, paths, state, system: 'system', save: () => {} });
+  assert.deepEqual(limits, [8000, LONG_ANSWER_TOKENS - 1]);
+  assert.equal(answer.ok, true);
+  assert.equal(answer.answer, 'Go to the Deadmines.');
+  assert.deepEqual(answer.tokens, { i: 30, c: 10, o: 14 });
+  assert.match(fs.readFileSync(path.join(paths.slotDir(1), 'Inbox.lua'), 'utf8'), /Go to the Deadmines\./);
+});
+
+test('the chat\'s limit: 8000 by default, and the old default of 2000 saved in config.json gives way to it', (t) => {
+  assert.equal(DEFAULTS.anthropic.maxTokens, 8000);
+  assert.ok(DEFAULTS.anthropic.maxTokens < LONG_ANSWER_TOKENS, 'not streamed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'faic-chat-limit-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'config.json');
+  const limit = (saved) => {
+    fs.writeFileSync(file, JSON.stringify(saved));
+    return loadConfig(file).anthropic.maxTokens;
+  };
+  assert.equal(limit({}), 8000);
+  assert.equal(limit({ preset: 'claude', anthropic: { maxTokens: 2000 } }), 8000);
+  assert.equal(limit({ anthropic: { maxTokens: 3000 } }), 3000, 'any other value is the player\'s choice');
+  assert.equal(limit({ anthropic: { maxTokens: 12000 } }), 12000);
+  // Saving another setting stores no limit.
+  fs.writeFileSync(file, '{}');
+  saveConfig({ closeAction: 'tray' }, file);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { closeAction: 'tray' });
+  assert.equal(DEFAULTS.anthropic.maxTokens, 8000, 'the defaults themselves are untouched');
 });

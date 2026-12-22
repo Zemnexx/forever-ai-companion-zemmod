@@ -99,6 +99,7 @@ const MESSAGES = {
     pickCodex: 'Find codex.exe (the Codex program)',
     codexPickInvalid: 'That file is not Codex. Choose codex.exe (or codex.cmd if you installed it with npm).',
     emptyAnswer: '(empty answer)',
+    chatNoRoom: 'The answer ran out of room before it started. Ask again, or narrow the question.',
     // Plugins (other addons asking through this one) and the Armory.
     unknownPlugin: 'This version of the companion app has no "{name}" plugin. Update the app.',
     pluginResend: 'Some of the data had to be sent again: ask once more.',
@@ -215,6 +216,7 @@ const MESSAGES = {
     pickCodex: 'Busca codex.exe (el programa Codex)',
     codexPickInvalid: 'Ese archivo no es Codex. Elige codex.exe (o codex.cmd si lo instalaste con npm).',
     emptyAnswer: '(respuesta vacía)',
+    chatNoRoom: 'La respuesta se quedó sin espacio antes de empezar. Vuelve a preguntar o haz una pregunta más concreta.',
     unknownPlugin: 'Esta versión de la app compañera no tiene el plugin "{name}". Actualiza la app.',
     pluginResend: 'Hubo que volver a enviar parte de los datos: pídelo otra vez.',
     armoryUnknownKind: 'Esta app no conoce la petición "{kind}" de Forever AI Armory. Actualiza la app.',

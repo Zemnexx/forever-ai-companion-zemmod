@@ -64,6 +64,9 @@ export function anthropicWebTools(model) {
 // asks for exactly this many). Below it (every chat question) nothing changes.
 export const LONG_ANSWER_TOKENS = 16000;
 
+// Put after the text of an answer the output limit cut off (Claude API).
+const CUT_MARK = ' [...]';
+
 async function anthropic(cfg, system, messages) {
   const { default: Anthropic } = await import('@anthropic-ai/sdk');
   return askClaudeApi(Anthropic, cfg, system, messages);
@@ -131,7 +134,7 @@ export async function askClaudeApi(Anthropic, cfg, system, messages) {
   // Cut off by the output limit: the chat shows it with "[...]", and the
   // Armory and the route are told (truncated is only there when true).
   const truncated = response.stop_reason === 'max_tokens';
-  if (truncated) text += ' [...]';
+  if (truncated) text += CUT_MARK;
   return { text, model: response.model, usage, ...(truncated ? { truncated } : {}) };
 }
 
@@ -402,4 +405,38 @@ export async function ask(cfg, system, messages, req) {
   const fn = PROVIDERS[cfg.provider];
   if (!fn) throw new Error(`Unknown provider "${cfg.provider}". Use: ${Object.keys(PROVIDERS).join(', ')}`);
   return fn(cfg, system, messages, req);
+}
+
+// Cut off by the output limit before any text was written (the model's
+// thinking used all of it).
+function cutOffEmpty({ text, truncated }) {
+  if (!truncated) return false;
+  const s = String(text ?? '');
+  return !(s.endsWith(CUT_MARK) ? s.slice(0, -CUT_MARK.length) : s).trim();
+}
+
+// A chat question: ask(), except for an answer cut off before it wrote
+// anything. The Claude API is then asked once more with double the limit
+// (below LONG_ANSWER_TOKENS, so still sent as a chat question), and both
+// calls' tokens are counted. If there is still no text, the player is told so.
+// The other providers are sent no limit for a chat question, so there is none
+// to raise. The Armory and the route use ask() and handle `truncated` themselves.
+export async function askChat(cfg, system, messages, req, { askImpl = ask } = {}) {
+  let reply;
+  try {
+    reply = await askImpl(cfg, system, messages, req);
+  } catch (e) {
+    // The OpenAI-compatible API reports the same thing as an error.
+    if (cfg.provider === 'openai' && e?.truncated) throw err('chatNoRoom');
+    throw e;
+  }
+  if (!cutOffEmpty(reply)) return reply;
+  const limit = Number(cfg.anthropic?.maxTokens) || 0;
+  const more = Math.min(limit * 2, LONG_ANSWER_TOKENS - 1);
+  if (cfg.provider === 'anthropic' && more > limit) {
+    const first = reply.usage;
+    reply = await askImpl({ ...cfg, anthropic: { ...cfg.anthropic, maxTokens: more } }, system, messages, req);
+    if (first) reply = { ...reply, usage: reply.usage ? addUsage(first, reply.usage) : first };
+  }
+  return cutOffEmpty(reply) ? { ...reply, text: t('chatNoRoom') } : reply;
 }

@@ -13,6 +13,16 @@ On a new secondary spec with no point spent, "Analyze everything" returned a tal
 - **The app's tooltip check** no longer undoes what a counted talent changes: a cost, cast time or cooldown below its tooltip is left alone when such a talent names the ability, and listed as not compared.
 - Tested against the stand-in only. In the game it still needs a look at how a not yet learned ability's tooltip reads and at the unspent count in the secondary spec (`/armory dump`).
 
+### Fixed (app, from the owner's report): a chat answer that came back as only "[...]"
+
+The owner asked which quest items they no longer needed, and the answer was "[...]" with 2,000 tokens written.
+
+- **The cause.** The chat's output limit on the Claude API was 2,000 tokens, and on the current models thinking is always on and counts against it. The whole allowance went on thinking before the first word of the answer.
+- **The limit is 8,000 now.** Only tokens actually written are paid for, so a short answer costs what it did. A `config.json` that still holds the old 2,000 gets the new default.
+- **An answer cut off before it wrote anything is asked once more** with double the room, and the tokens of both calls are shown. If that one is empty too, the chat says "The answer ran out of room before it started. Ask again, or narrow the question." in place of a bare "[...]". An answer cut off after some text is shown as before, with "[...]" at its end.
+- The Armory and the quest route are not changed: they have their own limits and handle a cut-off answer themselves.
+- Not changed, and worth knowing: the game stops waiting for an answer after 150 seconds (`PENDING_TIMEOUT` in the main addon), while the app allows 180 seconds a call. A slow first call plus the second one can pass that, and the answer then only shows with the next question.
+
 ## 2.29.0 (addon 1.36.1)
 
 ### Added: a profile per talent spec in the Armory (Armory 0.11.0)
