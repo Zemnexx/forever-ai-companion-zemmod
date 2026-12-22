@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.29.0 (addon 1.36.0)
+## 2.29.0 (addon 1.36.1)
 
 ### Added: a profile per talent spec in the Armory (Armory 0.11.0)
 
@@ -18,7 +18,19 @@ At 57 the owner's plan was 70 minutes and worth less than killing mobs, with que
 - **Every quest left out has a verdict.** The route keeps what stopped each candidate: "446 XP/min with the rides, under killing mobs (459)", "a lone quest far away", "across the sea, and the trip has only 2 of the 3 quests with work it needs", "worth it, but there is no room", and so on. The zone outlook shows it for each zone not in the plan, in place of its rate, which only counted the trip to the zone's nearest stop and so read too high. `/ia datos` has a `verdicts` list, the best rates first.
 - **One sea trip counts all its quests.** The route crossed the sea only when a single zone across had 3 quests with work, so two neighbouring zones with 2 each never counted (Tirisfal and Eastern Plaguelands, together more experience than the whole plan). Now one trip can take up to 3 zones across, weighed whole: one crossing, every ride between them, and the same bars as any other choice. It still needs 3 quests with work across, hand-ins still never pull the route across on their own, and a tour of single quests far apart still loses on its rides.
 
-Tested against a stand-in only. Seen on the live client: the spec number function exists and answers 1 in the primary spec. Not seen yet: its value in the secondary spec, which events a spec switch fires, and how the labels fit in the window's header.
+### Fixed (addon 1.36.1, from the owner's first report on 1.36.0): the last hand-in in the order comparison, and the crossings verdict
+
+The owner's plan read 39,090 XP an hour, and the line that compares the AI's order with the route's own read 34,559 for both: exactly the plan less its last hand-in (6,000 XP).
+
+- **The cause.** A plan's length is its own minutes rounded up, so it ends under a minute after the last hand-in. The comparison is made when the AI answers, from where the character stands by then, and a short ride was enough to push that hand-in past the end, where it counted for nothing. In the stand-in, 200 yd took a plan from 58,786 to 48,830.
+- **A stop that straddles the end counts for the part that fits,** its creatures and its quest alike, in the addon and in the app's same check.
+- **The compared length covers both orders from where the character stands.** It stretches to the longer of the two, never past a play time given in the notes, nor the longest plan. The same when a fresh plan under new notes is weighed against the plan in use: there the length covers the plan in use, and that rate does decide something.
+- `/ia datos`: the `aiRates` line shows the minutes each order takes and the length they were rated over ("AI 57463 xp/h (31.2 min), route 57463 xp/h (31.2 min), over 32 min").
+- **"It would need more than 2 sea crossings" is now checked, not assumed.** It was the label for any quest that went into the order nowhere. The route now tries the quest again without the crossing limit. When that works and the quest's own stops lie on both sides of the sea, it says so: "its stops are on both sides of the sea: together they would need more than 2 sea crossings" (a quest picked up on one side, worked on the other and handed in back home goes into the order as one block). When it still goes in nowhere: "it could not be placed in the plan's order".
+
+Left as it is: a plan that already fills its play time, or the three hours, has no room to stretch, so a ride can still take part of its last stop out of the rates. The app rates over the plan's length as sent, from where the plan started; its numbers are the ones shown when the AI's order is refused. A quest's stops still go into the order together.
+
+Tested against a stand-in only, where the earlier plans came out the same. Seen on the live client: the spec number function exists and answers 1 in the primary spec; with addon 1.36.0, the route crossed once for Tirisfal Glades and both Plaguelands (86 minutes, 56,111 XP, against 70 minutes and 28,175 the run before). Not seen yet: its value in the secondary spec, which events a spec switch fires, and how the labels fit in the window's header.
 
 ## 2.28.0 (addon 1.35.0)
 
