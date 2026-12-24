@@ -510,13 +510,13 @@ test('items found nowhere in the world: only the hand-in, once complete; a quest
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + ITEMS_);
   const en = run('enUS');
   assert.deepEqual(en.grain, [false, false, 1]);
-  assert.equal(en.why, 'its items are found nowhere in the world: handed in once the game says it is complete');
+  assert.equal(en.why, 'needs items you make or buy: Morrowgrain');
   assert.deepEqual(en.torches, [false, true, 1], 'the giver hands the torches over for the second');
   assert.equal(en.itemWhy, 'needs Bundle of Torches, which its giver doesn\'t hand over and you don\'t have');
-  assert.match(en.left, /1 need an item you don't have, 1 with items found nowhere in the world \(handed in once complete\)/);
+  assert.match(en.left, /1 need an item you don't have, 1 with items you make or buy \(handed in once complete\)/);
   assert.deepEqual(en.after, [true, true, 0]);
   const es = run('esES');
-  assert.match(es.left, /1 necesitan un objeto que no tienes, 1 con objetos que no están en ningún lugar del mundo \(se entregan al completarlas\)/);
+  assert.match(es.left, /1 necesitan un objeto que no tienes, 1 con objetos que fabricas o compras tú \(se entregan al completarlas\)/);
 });
 
 test('a quest abandoned stays out like a skip, "failed" when it had failed; the skipped line and its reason say so; picked up again, it comes back', () => {

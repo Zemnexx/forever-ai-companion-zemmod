@@ -486,8 +486,10 @@ test('diagnostics: /ia datos and /ia status say what the route is doing', () => 
 });
 
 test('QuestieDB still building its index right after login: the route says so instead of "without QuestieDB"', () => {
+  // (The plan waits for the index first: test/route-questie-late.test.js. Here, not at all.)
   const out = JSON.parse(runLua(`
     LONE_RULE_OFF()
+    ns.Route.QUESTIE_WAIT = 0
     START()
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ questie = r.questie, text = ns.Route:SourceText(r), order = KINDS(r) })`, {}, ROUTE_FILES, ROUTE_PRELUDE));

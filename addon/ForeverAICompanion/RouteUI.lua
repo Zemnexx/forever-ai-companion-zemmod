@@ -112,6 +112,8 @@ function RouteUI:ViewData()
   left[#left + 1] = Route.ContinentElsewhereText(r)
   left[#left + 1] = Route:ExcludedText(r)
   left[#left + 1] = Route:ProfessionLeftText(r)
+  -- Quests whose items the player makes or buys (Route.MadeLeftText).
+  left[#left + 1] = Route.MadeLeftText(r)
   -- Quests out of reach on the ground, and why (Route.OutOfReachText).
   left[#left + 1] = Route.OutOfReachText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)
@@ -169,7 +171,7 @@ function RouteUI:TrackerData()
   -- outcome for STATUS_SECONDS.
   local ai, t = r.ai, time()
   if Route.building then
-    d.status, d.planning = L.ROUTE_T_PLANNING, true
+    d.status, d.planning = Route.autoPlanning and L.ROUTE_T_PLANNING_QUESTIE or L.ROUTE_T_PLANNING, true
   elseif ai and ai.state == "asking" then
     d.status, d.planning = L.ROUTE_T_ASKING, true
   elseif ai and ai.state == "done" and r.aiAt and t - r.aiAt <= self.STATUS_SECONDS then

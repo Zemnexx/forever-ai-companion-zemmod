@@ -1364,7 +1364,8 @@ end
 -- still to do in the work zone, walked in turn (Route.WorkMinutes adds
 -- that travel to its work). A target keeps rare (only rare creatures give
 -- it), spawns (its spawn points), zones (the zones it spawns in), noSource
--- (an item found nowhere) and lvl (the lowest level of the creatures it
+-- (an item found nowhere), made (one no creature, object or vendor gives)
+-- and lvl (the lowest level of the creatures it
 -- comes from: Route.KillXp); an area, n (its spawn points).
 function Route.NeedOf(raw, counts)
   if type(raw) ~= "table" then return nil end
@@ -1380,7 +1381,8 @@ function Route.NeedOf(raw, counts)
       if i then used[i] = true end
       n.t[#n.t + 1] = { k = t.key, n = t.name, c = c, left = left, count = num(t.count), kind = t.kind, via = t.via,
         from = from, at = type(t.at) == "table" and t.at or nil, rare = t.rare or nil, spawns = num(t.spawns),
-        noSource = t.noSource or nil, lvl = num(t.level), zones = type(t.zones) == "table" and #t.zones > 0 and t.zones or nil }
+        noSource = t.noSource or nil, made = t.made or nil, lvl = num(t.level),
+        zones = type(t.zones) == "table" and #t.zones > 0 and t.zones or nil }
     end
   end
   -- The game's own counts where no target's name matched: one target left
@@ -1444,6 +1446,20 @@ function Route.NoSourceLeft(n)
     end
   end
   return any
+end
+
+-- Are all of need n's targets still to do items no creature, object or vendor gives
+-- (QuestHelp: made)? The player makes or buys them (That's Asking A Lot:
+-- Thorium Bars, Hi-Explosive Bombs): their names, or nil when one is not.
+function Route.MadeLeft(n)
+  local names = {}
+  for _, t in ipairs(type(n) == "table" and type(n.t) == "table" and n.t or {}) do
+    if not (num(t.left) and t.left <= 0) then
+      if not (t.made or t.noSource) then return nil end
+      names[#names + 1] = t.n
+    end
+  end
+  return #names > 0 and names or nil
 end
 
 -- What reading the needs found, for the diagnostics (Route:Diagnostics'
@@ -1685,6 +1701,8 @@ function Route:Build(yield)
   -- QuestHelp's rules), because their giver didn't offer them ({ [id] = record })
   -- and because the player skipped them ({ [id] = record }, Route.SkipRecord).
   local repLeft, offerLeft, skipLeft = {}, {}, {}
+  -- Quests in the log whose items the player makes or buys: { { q, title, items = names } }.
+  local madeLeft = {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
       professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by,
@@ -1801,7 +1819,10 @@ function Route:Build(yield)
     if not logOut[id].why then
       local list, _, out = self:LogQuestStops(log[id], needs[id], env, logOut[id])
       for _, s in ipairs(list) do add(s) end
-      if out.noSource then exclude("noSource", id) end
+      if out.noSource then
+        exclude("noSource", id)
+        madeLeft[#madeLeft + 1] = { q = id, title = log[id].title, items = out.made }
+      end
       if out.conflict then env.conflicts[#env.conflicts + 1] = out.conflict end
     end
   end
@@ -2007,6 +2028,7 @@ function Route:Build(yield)
   return { stops = stops, excluded = excluded, questie = help ~= nil, questieLoading = loading or nil, logQuests = logQuests,
     level = level, greenBelow = greenBelow, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats, notEasy = notEasy,
     repLeft = repLeft, offerLeft = offerLeft, skipLeft = skipLeft, gateLeft = Route.GateLeftList(gated, log),
+    madeLeft = #madeLeft > 0 and madeLeft or nil,
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil, rareLeft = rareLeft, itemLeft = itemLeft, hardRel = hardRel,
@@ -4484,15 +4506,18 @@ end
 -- hand-in (the game's waypoint once complete, else the NPC QuestieDB knows,
 -- the one nearest its work). Then what it needs, as QuestieDB and the game
 -- say: every target still to do an item found nowhere in the world
--- (Route.NoSourceLeft: Morrowgrain grows from a seed), no objective, only
--- its hand-in once the game says it is complete ("noSource"); a target
+-- (Route.NoSourceLeft: Morrowgrain grows from a seed), or one the player
+-- makes or buys (Route.MadeLeft) with no place from the game: no stop at
+-- all (kept, one with only a zone would count as work there, across the
+-- sea too), only its hand-in once the game says it is complete ("noSource",
+-- with the items' names as `made`); a target
 -- still to do that only rare creatures give (Route.RareLeft), its work only
 -- on the way ("rare", Route.Select's on-the-way pass); no target known, its
 -- work by the log's own counts (Route.LogWork). With e.speedRaw (a quest
 -- picked up after the plan), each stop's minutes, kill experience and work
 -- factor (Route.SetMinutes at e.work). out: its Route:LogQuestOut, when
 -- the caller has it. Returns the stops (none when it is left out), why it
--- is left out, and out, with noSource (its objective went for it) and
+-- is left out, and out, with noSource (its stops went for it), made and
 -- conflict (Route.ConflictText, when the game's place was not used, for
 -- its objective or a complete quest's hand-in; conflictId: that stop).
 function Route:LogQuestStops(q, n, e, out)
@@ -4533,9 +4558,12 @@ function Route:LogQuestStops(q, n, e, out)
     if q.complete and out.turnGame and placed(t) then out.conflict, out.conflictId = Route.ConflictText(t, out.turnGame, "hand-in"), t.id end
   end
   if o and type(n) == "table" then
-    if Route.NoSourceLeft(n) then
-      out.noSource = true
-      table.remove(list, 1)
+    local made = Route.MadeLeft(n)
+    if made and (Route.NoSourceLeft(n) or not placed(o)) then
+      out.noSource, out.made = true, made
+      -- (Items a container holds: planned if the game places them later, Route:PlaceFromGame.)
+      out.mayPlace = not Route.NoSourceLeft(n) or nil
+      list = {}
     else
       local rare = Route.RareLeft(n)
       if rare and not o.onWay then
@@ -8861,7 +8889,7 @@ function Route:NewPlan(built, yield, opts)
     cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, repLeft = built.repLeft or {},
     offerLeft = built.offerLeft or {}, skipLeft = built.skipLeft or {}, noWork = noWork, nearLeft = info.nearLeft or {},
-    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, outOfReach = reachLeft or {},
+    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, madeLeft = built.madeLeft or {}, outOfReach = reachLeft or {},
     groupLeft = info.groupLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
@@ -8882,6 +8910,8 @@ function Route:NewPlan(built, yield, opts)
     -- for this plan: { n, list = { { q, title, zone, gates } }, gates = { [text] = Route.gateState's } }.
     outOfReach = reachN > 0 and { n = reachN, list = reachList, gates = reachGates } or nil,
     professionSkipped = built.professionSkipped,
+    -- The quests in the log whose items the player makes or buys: { { q, title, items } } (Route.MadeLeftText).
+    madeLeft = built.madeLeft,
     chainLeftOut = #chainLeft > 0 and chainLeft or nil,
     workLeftOut = #workLeft > 0 and workLeft or nil,
     -- (horizon: the plan's length, set below; horizonMax: what it could
@@ -9039,7 +9069,7 @@ function Route:RefillUnderSteer(r)
     fresh.ai, fresh.model, fresh.aiAt, fresh.aiRates, fresh.dropped = r.ai, r.model, r.aiAt, r.aiRates, r.dropped
     fresh.aiTravel, fresh.aiXp, fresh.aiZones = r.aiTravel, r.aiXp, r.aiZones
     fresh.xpReal, fresh.waypoint, fresh.frames, fresh.planSeconds = r.xpReal, r.waypoint, r.frames, r.planSeconds
-    fresh.plannedAt = r.plannedAt
+    fresh.plannedAt, fresh.localOnly, fresh.replanned = r.plannedAt, r.localOnly, r.replanned
     if type(fresh.steerApplied) == "table" and type(r.steerApplied) == "table" then
       fresh.steerApplied.ai, fresh.steerApplied.own = r.steerApplied.ai, r.steerApplied.own
     end
@@ -9392,7 +9422,11 @@ function Route:RouteReason(r, id, rel)
   if why == "needsItem" then
     return string.format("needs %s, which its giver doesn't hand over and you don't have", tostring(lb.itemLeft and lb.itemLeft[id] or "an item"))
   end
-  if why == "noSource" then return "its items are found nowhere in the world: handed in once the game says it is complete" end
+  if why == "noSource" then
+    local items
+    for _, e in ipairs(lb.madeLeft or {}) do if e.q == id then items = e.items end end
+    return Route.MadeReason(items, en)
+  end
   if why then return why .. " (option off)" end
   -- A stop of it the ground can't reach now (Route.OutOfReach), by the gates as read for the plan.
   local reach = lb.outOfReach and lb.outOfReach[id]
@@ -9636,14 +9670,19 @@ end
 
 -- Plans again from the game (a little per frame), then asks the AI unless
 -- `localOnly`. Returns false and why when it can't start.
-function Route:Plan(localOnly)
+-- After a login or a /reload QuestieDB may not be readable yet
+-- (QuestHelp:Loading): the plan waits for it, QUESTIE_WAIT seconds out of
+-- combat at most, then goes on without it (Route:CheckQuestie plans again
+-- once it is). auto: the route asked, not the player (Route:CheckQuestie).
+Route.QUESTIE_WAIT = 20
+function Route:Plan(localOnly, auto)
   if self.building then return false, L.ROUTE_BUSY end
   if not ns.db then return false, L.PLUGIN_NOT_READY end
   -- (Asking for a plan is something done: the play time counts from here.)
-  self:MarkActive()
+  if not auto then self:MarkActive() end
   -- (A new plan supersedes a fresh one still being made under the steer.)
   if self.refilling and self.refillDriver then self.refillDriver:SetScript("OnUpdate", nil); self.refilling = false end
-  self.building = true
+  self.building, self.autoPlanning = true, auto or nil
   local startedAt = GetTime()
   local function step()
     local t = debugprofilestop and debugprofilestop() or GetTime() * 1000
@@ -9651,6 +9690,16 @@ function Route:Plan(localOnly)
   end
   -- Reading the game and QuestieDB, then the plan itself: both a little per frame.
   local co = coroutine.create(function()
+    local QH = ns.QuestHelp
+    if QH and QH.Loading and not self.questieGaveUp then
+      local waited, last = 0, GetTime()
+      while QH:Loading() do
+        if waited >= Route.QUESTIE_WAIT then self.questieGaveUp = true break end
+        coroutine.yield()
+        -- (A fight, when nothing is read, counts for half a second at most.)
+        waited, last = waited + math.min(GetTime() - last, 0.5), GetTime()
+      end
+    end
     local built = self:Build(step)
     if type(built) ~= "table" then return built end
     return self:NewPlan(built, step)
@@ -9663,7 +9712,7 @@ function Route:Plan(localOnly)
     self.frames = (self.frames or 0) + 1
     if coroutine.status(co) ~= "dead" then return end
     f:SetScript("OnUpdate", nil)
-    self.building = false
+    self.building, self.autoPlanning = false, nil
     self.lastFrames = self.frames
     self.frames = 0
     if not ok or type(r) ~= "table" then
@@ -9673,11 +9722,46 @@ function Route:Plan(localOnly)
     end
     r.frames = self.lastFrames
     r.planSeconds = math.floor((GetTime() - startedAt) * 10 + 0.5) / 10
+    r.localOnly = localOnly and true or nil
+    if auto then
+      r.replanned = auto
+      print("|cff66ccffForever AI:|r " .. L.ROUTE_QUESTIE_REPLANNED)
+    end
     -- (A plan with no steps has no order to ask the AI for.)
     if not localOnly and #r.steps > 0 then self:AskAI(r) end
     self:Changed()
   end)
   return true
+end
+
+-- From Tick: a plan in use made without QuestieDB (r.questie false: only
+-- the quests in the log, their places unknown) is made again, once a
+-- session, when QuestieDB can be read: under the looks' guards
+-- (Route:CanLook: not in combat, not in an instance), with nothing else
+-- under way, no AI request out and steps still to do. With re-sorting off
+-- the order is the player's: the plan is marked out of date instead.
+-- Without QuestieDB nothing happens. Returns whether it planned.
+function Route:CheckQuestie()
+  if self.questieReplanned or self.building or self.refilling or self.looking then return false end
+  local r = self:Current()
+  if not r or r.questie ~= false then return false end
+  if #r.steps > 0 and not self:CurrentIndex(r) then return false end
+  -- (One left "asking" by an older session counts only as long as an answer may come.)
+  if r.ai and r.ai.state == "asking" and now() - (num(r.ai.at) or 0) <= self.AI_TIMEOUT then return false end
+  local QH = ns.QuestHelp
+  if not (QH and QH.Loading and QH.Ready) or QH:Loading() then return false end
+  if self:Option("resort") and not self:CanLook() then return false end
+  if not QH:Ready() then return false end
+  self.questieReplanned = true
+  if not self:Option("resort") then
+    self:MarkStale(r, "questie")
+    self:Changed()
+    return false
+  end
+  -- (As it was asked for: the route's own order alone, or the AI's too.)
+  local ok = self:Plan(r.localOnly or (r.ai == nil and #r.steps > 0), "questie")
+  self:Changed()
+  return ok
 end
 
 -- The zone outlook as the AI gets it: the zones in code's order.
@@ -11082,7 +11166,8 @@ end
 -- The route only knows the quests it was planned with. A quest picked up that
 -- it does not pick up, a quest abandoned, or a level gained mark it out of
 -- date: it says so and offers to plan again, and keeps going meanwhile (the
--- abandoned quest's steps are marked gone). It never plans again by itself.
+-- abandoned quest's steps are marked gone). It plans again by itself only
+-- when the plan was made without QuestieDB (Route:CheckQuestie).
 
 -- reason: for a quest picked up ("accepted"), why the route leaves it out
 -- when known (Route:AddQuest), so the note can say what would include it;
@@ -11096,9 +11181,12 @@ local function markStale(r, why, detail, reason, qlevel, info)
     if type(info.reach) == "table" then r.stale.reach = info.reach end
     local pr = type(info.prof) == "table" and info.prof
     if pr then r.stale.prof = { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } end
+    if type(info.made) == "table" then r.stale.made = info.made end
     r.stale.rel = num(info.rel)
   end
 end
+
+function Route:MarkStale(r, why) markStale(r, why) end
 
 local pendingRemoval = {}
 
@@ -11134,7 +11222,8 @@ function Route:OnLogChanged(newLevel)
         if resort then joined, why, info = self:AddQuest(r, q) end
         -- No place from the game yet (it may come a moment after the quest
         -- is accepted): it joins once there is one (Route:PlaceFromGame).
-        if not joined and why == "none" then
+        -- (Or its items are the player's to make or buy, unless the game places them.)
+        if not joined and (why == "none" or (why == "noSource" and info and info.mayPlace)) then
           r.placeWait = r.placeWait or {}
           r.placeWait[id] = q.title or ("#" .. id)
         end
@@ -11650,6 +11739,8 @@ function Route:Tick()
     local onTaxi = UnitOnTaxi and safe(UnitOnTaxi, "player")
     if onTaxi then self.taxi.on = true elseif self.taxi.on then self:TaxiLanded() end
   end
+  -- A plan made without QuestieDB, which can be read now: made again.
+  self:CheckQuestie()
   if self.lookAt and t >= self.lookAt then self:StartLook() else self:CheckMoved(t) end
   -- Zone changes on the ground (crossings seen), the play time and the experience gained, the speed.
   self:WatchGround(t)
@@ -12295,7 +12386,7 @@ function Route:PlaceFromGame(r, log)
         for i = #(r.notAdded or {}), 1, -1 do if r.notAdded[i] == title then table.remove(r.notAdded, i) end end
         if r.notAdded and #r.notAdded == 0 then r.notAdded = nil end
         local st = r.stale
-        if st and st.why == "accepted" and st.detail == title and st.reason == "none" then
+        if st and st.why == "accepted" and st.detail == title and (st.reason == "none" or st.reason == "noSource") then
           r.stale = nil
           -- (Another quest picked up off the route still waits: out of date for that one.)
           local other
@@ -13389,6 +13480,35 @@ function Route.ProfessionText(e, texts)
   return string.format(texts.ROUTE_PROF_NO_RANK, tostring(e.title), tostring(e.name))
 end
 
+-- Why a quest whose items the player makes or buys is not planned, in
+-- `texts` (L by default): "needs items you make or buy: Thorium Bar, Golden
+-- Rod, Hi-Explosive Bomb and 1 more" (MADE_NAMED named, each cut to
+-- MADE_NAME_MAX bytes).
+Route.MADE_NAMED = 3
+Route.MADE_NAME_MAX = 40
+function Route.MadeReason(items, texts)
+  texts = texts or L
+  local names = {}
+  items = type(items) == "table" and items or {}
+  for i = 1, math.min(#items, Route.MADE_NAMED) do names[i] = clean(items[i], Route.MADE_NAME_MAX) or "?" end
+  local text = #names > 0 and table.concat(names, ", ") or "?"
+  if #items > #names then text = text .. " " .. string.format(texts.ROUTE_AND_MORE, #items - #names) end
+  return string.format(texts.ROUTE_WHY_NO_SOURCE, text)
+end
+
+-- "Not planned until complete: That's Asking A Lot (needs items you make
+-- or buy: ...)." (PROFESSION_KEPT quests named), or nil.
+function Route.MadeLeftText(r)
+  local list = type(r) == "table" and type(r.madeLeft) == "table" and r.madeLeft or {}
+  if #list == 0 then return nil end
+  local parts = {}
+  for i = 1, math.min(#list, Route.PROFESSION_KEPT) do
+    parts[i] = string.format("%s (%s)", tostring(list[i].title or ("#" .. tostring(list[i].q))), Route.MadeReason(list[i].items))
+  end
+  if #list > #parts then parts[#parts + 1] = string.format(L.ROUTE_AND_MORE, #list - #parts) end
+  return string.format(L.ROUTE_MADE_LEFT, table.concat(parts, "; "))
+end
+
 -- "Left out, professions: ..." or nil.
 function Route:ProfessionLeftText(r)
   r = r or self:Current()
@@ -13561,12 +13681,13 @@ function Route:StaleText(r)
     if reason == "rep" then why = Route.RepReason(s.gate)
     elseif reason == "outOfReach" then why = Route.OutOfReachReason(s.reach)
     elseif reason == "profession" then why = string.format(L.ROUTE_WHY_PROFESSION_LEFT, tostring(type(s.prof) == "table" and s.prof.name or "?"))
-    elseif reason == "noSource" then why = L.ROUTE_WHY_NO_SOURCE
+    elseif reason == "noSource" then why = Route.MadeReason(s.made)
     elseif reason == "rare" then why = L.ROUTE_WHY_RARE end
     if why then return string.format(L.ROUTE_STALE_ACCEPTED_WHY, title, why) end
     return string.format(L.ROUTE_STALE_ACCEPTED, title)
   end
   if s.why == "abandoned" then return string.format(L.ROUTE_STALE_ABANDONED, tostring(s.detail)) end
+  if s.why == "questie" then return L.ROUTE_STALE_QUESTIE end
   if s.why == "level" then return string.format(L.ROUTE_STALE_LEVEL, tonumber(s.detail) or 0) end
   return L.ROUTE_STALE
 end
@@ -13587,6 +13708,7 @@ function Route:SourceText(r)
   if ai and ai.state == "asking" then text = text .. " · " .. L.ROUTE_ASKING
   elseif ai and ai.state == "failed" then text = text .. " · " .. string.format(L.ROUTE_AI_FAILED, ai.error or "?") end
   if ai and ai.state ~= "asking" and num(ai.seconds) then text = text .. " · " .. string.format(L.ROUTE_AI_TOOK, ai.seconds) end
+  if r.replanned == "questie" then text = text .. " · " .. L.ROUTE_QUESTIE_REPLANNED_SHORT end
   if not r.questie then text = text .. " · " .. (r.questieLoading and L.ROUTE_QUESTIE_LOADING or L.ROUTE_NO_QUESTIE) end
   return text
 end
@@ -14989,7 +15111,7 @@ function Route:Diagnostics()
     source = r.source, steps = total, done = done, plannedAt = date("%Y-%m-%d %H:%M", r.plannedAt or 0),
     dropped = r.dropped, ai = r.ai and (r.ai.state .. (r.ai.error and (": " .. r.ai.error) or "")) or nil,
     stale = r.stale and (r.stale.reason and string.format("%s (%s)", tostring(r.stale.why), tostring(r.stale.reason)) or r.stale.why) or nil,
-    questieAtPlan = r.questie,
+    questieAtPlan = r.questie, replanned = r.replanned,
     resorted = r.resorted and string.format("%s %s, %d moved", date("%H:%M", r.resorted.at or 0), tostring(r.resorted.trigger), r.resorted.moved or 0) or nil,
   }
   d.resort = self:Option("resort")
@@ -15205,6 +15327,13 @@ function Route:Diagnostics()
     d.professionSkipped = {}
     for _, e in ipairs(r.professionSkipped) do
       d.professionSkipped[#d.professionSkipped + 1] = string.format("%d %s", e.q, Route.ProfessionText(e, ns.Locales and ns.Locales.en or L))
+    end
+  end
+  if type(r.madeLeft) == "table" then
+    d.madeLeft = {}
+    for i = 1, math.min(#r.madeLeft, Route.PROFESSION_KEPT) do
+      local e = r.madeLeft[i]
+      d.madeLeft[i] = string.format("%s %s: %s", tostring(e.q), tostring(e.title), Route.MadeReason(e.items, ns.Locales and ns.Locales.en or L))
     end
   end
   d.professions = self:Option("professions")

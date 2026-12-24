@@ -1743,6 +1743,26 @@ if runner then
   end)
 end
 
+-- QuestieDB is loaded before this addon (OptionalDeps) and answers at once;
+-- what is not ready after a login or a /reload is this addon's own index of
+-- it (START_DELAY seconds later, then a little per frame, never in combat).
+-- true: QuestieDB is there and its index isn't built yet; false: nothing to
+-- wait for (no QuestieDB, or its index is built). With no index and no work
+-- under way for one, asks for it once.
+function QuestHelp:Loading()
+  if index or not database() then return false end
+  if not (job or wanted or self.indexAsked) then
+    self.indexAsked = true
+    self:Refresh()
+  end
+  return true
+end
+
+-- Can the route read QuestieDB now (QuestHelp:ForRoute)?
+function QuestHelp:Ready()
+  return index ~= nil and database() ~= nil and completedSet() ~= nil
+end
+
 -- For the snapshot (Collect's "questHelp" section).
 function QuestHelp:Snapshot()
   local r = self.results
@@ -3288,7 +3308,13 @@ local function itemTarget(db, id, step, home)
   -- object drops it, no item holds it, no vendor sells it (Morrowgrain grows
   -- from a seed). (Without the item entity, or an item it doesn't know:
   -- nothing is said.)
-  if t.name and nameOf(db.item, id) and noSource(db, id) then t.noSource = true end
+  if t.name and nameOf(db.item, id) then
+    if noSource(db, id) then t.noSource = true end
+    -- No creature, object or vendor gives it: made by the player, or bought
+    -- from others (at most it comes in a container, which is no place: a
+    -- Hi-Explosive Bomb in an engineer's gift).
+    if #sources == 0 and next(list(get(db.item, id, "vendors"))) == nil then t.made = true end
+  end
   return t
 end
 
@@ -3433,7 +3459,8 @@ local function keysOf(by)
 end
 
 -- What one quest needs: { targets = { { key, name, kind, via, viaNames, at
--- = { zone, x, y }, count, spawns, rare, noSource, cut, spot, level } }, areas = {
+-- = { zone, x, y }, count, spawns, rare, noSource, made (an item no creature,
+-- object or vendor gives), cut, spot, level } }, areas = {
 -- { zone, x, y, n } } (largest first), zone, next = the next quest of its
 -- chain and nextName, pre = its prerequisites, finisher = { name, at },
 -- enders = the keys of who takes it back ({ ["n123"] = true }), endsAtGiver

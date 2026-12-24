@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.0)
+## 2.31.0 (addon 1.37.1)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,14 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Fixed (addon 1.37.1, from the owner's first plans on 1.37.0)
+
+- **A plan made before the quest database was ready.** Right after `/reload` the owner's plan had 8 steps from the quest log alone, with two flights for single old quests; planned again two minutes later from the same spot it had 40. QuestieDB itself answers at once, but the route's own index of it starts 3 seconds after login and is built a little each frame. A plan now waits for that index (20 seconds at most), and a plan in use that was made without it is planned again once, by itself, when the index is ready, with one chat line saying why. With re-sorting off, the plan is marked out of date with the reason. Without Questie nothing changes.
+- **A quest whose items you make or buy is not planned as work.** "That's Asking A Lot" (Thorium Bars, a Golden Rod, bombs and triggers) stayed in the plan as an objective with no place, 11 minutes of work, and a zone: enough to count toward a sea trip and to add a crossing or a flight. Such a quest now has no stop and no minutes until the log says it is complete, when its hand-in is planned as usual. It is listed under "Not planned until complete" with "needs items you make or buy: ...".
+- `/ia datos`: `plan.replanned` and `madeLeft`.
+- Still so, and not changed: another objective that has only a zone and no place (an item a vendor sells, a creature with no spawn points, a quest not in QuestieDB) can still add travel.
+- Tested against the stand-in only.
 
 ## 2.30.0 (addon 1.36.2)
 

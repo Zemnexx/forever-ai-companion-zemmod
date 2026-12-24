@@ -247,11 +247,11 @@ test('a quest picked up afterwards whose items are found nowhere: no objective, 
     QUESTS[5430] = QUEST_ROW("Seed Grain", 331, 30, 8001, { objectives = { nil, nil, { { 5431 } } }, finishedBy = { { 8001 } } })`);
   const en = run('enUS');
   assert.equal(en.added, false);
-  assert.equal(en.stale, 'Out of date: you picked up Seed Grain, which the route leaves out: its items are found nowhere in the world: it is handed in once the game says it is complete.');
+  assert.equal(en.stale, 'Out of date: you picked up Seed Grain, which the route leaves out: needs items you make or buy: Morrowgrain.');
   assert.equal(en.planned, false);
   assert.equal(en.excluded, 1);
   const es = run('esES');
-  assert.match(es.stale, /^Desactualizada: recogiste Seed Grain, que la ruta deja fuera: sus objetos no están en ningún sitio del mundo/);
+  assert.match(es.stale, /^Desactualizada: recogiste Seed Grain, que la ruta deja fuera: necesita objetos que fabricas o compras: Morrowgrain\.$/);
 });
 
 test('a hand-in added once the game places it (no ender in QuestieDB): worth its quest\'s experience, as its objective was, with its minutes', () => {
