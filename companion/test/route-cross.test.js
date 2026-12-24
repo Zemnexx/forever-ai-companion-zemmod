@@ -417,9 +417,8 @@ const LOCK = SEA + `
   for i, x in ipairs(stv) do ADD_QUEST(8200 + i, "Stranglethorn Job " .. i, 1434, 0.30 + i * 0.03, 0.60, false, 45); XP[8200 + i] = x end
 `;
 // The last plan as 1.20.0 made it (no crossings), then a plan again with them.
-// The plans are weighed by the one rate (Route.OrderRate), each one's
-// minutes left unused at the floor of the level, as in the game (this
-// world's own bar is off: FLOOR_OFF): every rate worked out is kept, RATES.
+// The plans are weighed by the one rate (Route.OrderRate) over the longer
+// of the two (LENGTH): every rate worked out is kept, RATES.
 const LAST_PLAN = `
   local saved = ns.Route.CROSSINGS
   ns.Route.CROSSINGS = {}
@@ -428,9 +427,9 @@ const LAST_PLAN = `
   RATES = {}
   local orderRate = ns.Route.OrderRate
   ns.Route.OrderRate = function(steps, r, ctx, length, from)
-    local v = orderRate(steps, r, ctx, length, from, (REAL_FLOOR(48, 1, 0)))
-    RATES[#RATES + 1] = v
-    return v
+    local v, m = orderRate(steps, r, ctx, length, from)
+    RATES[#RATES + 1], LENGTH = v, length
+    return v, m
   end
 `;
 
@@ -467,14 +466,14 @@ test('the whole plan is weighed: a fresh plan about 10% better does not replace 
   // one rate. (Plans of 80 minutes at most: the last plan's leave no room
   // for the crossing, so the plan that keeps them stays as it was.)
   const out = json(`ns.Route.PLAN_MAX_MINUTES = 80
-    for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.75); XP[8200 + i] = math.floor(XP[8200 + i] * 0.75) end` + LAST_PLAN + `
+    for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.6); XP[8200 + i] = math.floor(XP[8200 + i] * 0.6) end` + LAST_PLAN + `
     local a = { first = KINDS(old), oldRate = old.xpPerHour }
     local r = PLAN(true)
     a.rates, a.rate, a.cross, a.kinds = RATES, r.xpPerHour, COUNT(r, "cross"), KINDS(r)
     a.better = r.changed and r.changed.better or false
     a.changed = ns.Route.ChangedText(r) or false
     -- (The last plan itself by the one rate, as the kept one was weighed: after them in RATES.)
-    a.lastRate = ns.Route.PlanRate(old, 80)
+    a.lastRate = ns.Route.PlanRate(old, LENGTH)
     RESULT = ns.Json.Encode(a)`, {}, LOCK);
   const [fresh, kept] = out.rates;
   assert.ok(fresh > kept * 1.05 && fresh <= kept * 1.25, `${fresh} against ${kept}`);
@@ -625,7 +624,7 @@ test('the fill: a far hand-in worth a small share of the plan\'s rate is not tak
   assert.match(es.changed, /Far Report \(rinde muy poco para el camino\)/);
 });
 
-test('the fill: a plan under its least (PLAN_MIN_MINUTES) takes what passes the relaxed bar, FLOOR_RELAX of the floor (none here)', () => {
+test('the fill: a plan under its least (PLAN_MIN_MINUTES) has no bar: a far hand-in worth little goes in', () => {
   const out = json(`
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ far = r.stops.t8400 ~= nil, minutes = r.minutes })`, {}, LOW(2));
@@ -680,7 +679,7 @@ test('the outlook across the sea: a bind with no world position is not taken for
 
 test('a plan there and back, the character 200 yd on when the AI answers: both rates are what the orders give from there with nothing cut, over the length stretched to them', () => {
   const out = json(`
-    FLOOR_ON()
+    LONE_RULE_ON()
     local r = PLAN(true)
     -- The route's own order given back from where the character stands, and what both rates are with nothing cut.
     local function answer(id, extra)
@@ -696,7 +695,7 @@ test('a plan there and back, the character 200 yd on when the AI answers: both r
     local function whole()
       local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
       local over = math.ceil(m - 1e-9)
-      return { minutes = m, over = over, rate = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5) }
+      return { minutes = m, over = over, rate = math.floor(xp / over * 60 + 0.5) }
     end
     local a = { horizon = r.horizon, cross = COUNT(r, "cross") }
     GO(1413, 0.55, 0.55)

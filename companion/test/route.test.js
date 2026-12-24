@@ -374,7 +374,7 @@ test('the Route view and the tracker: what they show, opened from the window and
   assert.equal(out.viewShown, true);
   assert.equal(out.mainHidden, true);
   assert.match(out.source, /^Planned at \d\d:\d\d · local order \(by experience per minute\) · about \d+ min, about [\d,]+ XP$/);
-  assert.equal(out.leftOut, 'Left out: 1 group, 1 dungeon, 2 grey.');
+  assert.match(out.leftOut, /^Planned \d+ min, less than 45: few quests within your level limit can be planned from here\.\nLeft out: 1 group, 1 dungeon, 2 grey\.$/);
   assert.equal(out.progress, '0 of 8 steps done');
   assert.deepEqual(out.rows[0], ['Turn in', "Warsong Supplies (Kuray'bin)", 'Ashenvale (60, 50)', '400 yd', 'current']);
   assert.deepEqual(out.rows[2], ['Turn in', 'Wood for the Front (Bhaldaran)', 'Ashenvale (60, 50)', '400 yd', 'todo']);
@@ -406,7 +406,7 @@ test('Spanish: the view and the tracker in the game\'s language', () => {
     local v = ns.RouteUI:ViewData()
     RESULT = ns.Json.Encode({ left = v.leftOut, row = v.rows[1].marker, header = ns.RouteUI:TrackerData().header, dist = v.rows[1].distText })`,
   { LOCALE: 'esES' });
-  assert.equal(out.left, 'Fuera de la ruta: 1 de grupo, 1 de mazmorra, 2 grises.');
+  assert.match(out.left, /^Plan de \d+ min, menos de 45: pocas misiones dentro de tu límite de nivel se pueden planear desde aquí\.\nFuera de la ruta: 1 de grupo, 1 de mazmorra, 2 grises\.$/);
   assert.equal(out.row, 'Entregar');
   assert.equal(out.header, 'Ruta 0/8');
   assert.equal(out.dist, '400 m');
@@ -487,7 +487,7 @@ test('diagnostics: /ia datos and /ia status say what the route is doing', () => 
 
 test('QuestieDB still building its index right after login: the route says so instead of "without QuestieDB"', () => {
   const out = JSON.parse(runLua(`
-    FLOOR_OFF()
+    LONE_RULE_OFF()
     START()
     local r = PLAN(true)
     RESULT = ns.Json.Encode({ questie = r.questie, text = ns.Route:SourceText(r), order = KINDS(r) })`, {}, ROUTE_FILES, ROUTE_PRELUDE));

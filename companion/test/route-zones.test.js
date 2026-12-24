@@ -195,7 +195,7 @@ test('a complete quest handed in close to a stop kept is in the route when it gi
       { name = "Tanaris", here = true, chosen = true, order = 1, mid = 45 },
       { name = "Feralas", chosen = true, order = 2, mid = 45, travel = 2000 },
     }
-    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45, horizon = 120, minMinutes = 0, floor = 20 })
+    local kept = ns.Route.Select(stops, here, { outlook = outlook, level = 45, horizon = 120, minMinutes = 0 })
     local got = {}
     for _, k in ipairs(kept) do got[k.id] = k.block end
     RESULT = ns.Json.Encode({ got = got, d2 = math.floor(ns.Route.Distance(stops[1], stops[2])), d4 = math.floor(ns.Route.Distance(stops[1], stops[4])),

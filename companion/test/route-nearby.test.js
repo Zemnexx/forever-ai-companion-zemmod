@@ -323,7 +323,7 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
     end
     local function ids(kept) local out = {} for _, k in ipairs(kept) do out[#out + 1] = k.id end table.sort(out) return out end
     -- (The fill's bar from the first quest on, minMinutes 0: under the plan's least, PLAN_MIN_MINUTES,
-    -- the bar is only FLOOR_RELAX of the floor, none here.)
+    -- there is no bar.)
     local list = stops()
     local kept, _, info = ns.Route.Select(list, here, { level = 47, minMinutes = 0 })
     local a = { kept = ids(kept), nearPick = list[3].nearPick or false, left = info.nearLeft[3] or false, left1 = info.nearLeft[1] or false }
@@ -336,12 +336,13 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
   assert.equal(out.left.fromYou, true);
   assert.equal(out.left.d, 40);
   assert.ok(out.left.ratio < 0.5 * out.left.rate, JSON.stringify(out.left));
-  // A plan under its least with no floor takes whatever fits, as the fill does.
+  // A plan under its least takes whatever fits, as the fill does.
   assert.deepEqual(out.thin, ['o1', 'o2', 'o3', 'p1', 'p3', 't1', 't2', 't3']);
 });
 
-test('the planner, a plan short of its least with a floor: a giver close by whose work is a lone quest far away is left out for that (Route.Select\'s lone rule), and the reason says so', () => {
+test('the planner, a plan short of its least: a giver close by whose work is a lone quest far away is left out for that (Route.Select\'s lone rule), and the reason says so', () => {
   const out = json(`
+    LONE_RULE_ON()
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
     local function s(id, kind, x, y, xp, extra)
@@ -356,7 +357,7 @@ test('the planner, a plan short of its least with a floor: a giver close by whos
       s("o2", "objective", 52, 50, 900), s("t2", "turnin", 53, 50, 900),
       s("p3", "pickup", 50, 51, 4000, { outsidePool = true }), s("o3", "objective", 95, 95, 4000, work), s("t3", "turnin", 50, 51, 4000, back),
     }
-    local kept, _, info = ns.Route.Select(list, here, { level = 47, floor = 50, speed = 11 })
+    local kept, _, info = ns.Route.Select(list, here, { level = 47, speed = 11 })
     local ids = {}
     for _, k in ipairs(kept) do ids[#ids + 1] = k.id end
     table.sort(ids)
@@ -390,8 +391,8 @@ test('a quest giver right by the character whose work is across the zone is not 
   const far = run(true);
   assert.deepEqual(far.stops, [false, false, false]);
   // (Kill experience counted on both sides; the bar: 0.75 of the plan's 1,386 xp/min, FILL_SHARE.)
-  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (the plan\'s, or the floor)');
-  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (the plan\'s, or the floor)']);
+  assert.equal(far.why, 'giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (75% of the plan\'s)');
+  assert.deepEqual(far.nearby, ['p900 Next Door: giver 80 yd away, but its work isn\'t worth the time: 357 xp/min against the bar of 1040 (75% of the plan\'s)']);
 });
 
 test('on the way: a plan made in another zone gets the giver the character arrives at, once, in both languages', () => {

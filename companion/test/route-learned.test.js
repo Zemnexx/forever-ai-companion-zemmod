@@ -142,9 +142,9 @@ test('the character has moved when the fresh plan is ready: both plans are rated
     local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
     local over = math.ceil(m - 1e-9)
     a.minutes, a.over = m, over
-    a.whole = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5)
+    a.whole = math.floor(xp / over * 60 + 0.5)
     a.check = ns.Route:Current().refillCheck
-    a.freshRate = ns.Route.PlanRate(fresh, over, ns.Route.Here(), r.floor)
+    a.freshRate = ns.Route.PlanRate(fresh, over, ns.Route.Here())
     RESULT = ns.Json.Encode(a)`, {}, WORLD(1));
   assert.equal(out.refilling, true);
   assert.ok(out.minutes > out.horizon, JSON.stringify(out));

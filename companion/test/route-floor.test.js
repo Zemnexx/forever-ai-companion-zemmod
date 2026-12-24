@@ -1,7 +1,8 @@
 // What a plan is worth and how long it is (Route.lua): the creatures a
 // quest's work kills counted in its value (Route.KillXp, Route.WorkMinutes),
-// the floor every choice passes (Route.Floor: killing creatures where the
-// character stands), the plan's length between PLAN_MIN_MINUTES and
+// what killing creatures would earn (Route.Floor: for /ia datos only), the
+// bar a choice passes (FILL_SHARE of the plan's own rate, none under the
+// least), a plan never empty while a quest is there, the plan's length between PLAN_MIN_MINUTES and
 // PLAN_MAX_MINUTES, the note on a short plan, crossings for work only, the
 // hearthstone's cost, the order reworked after the fill (Route.OrOpt), the
 // last plan's quests kept only while worth it, and the looks on the way.
@@ -11,8 +12,8 @@ import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
-// (The floor on: BOOT turns it off for the other tests.)
-const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'FLOOR_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+// (The lone-quest and last-chance rules on: BOOT turns them off for the other tests.)
+const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'LONE_RULE_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
 // Level 53 at (50, 50) in Ashenvale, mounted (11 yd/s). OFFER: a quest to
@@ -151,7 +152,7 @@ test('a target several creatures give: the lowest of their QuestieDB levels, not
   assert.equal(scale.kill, 12 * 179);
 });
 
-test('the floor: the level\'s kill experience per kill minute, 0.8 more until the work factor is learned (it holds that time); the rested pool doubles it over 45 minutes', () => {
+test('what killing creatures would earn (for /ia datos only): the level\'s kill experience per kill minute, 0.8 more until the work factor is learned (it holds that time); the rested pool doubles it over 45 minutes', () => {
   const out = json(`
     local F = ns.Route.Floor
     local a, parts = F(53, 1, 0)
@@ -192,17 +193,18 @@ test('a plan\'s value counts the kills (rested: doubled as far as the pool goes)
   assert.equal(plain.kill, 2 * 8 * 310);
   assert.equal(plain.xp, plain.reward + plain.kill);
   assert.match(plain.used, new RegExp(`^\\d+ min \\(45 to 180\\), ${plain.xp} xp \\(quests ${plain.reward}, kills ${plain.kill}\\), speed 11\\.0 yd/s \\(riding 75\\)$`));
-  assert.equal(plain.floor, '431 xp/min (killing creatures where you stand)');
+  // One line, for information: worded as no bar.
+  assert.equal(plain.floor, '431 xp/min (killing creatures where you stand, for comparison only: the plan does not use it)');
   assert.ok(plain.value > (plain.reward / 2) / 5, 'the worth counts the kills');
   const rested = run(3000);
   assert.equal(rested.rested, 3000);
   assert.equal(rested.kill, plain.kill + 3000, 'the first 3,000 of kill experience doubled');
   assert.match(rested.used, /, kills \d+, rested pool 3000\), /);
-  assert.equal(rested.floor, `${Math.round(310 / 0.72 + 3000 / 45)} xp/min (killing creatures where you stand)`);
+  assert.equal(rested.floor, `${Math.round(310 / 0.72 + 3000 / 45)} xp/min (killing creatures where you stand, for comparison only: the plan does not use it)`);
   assert.ok(rested.value > plain.value);
 });
 
-test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the floor and FILL_SHARE (0.75) of the plan\'s rate; nothing passes, the plan ends; PLAN_MAX_MINUTES holds', () => {
+test('the bar: none under PLAN_MIN_MINUTES, then FILL_SHARE (0.75) of the plan\'s rate; nothing passes, the plan ends; PLAN_MAX_MINUTES holds', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
@@ -223,27 +225,28 @@ test('the bar: under PLAN_MIN_MINUTES only FLOOR_RELAX of the floor, then the fl
     local function ids(kept) local s = {} for _, k in ipairs(kept) do s[#s + 1] = k.id end table.sort(s) return table.concat(s, " ") end
     -- Quest 1: 2,000 in 10.5 minutes here (190 xp/min); quest 2: 400 for 800 yd and 5.5 minutes (about 60 xp/min).
     local a = { share = ns.Route.FILL_SHARE }
-    local _, _, i = ns.Route.Select(stops(), here, { level = 53, floor = 75 })
-    a.relaxed = ids(ns.Route.Select(stops(), here, { level = 53, floor = 75 }))
+    local _, _, i = ns.Route.Select(stops(), here, { level = 53 })
+    a.short = ids(ns.Route.Select(stops(), here, { level = 53 }))
     a.minutes = i.minutes
-    a.full = ids(ns.Route.Select(stops(), here, { level = 53, floor = 75, minMinutes = 0 }))
-    a.none = ids(ns.Route.Select(stops(), here, { level = 53, floor = 400 }))
+    a.full = ids(ns.Route.Select(stops(), here, { level = 53, minMinutes = 0 }))
+    -- (What killing creatures would earn is not read, whatever a caller sends.)
+    a.floor = ids(ns.Route.Select(stops(), here, { level = 53, floor = 400 }))
     -- PLAN_MAX_MINUTES: thirty such quests by the character fill three hours, not more.
     local many = {}
     for k = 1, 30 do local o, t = q(100 + k, 50 + k * 0.1, 50, 3000, 8); many[#many + 1] = o; many[#many + 1] = t end
     ns.Route.MAX_STOPS = 100
-    local _, _, m = ns.Route.Select(many, here, { level = 53, floor = 75 })
+    local _, _, m = ns.Route.Select(many, here, { level = 53 })
     a.max = m.minutes
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.share, 0.75);
-  assert.equal(out.relaxed, 'o1 o2 t1 t2', 'under 45 minutes: 60 xp/min passes 0.6 of the floor of 75');
+  assert.equal(out.short, 'o1 o2 t1 t2', 'under 45 minutes: 60 xp/min goes in');
   assert.ok(out.minutes < 45, String(out.minutes));
-  assert.equal(out.full, 'o1 t1', 'with the floor in full (minMinutes 0): out');
-  assert.equal(out.none, '', 'nothing passes 0.6 of a floor of 400: no plan');
+  assert.equal(out.full, 'o1 t1', 'with the bar from the first quest on (minMinutes 0): out');
+  assert.equal(out.floor, out.short);
   assert.ok(out.max <= 180 + 1e-6 && out.max > 170, String(out.max));
 });
 
-test('a plan shorter than 45 minutes says why, in the view and /ia datos, in both languages: the floor, and what the level limit leaves out', () => {
+test('a plan shorter than 45 minutes says why, in the view and /ia datos, in both languages: few quests here, and what the level limit leaves out', () => {
   const run = (locale) => json(FLIGHTS + `
     ns.Route:SetOption("levelCap", 1)
     local r = PLAN(true)
@@ -256,13 +259,13 @@ test('a plan shorter than 45 minutes says why, in the view and /ia datos, in bot
   `);
   const en = run('enUS');
   assert.ok(en.minutes < 45, String(en.minutes));
-  assert.deepEqual(en.short, { minutes: en.minutes, floor: 431, cap: 1, hard: 3, nextUp: 2, least: 45 });
+  assert.deepEqual(en.short, { minutes: en.minutes, cap: 1, hard: 3, nextUp: 2, least: 45, horizon: 180 });
   assert.equal(en.hard, 3);
-  const line = `Planned ${en.minutes} min: nothing else within your level limit beats about 431 XP/min (killing mobs here). Your limit (+1) leaves out 3 quests; 2 of them are at +2.`;
+  const line = `Planned ${en.minutes} min, less than 45: few quests within your level limit can be planned from here. Your limit (+1) leaves out 3 quests; 2 of them are at +2.`;
   assert.ok(en.view.includes(line), en.view);
   assert.equal(en.datos, line);
   const es = run('esES');
-  assert.ok(es.view.includes(`Plan de ${es.minutes} min: nada más dentro de tu límite de nivel supera unos 431 PX/min (matar criaturas aquí). Tu límite (+1) deja fuera 3 misiones; 2 de ellas están a +2.`), es.view);
+  assert.ok(es.view.includes(`Plan de ${es.minutes} min, menos de 45: pocas misiones dentro de tu límite de nivel se pueden planear desde aquí. Tu límite (+1) deja fuera 3 misiones; 2 de ellas están a +2.`), es.view);
   // No level limit: no sentence about it.
   const any = json(FLIGHTS + `
     ns.Route:SetOption("levelCap", 0)
@@ -270,7 +273,7 @@ test('a plan shorter than 45 minutes says why, in the view and /ia datos, in bot
     RESULT = ns.Json.Encode({ text = ns.Route.ShortText(r) or false, minutes = r.minutes })`, {}, WORLD + `
     for i = 2, 3 do OFFER(100 + i, "Hub " .. i, 1440, 50 + i * 0.5, 50, 53) end
   `);
-  assert.equal(any.text, `Planned ${any.minutes} min: nothing else beats about 431 XP/min (killing mobs here).`);
+  assert.equal(any.text, `Planned ${any.minutes} min, less than 45: few quests can be planned from here.`);
 });
 
 // The owner's measured pace: the work takes 1.8 x the model's minutes
@@ -279,12 +282,10 @@ const PACE = `
   for i = 1, ns.Route.CALIB_MIN do ns.Route.NoteCalibration("work", 18, 10) end
 `;
 
-test('Review A\'s thin pool: with the pace learned, the floor ends the tour; the hub and the Barrens\' two quests together, and the lone quests far away no longer fill the 45 minutes: the plan is short and says so', () => {
-  // (The floor alone first: no share of the plan's experience per minute in
-  // the bar, FILL_SHARE 0; share null leaves the bar as it is.)
-  const run = (floor, pace = PACE, share = 0) => json(FLIGHTS + pace + `
-    ${floor ? '' : 'FLOOR_OFF()'}
-    ${share === null ? '' : `ns.Route.FILL_SHARE = ${share}`}
+test('Review A\'s thin pool: no tour of one-offs; the hub and the Barrens\' two quests together, and the lone quests far away no longer fill the 45 minutes: the plan is short and says so', () => {
+  // (lone: the rule on lone quests far away, or without it, every choice cheap.)
+  const run = (lone, pace = PACE) => json(FLIGHTS + pace + `
+    ${lone ? '' : 'LONE_RULE_OFF()'}
     local r = PLAN(true)
     local path, changes = ns.Route.ZonePath(r)
     RESULT = ns.Json.Encode({ minutes = r.minutes, changes = changes, path = path, q = QIDS(r), rate = r.xpPerHour, short = r.short or false,
@@ -297,23 +298,15 @@ test('Review A\'s thin pool: with the pace learned, the floor ends the tour; the
   assert.ok(on.rate > off.rate, `${on.rate} against ${off.rate}`);
   // The hub by the character, then the Barrens' two quests (1,800 yd apart)
   // as one batch: the singles in six other zones, each alone in its zone,
-  // are left to a later plan, those worth the floor named.
+  // are left to a later plan, and counted.
   assert.deepEqual(on.q, [102, 103, 301, 302]);
   assert.equal(on.path, 'Ashenvale > The Barrens');
   assert.ok(on.minutes < 45, String(on.minutes));
-  assert.ok(on.short.lone >= 1, JSON.stringify(on.short));
-  assert.equal(on.text, `Planned ${on.minutes} min: nothing else within your level limit beats about 431 XP/min (killing mobs here). Lone quests far away (${on.short.lone}) beat it too, but a plan under 45 min goes far only for a hub (2 quests or more in one zone).`);
-  // Before the pace is learned (work factor 1) the floor stands in for it
-  // (GRIND_OVERHEAD 0.8: about 430 xp/min at level 53): the first plan
-  // takes the same quests, nothing more cut by the floor.
-  const first = run(true, '');
-  assert.deepEqual(first.q, on.q);
-  // The bar as it is (FILL_SHARE 0.75 of the plan's rate past 45 minutes):
-  // the same plan, never a one-off a zone farther.
-  const bar = run(true, PACE, null);
-  assert.deepEqual(bar.q, on.q);
-  assert.equal(bar.q.includes(304), false);
-  assert.equal(bar.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, the floor 431 xp/min or 75% of the plan\'s; a lone quest far away only past 45 minutes (or past 55 stops)');
+  assert.deepEqual(on.short.left, { lone: 6 });
+  assert.equal(on.text, `Planned ${on.minutes} min, less than 45: few quests within your level limit can be planned from here. Lone quests far away are left for later (6): a plan under 45 min goes far only for a hub (2 quests or more in one zone).`);
+  // Before the pace is learned (work factor 1): the same quests.
+  assert.deepEqual(run(true, '').q, on.q);
+  assert.equal(on.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, 75% of the plan\'s; a lone quest far away only past 45 minutes (or past 55 stops)');
 });
 
 // Level 48 in the Barrens, 570 yd from the Ratchet dock (as route-cross.test.js).
@@ -337,7 +330,7 @@ test('the continent runs dry: a hub across the sea is planned with its crossing,
     OFFER(3301, "Barrens Leftover", 1413, 30, 80, 47)
     ${across}
   `);
-  // Four quests at Grom'gol, their givers side by side: each one alone is far under the floor with the crossing, together they pass it.
+  // Four quests at Grom'gol, their givers side by side: each one alone is little for the crossing, together they are worth it.
   const hub = run('for i = 1, 4 do OFFER(3100 + i, "Gromgol Job " .. i, 1434, 33 + i * 0.5, 28, 48) end');
   assert.equal(hub.cross, 1, hub.path);
   for (const q of [3101, 3102, 3103, 3104]) assert.ok(hub.q.includes(q), `${q} in ${hub.q.join()}`);
@@ -370,10 +363,10 @@ const SOUTH = `
 `;
 
 test('the order after the fill: each area moved whole to where it saves the most minutes, so the plan does not come back to a zone it left for nothing', () => {
-  // (Everything that fits taken, no floor and no FILL_SHARE: the fill as it was. A zone change priced at
+  // (Everything that fits taken, no lone-quest rule and no FILL_SHARE: the fill as it was. A zone change priced at
   // 2 minutes, as it was: the fill's order comes back to the Barrens; see below for half a minute.)
   const run = (rounds, zoneMin = 2) => json(FLIGHTS + `
-    FLOOR_OFF()
+    LONE_RULE_OFF()
     -- (Nor the zone batches: they take Low A and Low B together, the fill no longer comes back to the Barrens.)
     ns.Route.BATCH_ZONES = 0
     ns.Route.ZONE_CHANGE_MIN = ${zoneMin}
@@ -423,20 +416,23 @@ test('a kept order is reordered the same way: a block that sits between two that
   assert.deepEqual(out, ['t1', 't3', 't2']);
 });
 
-test('the last plan\'s quests: one that no longer passes the floor is dropped (said so), and they are kept up to the plan\'s length, not a quarter past it', () => {
+test('the last plan\'s quests: one worth far less than the rest is dropped (said so), and they are kept up to the plan\'s length, not a quarter past it', () => {
   const out = json(FLIGHTS + PACE + `
-    -- (The floor alone: no share of the plan's experience per minute in
-    -- the bar, FILL_SHARE 0, which would end the tour by itself.)
+    -- First with no bar (FILL_SHARE 0) nor the lone-quest rule: the plan tours the thin pool.
+    -- Desolace's quest gives 100 (the game's own number) and its kills, for the longest way.
+    ns.QuestHelp.NoteXp(305, 100, 53)
+    local share = ns.Route.FILL_SHARE
     ns.Route.FILL_SHARE = 0
-    -- First without the floor: the plan tours the thin pool.
-    FLOOR_OFF()
+    LONE_RULE_OFF()
     local r = PLAN(true)
     local a = { before = QIDS(r), beforeMinutes = r.minutes }
-    FLOOR_ON()
+    ns.Route.FILL_SHARE = share
+    LONE_RULE_ON()
     r = PLAN(true)
     a.after, a.changed = QIDS(r), ns.Route.ChangedText(r) or false
     -- Kept up to the plan's length: plans of 60 minutes at most.
-    FLOOR_OFF()
+    LONE_RULE_OFF()
+    ns.Route.FILL_SHARE = 0
     ns.Core:CharData().route = nil
     ns.Route.PLAN_MAX_MINUTES = 120
     r = PLAN(true)
@@ -446,7 +442,8 @@ test('the last plan\'s quests: one that no longer passes the floor is dropped (s
     a.capped = r.minutes
     RESULT = ns.Json.Encode(a)`, {}, WORLD + THIN);
   assert.ok(out.before.length > out.after.length, `${out.before.join()} then ${out.after.join()}`);
-  assert.match(out.changed, /^Changed since the last plan: dropped .*\(worth too little for the way\)/);
+  assert.ok(out.before.includes(305) && !out.after.includes(305), out.after.join());
+  assert.match(out.changed, /^Changed since the last plan: dropped .*Desolace \(worth too little for the way\)/);
   assert.ok(out.long > 75, String(out.long));
   assert.ok(out.capped <= 60.5, String(out.capped));
 });
@@ -498,8 +495,9 @@ test('looks on the way: a quest the plan left out is never added back; a new one
   const out = json(FLIGHTS + PACE + `
     ns.Route.POOL_MAX = 0
     ns.QuestHelp.ROUTE_HERE = 0
-    -- (The bar in full from the first quest on: the floor and FILL_SHARE of the plan's rate.)
+    -- (The bar in full from the first quest on: FILL_SHARE of the plan's rate.)
     ns.Route.PLAN_MIN_MINUTES = 0
+    ns.Route.FILL_SHARE = 0.9
     local r = PLAN(true)
     local a = { first = QIDS(r) }
     -- The plan weighed Next Door and left it out (as if): a look never adds it back.
@@ -556,7 +554,7 @@ test('hub chaining: the hub by the character kept whole, then the Barrens\' two 
     GO(1440, 0.52, 0.5)
     r = PLAN(true)
     a.again, a.short, a.text = QIDS(r), r.short or false, ns.Route.ShortText(r) or false
-    a.mark = r.loneFloor or false
+    a.mark = r.loneFar or false
     -- (A lone quest far away on this plan, short of its least: no bar it can pass, as in Select.)
     a.bar = ns.Route.PlanBar(r, { detour = 10, batch = false }) == math.huge
     RESULT = ns.Json.Encode(a)`, {}, WORLD + HUB5);
@@ -568,14 +566,13 @@ test('hub chaining: the hub by the character kept whole, then the Barrens\' two 
   // Before build 7: Barrens A and B, Dustwallow, Needles, Tanaris (70 minutes, four zone changes).
   assert.deepEqual(out.again, [301, 302]);
   assert.ok(out.short.minutes < 45, JSON.stringify(out.short));
-  assert.ok(out.short.lone >= 1);
-  assert.match(out.text, /Lone quests far away \(\d+\) beat it too, but a plan under 45 min goes far only for a hub \(2 quests or more in one zone\)\./);
+  assert.ok(out.short.left.lone >= 1);
+  assert.match(out.text, /Lone quests far away are left for later \(\d+\): a plan under 45 min goes far only for a hub \(2 quests or more in one zone\)\./);
   assert.equal(out.mark, false, 'a hub was there: the lone quests wait');
   assert.equal(out.bar, true);
 });
 
-test('hub chaining, no hub left: with nothing with work in the plan, the lone quests far away worth the floor are weighed at the floor, so the route still leaves; the plan says so in /ia datos, its note without the lone quests\' sentence, and a look gets the same bar', () => {
-  // (Before the pace is learned: Stonetalon's quest beats the floor from Ashenvale.)
+test('hub chaining, no hub left: with nothing with work in the plan, the lone quests far away go in after all, the best first, so the route still leaves; the plan says so in /ia datos, and a look gets the same bar', () => {
   const run = (locale) => json(FLIGHTS + `
     local r = PLAN(true)
     -- The hub and the Barrens' two quests done: only singles, each alone in its zone, are left.
@@ -586,24 +583,19 @@ test('hub chaining, no hub left: with nothing with work in the plan, the lone qu
     GO(1440, 0.52, 0.5)
     r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, mark = r.loneFloor or false, short = r.short or false,
-      text = ns.Route.ShortText(r) or false, datos = d.loneFloor or false, bar = ns.Route.PlanBar(r, { detour = 10, batch = false }), floor = r.floor })`,
+    RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, mark = r.loneFar or false, xp = r.xp,
+      text = ns.Route.ShortText(r) or false, datos = d.loneFar or false, bar = ns.Route.PlanBar(r, { detour = 10, batch = false }) })`,
   { LOCALE: locale }, WORLD + HUB5);
   const en = run('enUS');
   assert.ok(en.q.length > 0, 'not an empty plan');
   assert.ok(en.q.every((q) => q >= 303 && q <= 308), en.q.join());
   assert.equal(en.mark, true);
-  assert.equal(en.datos, 'no hub left: lone quests at the floor');
-  assert.equal(en.short.loneFloor, true);
-  assert.doesNotMatch(en.text, /Lone quests far away/);
-  assert.match(en.text, new RegExp(`^Planned ${en.minutes} min: nothing else within your level limit beats about 431 XP/min \\(killing mobs here\\)\\.`));
-  assert.equal(en.bar, en.floor, 'a look on the way: the floor, as the plan had it');
-  const es = run('esES');
-  assert.doesNotMatch(es.text, /Misiones sueltas lejanas/);
+  assert.equal(en.datos, 'no hub left: lone quests far away planned');
+  assert.ok(Math.abs(en.bar - 0.75 * en.xp / Math.max(45, en.minutes)) < 0.01, 'a look on the way: the bar the plan took them by');
   // A pool of lone quests only, from the start: a plan with them, not an empty one.
   const only = json(FLIGHTS + `
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ q = QIDS(r), mark = r.loneFloor or false })`, {}, WORLD + `
+    RESULT = ns.Json.Encode({ q = QIDS(r), mark = r.loneFar or false })`, {}, WORLD + `
     OFFER(303, "Stonetalon", 1442, 50, 50, 52); OFFER(304, "Needles", 1441, 50, 50, 52)
     OFFER(305, "Desolace", 1443, 50, 50, 52); OFFER(306, "Feralas", 1444, 50, 50, 52)
     OFFER(307, "Dustwallow", 1445, 50, 50, 52); OFFER(308, "Tanaris", 1446, 55, 35, 52)
@@ -612,7 +604,7 @@ test('hub chaining, no hub left: with nothing with work in the plan, the lone qu
   assert.equal(only.mark, true);
 });
 
-test('hub chaining under the least: the relaxed bar is for a batch (2 quests with work, or 15 minutes of work, in one zone) or a cheap insertion (CHEAP_MIN minutes of travel) only; a lone quest far away no longer fills the 45 minutes, unless no hub is left and the plan holds nothing with work yet', () => {
+test('hub chaining under the least: no bar for a batch (2 quests with work, or 15 minutes of work, in one zone) or a cheap insertion (CHEAP_MIN minutes of travel), only for those; a lone quest far away doesn\'t fill the 45 minutes, unless no hub is left and the plan holds nothing with work yet', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
@@ -623,12 +615,12 @@ test('hub chaining under the least: the relaxed bar is for a batch (2 quests wit
       return o, t
     end
     local function ids(kept) local s = {} for _, k in ipairs(kept) do s[#s + 1] = k.id end table.sort(s) return table.concat(s, " ") end
-    local function plan(list, floor, extra)
+    local function plan(list, extra)
       local stops = {}
       for _, e in ipairs(list) do local o, t = q(e[1], e[2], e[3], e[4], e[5], e[6]); stops[#stops + 1] = o; stops[#stops + 1] = t end
       for _, x in ipairs(extra or {}) do stops[#stops + 1] = x end
-      local kept, _, info = ns.Route.Select(stops, here, { level = 53, floor = floor, speed = 11 })
-      return { ids = ids(kept), hub = info.nextHub or false, lone = info.lone or false, mark = info.loneFloor or false }
+      local kept, _, info = ns.Route.Select(stops, here, { level = 53, speed = 11 })
+      return { ids = ids(kept), left = info.leftWhy or false, mark = info.loneFar or false }
     end
     -- A complete quest handed in by the character: no work.
     local function handIn()
@@ -637,57 +629,113 @@ test('hub chaining under the least: the relaxed bar is for a batch (2 quests wit
       return t
     end
     -- Mounted (11 yd/s). Quest 1 here: 2,000 in 10.5 minutes (about 190 a
-    -- minute); the floor 150 (the relaxed bar 90). The Barrens' quests 8,000
+    -- minute). The Barrens' quests 8,000
     -- yd away: 15 minutes there, 3,200 for 5.5 minutes' work (about 155 a minute).
     local here1 = { 1, 1440, 50, 50, 2000, 10 }
     RESULT = ns.Json.Encode({
-      cheap = plan({ here1, { 2, 1440, 60, 50, 700, 5 } }, 150),                                  -- 400 yd: about 1 minute's travel
-      lone = plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }, 150),                                  -- a lone quest in the Barrens, 8,000 yd away
-      batch = plan({ here1, { 2, 1413, 50, 50, 3200, 5 }, { 3, 1413, 60, 60, 3200, 5 } }, 150),    -- two there, 560 yd apart
-      long = plan({ here1, { 2, 1413, 50, 50, 3000, 16 } }, 150),                                 -- one there with 16 minutes of work
-      noFloor = plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }, 0),                                 -- no floor: no bar
-      -- No hub left and nothing with work in the plan (nothing, or a hand-in only): the lone quest at the floor.
-      alone = plan({ { 2, 1413, 50, 50, 3200, 5 } }, 150),
-      afterHandIn = plan({ { 2, 1413, 50, 50, 3200, 5 } }, 150, { handIn() }),
-      before = (function() ns.Route.CHEAP_MIN = 1e9; return plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }, 150) end)(), -- every choice cheap: the bar as it was
+      cheap = plan({ here1, { 2, 1440, 60, 50, 700, 5 } }),                                       -- 400 yd: about 1 minute's travel
+      lone = plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }),                                       -- a lone quest in the Barrens, 8,000 yd away
+      batch = plan({ here1, { 2, 1413, 50, 50, 3200, 5 }, { 3, 1413, 60, 60, 3200, 5 } }),         -- two there, 560 yd apart
+      long = plan({ here1, { 2, 1413, 50, 50, 3000, 16 } }),                                      -- one there with 16 minutes of work
+      poor = plan({ here1, { 2, 1413, 50, 50, 20, 5 }, { 3, 1413, 60, 60, 20, 5 } }),             -- two there worth next to nothing
+      -- No hub left and nothing with work in the plan (nothing, or a hand-in only): the lone quest.
+      alone = plan({ { 2, 1413, 50, 50, 3200, 5 } }),
+      afterHandIn = plan({ { 2, 1413, 50, 50, 3200, 5 } }, { handIn() }),
+      before = (function() ns.Route.CHEAP_MIN = 1e9; return plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }) end)(), -- every choice cheap
     })`);
-  assert.equal(out.cheap.ids, 'o1 o2 t1 t2', 'a cheap insertion: the relaxed bar');
+  assert.equal(out.cheap.ids, 'o1 o2 t1 t2', 'a cheap insertion');
   assert.equal(out.lone.ids, 'o1 t1', 'a lone quest a zone away: not under the least');
-  assert.equal(out.lone.lone, 1, 'counted for the note: it beats the floor');
+  assert.deepEqual(out.lone.left, { lone: 1 }, 'counted for the note');
   assert.equal(out.lone.mark, false, 'the plan has a quest with work: it ends there');
-  assert.equal(out.alone.ids, 'o2 t2', 'no hub left, nothing in the plan: the lone quest at the floor');
+  assert.equal(out.alone.ids, 'o2 t2', 'no hub left, nothing in the plan: the lone quest');
   assert.equal(out.alone.mark, true);
   assert.equal(out.afterHandIn.ids, 'o2 t2 t9', 'only a hand-in in the plan: the same');
   assert.equal(out.afterHandIn.mark, true);
-  assert.equal(out.before.ids, 'o1 o2 t1 t2', 'with the relaxed bar for any choice, as before, it filled the least');
+  assert.equal(out.before.ids, 'o1 o2 t1 t2', 'without the rule it fills the least');
   assert.equal(out.batch.ids, 'o1 o2 o3 t1 t2 t3', 'two quests in one zone: a batch');
   assert.equal(out.long.ids, 'o1 o2 t1 t2', '15 minutes of work or more: a batch');
-  assert.equal(out.noFloor.ids, 'o1 o2 t1 t2');
+  assert.equal(out.poor.ids, 'o1 o2 o3 t1 t2 t3', 'however poor');
 });
 
-test('hub chaining: a plan short of its least names the best hub that did not make it (its zone, quests and minutes of travel), in both languages, with what the level limit leaves out', () => {
-  // Tanaris: three quests of a hub the game said give 250 each: far under the floor with the way there.
-  const run = (locale) => json(FLIGHTS + PACE + `
+test('a poor hub far away still goes in while the plan is under its least: the plan is never cut short for it', () => {
+  // Tanaris: three quests of a hub the game said give 250 each.
+  const out = json(FLIGHTS + PACE + `
     ns.Route:SetOption("levelCap", 1)
     for i = 1, 3 do ns.QuestHelp.NoteXp(410 + i, 250, 53) end
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ q = QIDS(r), short = r.short or false, text = ns.Route.ShortText(r) or false, datos = ns.Route:Diagnostics().short or false })`,
-  { LOCALE: locale }, WORLD + `
+    RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, short = r.short or false })`, {}, WORLD + `
     for i = 2, 3 do OFFER(100 + i, "Hub " .. i, 1440, 50 + i * 0.5, 50, 53) end
     for i = 1, 3 do OFFER(410 + i, "Tanaris Camp " .. i, 1446, 40 + i * 10, 40 + i * 8, 53) end
     OFFER(401, "Ridge 1", 1440, 60, 50, 55)
   `);
+  assert.deepEqual(out.q, [102, 103, 411, 412, 413]);
+  assert.ok(out.minutes >= 45, String(out.minutes));
+  assert.equal(out.short, false);
+});
+
+// The owner's plan of 2026-12-24: level 58 in Undercity, 11,860 rested, two
+// single quests on this side worth about 580 and 570 XP/min, two with work
+// across the sea. Killing creatures would have earned about 729 XP/min
+// there, and the plan came out empty. JOB: a quest in the log worth `xp`.
+const UNDERCITY = SEA + `
+  LEVEL = 58
+  GetXPExhaustion = function() return 11860 end
+  MAPS[1422] = { name = "Western Plaguelands", mapType = 3, parentMapID = 1415, ox = 1000, oy = -7000, c = 0 }
+  MAPS[1424] = { name = "Hillsbrad Foothills", mapType = 3, parentMapID = 1415, ox = -4000, oy = -2500, c = 0 }
+  AREAS[28], AREAS[267] = "Western Plaguelands", "Hillsbrad Foothills"
+  AREA_OF[1422], AREA_OF[1424] = 28, 267
+  MAP, POS, ZONE, SUBZONE = 1420, { 0.6, 0.6 }, "Tirisfal Glades", "Undercity"
+  local XP = {}
+  GetQuestLogRewardXP = function(id) return XP[id] end
+  function JOB(id, name, map, x, y, xp) ADD_QUEST(id, name, map, x, y, false, 58); XP[id] = xp end
+`;
+const ACROSS = `JOB(21, "Tanaris Job 1", 1446, 0.50, 0.40, 8000); JOB(22, "Tanaris Job 2", 1446, 0.52, 0.40, 8000)\n`;
+
+test('never an empty plan while a quest can be done: the owner\'s two single quests are planned though killing creatures would earn more, and nothing the player or the AI reads weighs that', () => {
+  const run = (locale) => json(`
+    local asked = 0
+    local ask = ns.Route.AskAI
+    ns.Route.AskAI = function(self, r) asked = asked + 1; return ask(self, r) end
+    local r = PLAN()
+    local d = ns.Route:Diagnostics()
+    local view, tracker = ns.RouteUI:ViewData(), ns.RouteUI:TrackerData()
+    RESULT = ns.Json.Encode({ q = QIDS(r), asked = asked, ai = r.ai and r.ai.state or false, floor = d.floor, text = ns.Route.ShortText(r),
+      seen = { view, tracker.header, tracker.rows, tracker.finished or false, ns.Route:ZonesAhead(r) }, verdicts = d.verdicts, payload = ns.Route:Payload(r) })`,
+  { LOCALE: locale }, UNDERCITY + ACROSS + `
+    JOB(11, "Plaguelands Single", 1422, 0.40, 0.60, 5930); JOB(12, "Hillsbrad Single", 1424, 0.50, 0.40, 6220)`);
   const en = run('enUS');
-  assert.deepEqual(en.q, [102, 103]);
-  assert.equal(en.short.hub.zone, 'Tanaris');
-  assert.equal(en.short.hub.quests, 3);
-  assert.ok(en.short.hub.travel > 10, JSON.stringify(en.short.hub));
-  assert.ok(en.short.hub.rate < 431 * 0.6, 'under the relaxed bar');
-  const hub = `The best hub left, Tanaris (3 quests, ${en.short.hub.travel} min of travel), gives about ${en.short.hub.rate} XP/min.`;
-  assert.equal(en.text, `Planned ${en.short.minutes} min: nothing else within your level limit beats about 431 XP/min (killing mobs here). ${hub} Your limit (+1) leaves out 1 quests; 1 of them are at +2.`);
-  assert.equal(en.datos, en.text);
+  assert.deepEqual([...en.q].sort(), [11, 12]);
+  assert.match(en.floor, /^729 xp\/min \(killing creatures where you stand, for comparison only/);
+  assert.deepEqual([en.asked, en.ai], [1, 'asking']);
+  assert.match(en.text, /^Planned \d+ min, less than 45: few quests within your level limit can be planned from here\. Quests across the sea are left for later \(2\): the route crosses only for a trip with 3 or more to do there\.$/);
   const es = run('esES');
-  assert.match(es.text, new RegExp(`El mejor grupo de misiones que queda, Tanaris \\(3 misiones, ${es.short.hub.travel} min de viaje\\), da unos \\d+ PX/min\\.`));
+  for (const out of [en, es]) assert.doesNotMatch(JSON.stringify([out.seen, out.verdicts, out.payload, out.text]), /killing|floor|grind|matar|729/i);
+});
+
+test('a plan with no steps: the tracker and the view say why in both languages, and the AI is not asked to order it', () => {
+  const run = (locale, world, options = '') => json(options + `
+    local r = PLAN()
+    local ok, why = ns.Route:AskAI(r)
+    local v, t = ns.RouteUI:ViewData(), ns.RouteUI:TrackerData()
+    ns.RouteUI:RefreshTracker()
+    RESULT = ns.Json.Encode({ steps = #r.steps, ai = r.ai or false, ok = ok, why = why, empty = v.empty, finished = v.finished or false,
+      lines = { t.finished or false, t.detail or false, t.why or false } })`, { LOCALE: locale }, UNDERCITY + world);
+  // Only two quests across the sea: too few to cross for.
+  const en = run('enUS', ACROSS);
+  assert.equal(en.steps, 0);
+  assert.equal(en.ai, false);
+  assert.equal(en.ok, false);
+  const [lead, sea] = ['No quest within your level limit can be planned from here now.', 'Quests across the sea are left for later (2): the route crosses only for a trip with 3 or more to do there.'];
+  assert.equal(en.why, lead);
+  assert.equal(en.empty, `${lead} ${sea}`);
+  assert.deepEqual(en.lines, [lead, sea, false]);
+  assert.equal(en.finished, false, 'not "Route complete!"');
+  const es = run('esES', ACROSS);
+  assert.equal(es.empty, 'Ninguna misión dentro de tu límite de nivel se puede planear desde aquí ahora. Misiones al otro lado del mar, para más tarde (2): la ruta solo cruza por un viaje con 3 o más por hacer allí.');
+  // No quest at all, and no level limit.
+  const none = run('enUS', '', 'ns.Route:SetOption("levelCap", 0)\n');
+  assert.deepEqual(none.lines, ['No quest can be planned from here now.', false, false]);
+  assert.equal(none.ai, false);
 });
 
 test('hub chaining across the sea: with the near side dry, a hub spread over a zone there (its quests 400 yd and more apart, no one area) is taken whole with its crossing; two quests there are not', () => {

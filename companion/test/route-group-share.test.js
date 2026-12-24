@@ -14,13 +14,13 @@ import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
-// (The floor on: BOOT turns it off for the other tests.)
-const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'FLOOR_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+// (The lone-quest rule on: BOOT turns it off for the other tests.)
+const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'LONE_RULE_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
 // Level 53 at (50, 50) in Ashenvale, mounted (11 yd/s), as route-floor.test.js
-// has it: the floor about 431 XP a minute, 259 under 45 minutes for a batch
-// (FLOOR_RELAX). OFFER: a quest to pick up with a creature to kill 120 yd east
+// has it. Under 45 minutes a member of a group that adds more than CHEAP_MIN
+// minutes of travel needs FILL_SHARE of the group's own worth. OFFER: a quest to pick up with a creature to kill 120 yd east
 // of its giver, handed in there (about 5,300 XP and 8 kills worth 2,480).
 const WORLD = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
@@ -96,11 +96,9 @@ test('a quest whose giver is a detour before the shared work: the pair passes, i
   assert.ok(minutes > 6, String(minutes));
   assert.ok(Math.abs(share - 1000 / minutes) <= 1, `${share} against ${1000 / minutes}`);
   assert.ok(share < bar, `${share} against ${bar}`);
-  // The bar under 45 minutes for a batch: FLOOR_RELAX (0.6) of the floor.
-  assert.ok(Math.abs(bar - 0.6 * 430.6) <= 1, String(bar));
-  // The pair together was worth the bar: what took it in before.
+  // The bar under 45 minutes for an errand like this one: FILL_SHARE (0.75) of the pair's experience per minute.
   assert.equal(en.pairs.length, 1);
-  assert.ok(en.pairs[0] >= bar, `${en.pairs[0]} against ${bar}`);
+  assert.ok(Math.abs(bar - 0.75 * en.pairs[0]) <= 1, `${bar} against ${en.pairs[0]}`);
   // No group left in the plan, its stops unmarked.
   assert.equal(en.rGroups, false);
   assert.deepEqual(en.marks, [false, false]);
@@ -142,14 +140,14 @@ test('two quests sharing work with both givers on the way: one group as before, 
   assert.deepEqual(out.beforeGroups, out.groups);
 });
 
-// Own Beasts: the same beasts, its giver 280 yd south of you (behind you)
+// Own Beasts: the same beasts, its giver 640 yd south of you (behind you)
 // and handed in there, 800 XP. The beasts stand by Near Beasts (three) and
 // by its own giver (two): in the group its work is done with Near Beasts'
 // (its kills theirs), alone by its own giver.
 const OWN = `
   OFFER(701, "Near Beasts", 1440, 50, 35, 53)
-  NPCS[50701].spawns[331] = { { 53, 35 }, { 54, 35 }, { 53, 36 }, { 53, 57 }, { 54, 57 } }
-  OFFER(704, "Own Beasts", 1440, 50, 57, 53, { objectives = { { { 50701 } } } })
+  NPCS[50701].spawns[331] = { { 53, 35 }, { 54, 35 }, { 53, 36 }, { 53, 66 }, { 54, 66 } }
+  OFFER(704, "Own Beasts", 1440, 50, 66, 53, { objectives = { { { 50701 } } } })
   NPCS[50704] = nil
 `;
 
@@ -164,41 +162,46 @@ test('a quest that fails as a member but is worth it alone is still planned, on 
   const m = /^G1: quests 701 \(704 left out of the group: 800 xp for (\d+\.\d) min, (\d+) xp\/min, bar (\d+)\)$/.exec(out.groups[0]);
   assert.ok(m, JSON.stringify(out.groups));
   assert.ok(Number(m[2]) < Number(m[3]), out.groups[0]);
-  // Planned all the same, on its own: picked up, worked by its giver, handed in, then Near Beasts.
+  // Planned all the same, on its own: a few minutes off the way, twice that with Near Beasts' work in between.
   assert.deepEqual(out.q.slice().sort(), [701, 704]);
-  assert.equal(out.kinds, 'pickup:p704,objective:o704,turnin:t704,pickup:p701,objective:o701,turnin:t701');
+  assert.equal(out.kinds, 'pickup:p701,objective:o701,turnin:t701,pickup:p704,objective:o704,turnin:t704');
   assert.deepEqual(out.marks, [false, false]);
-  assert.equal(out.work[1], 57, 'its work by its own giver, not by the group\'s area');
+  assert.equal(out.work[1], 66, 'its work by its own giver, not by the group\'s area');
   assert.equal(out.work[2], 8 * 310, 'its own 8 kills');
   assert.equal(out.notGrouped, false);
   assert.doesNotMatch(out.left, /Not grouped/);
 });
 
 // Old Order: a quest in the log that needs Near Beasts' beasts too (its
-// objective by them), handed in 1,200 yd north of them; 600 XP.
+// objective by them), handed in 1,900 yd from them, across the zone; 1,000 XP.
 const OLD = `
   ADD_QUEST(705, "Old Order", 1440, 0.53, 0.35, false, 53)
   QUESTS[705].objectives = { { { 50701 } } }
-  NPCS[9705].spawns = { [331] = { { 53, 5 } } }
+  NPCS[9705].spawns = { [331] = { { 90, 5 } } }
 `;
 
-test('a quest in the log that fails as a member leaves the group and still competes alone: its objective and hand-in planned on their own', () => {
-  const out = json(`GetQuestLogRewardXP = function(id) if id == 705 then return 600 end end\n` + HOOK + `
+test('a quest in the log that fails as a member leaves the group and still competes alone: weighed by its own work and kills, its verdict says so', () => {
+  const out = json(`GetQuestLogRewardXP = function(id) if id == 705 then return 1000 end end\n` + HOOK + `
+    -- (The bar in full past 5 minutes: a lone quest that far waits for it.)
+    ns.Route.PLAN_MIN_MINUTES = 5
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ kinds = KINDS(r), groups = d.groups or false, notGrouped = d.notGrouped or false, rGroups = r.groups or false,
+    RESULT = ns.Json.Encode({ kinds = KINDS(r), groups = d.groups or false, notGrouped = d.notGrouped or false, rGroups = r.groups or false, verdicts = d.verdicts or {},
       marks = { r.stops.o705 and r.stops.o705.group or false, r.stops.p701 and r.stops.p701.group or false } })`, {}, WORLD + NEAR + OLD);
-  const m = /^G1: quests 701 \(705 left out of the group: 600 xp for (\d+\.\d) min, (\d+) xp\/min, bar (\d+)\)$/.exec(out.groups[0]);
+  const m = /^G1: quests 701 \(705 left out of the group: 1000 xp for (\d+\.\d) min, (\d+) xp\/min, bar (\d+)\)$/.exec(out.groups[0]);
   assert.ok(m, JSON.stringify(out.groups));
   assert.ok(Number(m[2]) < Number(m[3]), out.groups[0]);
-  // Alone, its own kills count: worth the way, and planned.
-  assert.equal(out.kinds, 'pickup:p701,objective:o705,objective:o701,turnin:t701,turnin:t705');
+  // Alone, its own kills count: worth more than its share, here still under the bar.
+  assert.equal(out.kinds, 'pickup:p701,objective:o701,turnin:t701');
+  const v = /^705 Old Order \(Ashenvale\): ([\d,]+) xp\/min with the rides, bar [\d,]+ \(75% of the plan's rate\); left group G1$/.exec(out.verdicts[0]);
+  assert.ok(v, JSON.stringify(out.verdicts));
+  assert.ok(Number(v[1].replace(',', '')) > Number(m[2]), out.verdicts[0]);
   assert.equal(out.rGroups, false);
   assert.deepEqual(out.marks, [false, false]);
-  assert.equal(out.notGrouped, false);
+  assert.match(out.notGrouped[0], /^o705 Old Order: left G1, worth too little for the way/);
 });
 
-test('the last plan took the pair whole (made before the share test): the next keeps Near Beasts and drops Far Errand, by the floor the last plan\'s quests keep their place by', () => {
+test('the last plan took the pair whole (made before the share test): the next keeps Near Beasts and drops Far Errand, by the bar the last plan\'s quests keep their place by', () => {
   const out = json(FAR_XP + HOOK + `
     local shares = ns.Route.GroupShares
     NO_SHARE_TEST()
@@ -212,6 +215,6 @@ test('the last plan took the pair whole (made before the share test): the next k
   assert.deepEqual(out.first, [701, 702]);
   assert.deepEqual(out.second, [701]);
   assert.equal(out.changed, 'Changed since the last plan: dropped Far Errand (worth too little for the way).');
-  // (The bar: the floor, about 431.)
-  assert.match(out.groups[0], /^G1: quests 701 \(702 left out of the group: 1000 xp for \d+\.\d min, \d+ xp\/min, bar 431\)$/);
+  // (The bar: FILL_SHARE less KEEP_MARGIN, 0.5625, of the pair's worth, about 581.)
+  assert.match(out.groups[0], /^G1: quests 701 \(702 left out of the group: 1000 xp for \d+\.\d min, \d+ xp\/min, bar 32\d\)$/);
 });

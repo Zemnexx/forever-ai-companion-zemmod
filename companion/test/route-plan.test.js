@@ -512,7 +512,7 @@ const EXP2 = WORLD30 + `
 `;
 test('the character rides 200 yd off while the AI answers: both rates are what the orders give from there with nothing cut, over the length stretched to them; the diagnostics say the minutes and the length', () => {
   const out = json(`
-    FLOOR_ON()
+    LONE_RULE_ON()
     ns.Core:CharData().flights[1414].known = { { id = 1 }, { id = 2 }, { id = 3 }, { id = 5 }, { id = 6 } }
     local r = PLAN(true)
     -- The route's own order given back from where the character stands, and what both rates are with nothing cut.
@@ -529,7 +529,7 @@ test('the character rides 200 yd off while the AI answers: both rates are what t
     local function whole()
       local m, xp = ns.Route.OrderMinutes(r.steps, r, ctx, nil, ns.Route.Here())
       local over = math.ceil(m - 1e-9)
-      return { minutes = m, shown = math.floor(m * 10 + 0.5) / 10, over = over, rate = math.floor((xp + r.floor * (over - m)) / over * 60 + 0.5) }
+      return { minutes = m, shown = math.floor(m * 10 + 0.5) / 10, over = over, rate = math.floor(xp / over * 60 + 0.5) }
     end
     local a = { horizon = r.horizon, wholeSame = whole(), same = answer("ai1") }
     GO(1440, 0.45, 0.5)

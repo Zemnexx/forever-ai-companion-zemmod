@@ -122,6 +122,8 @@ function RouteUI:ViewData()
   if r.notAdded and #r.notAdded > 0 then left[#left + 1] = string.format(L.ROUTE_NOT_ADDED, table.concat(r.notAdded, ", ")) end
   left[#left + 1] = Route:NotGroupedText(r)
   d.leftOut = #left > 0 and table.concat(left, "\n") or nil
+  -- A plan with no steps: why, where the steps would be (the notes may be folded).
+  if #r.steps == 0 then d.empty = Route.ShortText(r) or Route.ShortLead(r) end
   local zones = Route:ZonesAhead(r)
   if #zones > 0 then d.zones = L.ROUTE_ZONES_AHEAD .. "\n" .. table.concat(zones, "\n") end
   d.notesSummary = RouteUI.NotesSummary(d.advice ~= nil, #zones, #left)
@@ -156,7 +158,13 @@ function RouteUI:TrackerData()
   -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
-  if #d.rows == 0 then d.finished = L.ROUTE_FINISHED end
+  if #r.steps == 0 then
+    -- A plan with no steps is not a finished one: what it is, and why (Route.ShortReasons).
+    local why = Route.ShortReasons(r)
+    d.finished, d.detail, d.why = Route.ShortLead(r), why[1], why[2]
+  elseif #d.rows == 0 then
+    d.finished = L.ROUTE_FINISHED
+  end
   -- What planning is doing, for when the view is closed: under way, then the
   -- outcome for STATUS_SECONDS.
   local ai, t = r.ai, time()
@@ -1007,8 +1015,8 @@ function RouteUI:RefreshTracker()
   else
     p.current:SetText(d.finished or "")
     p.distance:SetText("")
-    p.detail:SetText("")
-    p.way:SetText("")
+    p.detail:SetText(d.detail or "")
+    p.way:SetText(d.why or "")
     p.icon:Hide()
     p.skip:Hide()
   end

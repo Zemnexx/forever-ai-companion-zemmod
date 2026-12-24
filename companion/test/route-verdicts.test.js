@@ -10,7 +10,7 @@ import { runLua } from './helpers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 // Route.Select on stops made by hand, as in route-last-chance.test.js: level
-// 53 at (50, 50) in Ashenvale, the floor about 431 XP/min. SEL returns the
+// 53 at (50, 50) in Ashenvale, the lone-quest rule on. SEL returns the
 // quests kept, the verdicts by quest ("why/kind"), the lines of /ia datos
 // and those of the zones ahead.
 const SEL = `
@@ -31,7 +31,7 @@ const SEL = `
     local list = {}
     build(list)
     o = o or {}
-    local kept, _, info = ns.Route.Select(list, here, { level = 53, floor = ns.Route.Floor(53, 1, 0), minMinutes = o.min or 10, horizon = o.horizon or 180 })
+    local kept, _, info = ns.Route.Select(list, here, { level = 53, minMinutes = o.min or 10, horizon = o.horizon or 180 })
     local r = { outlook = info.outlook, verdicts = info.verdicts, stops = {} }
     local q, seen, why = {}, {}, {}
     for _, s in ipairs(kept) do if not seen[s.q] then seen[s.q] = true; q[#q + 1] = s.q end end
@@ -43,23 +43,23 @@ const SEL = `
   -- Two quests of 20,000 by the character: past a least of 10 minutes, about 1,800 XP/min.
   function HUB(list) QS(list, 1, 1440, 51, 50, 20000, 10); QS(list, 2, 1440, 52, 50, 20000, 10) end
 `;
-const sel = (build, opts = '{}', locale = 'enUS') => JSON.parse(runLua(BOOT + 'FLOOR_ON()\n' + SEL
+const sel = (build, opts = '{}', locale = 'enUS') => JSON.parse(runLua(BOOT + 'LONE_RULE_ON()\n' + SEL
   + `RESULT = ns.Json.Encode(SEL(function(list) ${build} end, ${opts}))`, { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
 const zone = (out, name) => out.zones.find((l) => l.includes(name));
 
 test('a quest under its bar: its rate with the rides, the bar and which one, in /ia datos and in the zone\'s line instead of the zone\'s rate, in both languages', () => {
-  // Under the floor, on a plan with a floor-high bar (a poor plan: 75% of it under the floor).
+  // On a poor plan (about 530 XP/min, little more than killing creatures would earn): 75% of it all the same.
   const poor = `QS(list, 1, 1440, 51, 50, 3000, 5); QS(list, 2, 1440, 52, 50, 3000, 5); QS(list, 9, 1413, 50, 50, 6000, 6)`;
   const en = sel(poor);
   assert.deepEqual(en.q, [1, 2]);
-  assert.deepEqual(en.why, { q9: 'bar/mobs' });
-  assert.match(en.lines[0], /^9 Q9 \(The Barrens\): \d+ xp\/min with the rides, bar 431 \(killing mobs\)$/);
-  assert.match(zone(en, 'The Barrens'), /1 quests · about 6,000 XP · not in this plan: \d+ XP\/min with the rides, under killing mobs \(431\)$/);
+  assert.deepEqual(en.why, { q9: 'bar/share' });
+  assert.match(en.lines[0], /^9 Q9 \(The Barrens\): \d+ xp\/min with the rides, bar 401 \(75% of the plan's rate\)$/);
+  assert.match(zone(en, 'The Barrens'), /1 quests · about 6,000 XP · not in this plan: \d+ XP\/min with the rides, well under the rest of the plan \(its bar: 401\)$/);
   assert.doesNotMatch(zone(en, 'The Barrens'), /XP\/hour/);
   assert.match(zone(en, 'Ashenvale'), /XP\/hour · you are here/, 'a zone in the plan keeps its line');
   const es = sel(poor, '{}', 'esES');
-  assert.match(zone(es, 'The Barrens'), /fuera de este plan: \d+ PX\/min con los viajes, menos que matar criaturas \(431\)$/);
-  // Over the floor, under 75% of a rich plan's rate.
+  assert.match(zone(es, 'The Barrens'), /fuera de este plan: \d+ PX\/min con los viajes, muy por debajo del resto del plan \(su mínimo: 401\)$/);
+  // Under 75% of a rich plan's rate.
   const rich = `HUB(list); QS(list, 9, 1413, 50, 50, 16000, 6)`;
   const share = sel(rich);
   assert.deepEqual(share.why, { q9: 'bar/share' });
@@ -68,7 +68,7 @@ test('a quest under its bar: its rate with the rides, the bar and which one, in 
   assert.match(zone(sel(rich, '{}', 'esES'), 'The Barrens'), /muy por debajo del resto del plan \(su mínimo: 1\.\d{3}\)$/);
 });
 
-test('a lone quest far away while the plan is under its least; two there under the relaxed bar', () => {
+test('a lone quest far away while the plan is under its least; two there go in, however poor', () => {
   const lone = `QS(list, 1, 1440, 51, 50, 4000, 4); QS(list, 9, 1413, 50, 50, 14000, 6)`;
   const en = sel(lone, '{ min = 45 }');
   assert.deepEqual(en.why, { q9: 'lone' });
@@ -76,8 +76,8 @@ test('a lone quest far away while the plan is under its least; two there under t
   assert.match(zone(en, 'The Barrens'), /not in this plan: \d+ XP\/min with the rides, but a lone quest far away: a plan under 45 min goes far only for a hub \(2 quests or more in one zone\)$/);
   assert.match(zone(sel(lone, '{ min = 45 }', 'esES'), 'The Barrens'), /es una misión suelta lejana: un plan de menos de 45 min/);
   const two = sel(`QS(list, 1, 1440, 51, 50, 4000, 4); QS(list, 8, 1413, 50, 50, 1500, 6); QS(list, 9, 1413, 51, 50, 1500, 6)`, '{ min = 45 }');
-  assert.deepEqual(two.why, { q8: 'bar/relaxed', q9: 'bar/relaxed' });
-  assert.match(two.lines[0], /bar 258 \(the relaxed bar, the plan under its least\); 2 quests together$/);
+  assert.deepEqual(two.q, [1, 8, 9]);
+  assert.deepEqual(two.why, []);
 });
 
 test('no room: worth its bar, but past the plan\'s length', () => {
@@ -111,7 +111,7 @@ test('work spread over zones the plan does not visit; a quest that left its grou
     local p = ns.Route.Place(1413, 50, 50)
     p.id, p.kind, p.q, p.title, p.lvl, p.rel, p.xp, p.minutes, p.split = "p9", "pickup", 9, "Q9", 53, 0, 30000, 0.5, { { "Tanaris" } }
     list[#list + 1] = p
-    QS(list, 7, 1440, 53, 50, 60000, 5, { group = "G1" })
+    QS(list, 7, 1440, 53, 50, 17000, 5, { group = "G1" })
     QS(list, 8, 1440, 55, 50, 500, 5, { group = "G1" })`);
   assert.equal(out.why.q9, 'split');
   assert.ok(out.lines.includes("9 Q9 (The Barrens): its work is spread over zones the plan doesn't visit"), out.lines.join('\n'));
@@ -122,23 +122,26 @@ test('work spread over zones the plan does not visit; a quest that left its grou
 test('every reason has its words, in the view in both languages and in /ia datos', () => {
   const run = (locale) => JSON.parse(runLua(BOOT + `
     local out = {}
-    for _, e in ipairs({ { "bar", "mobs" }, { "bar", "share" }, { "bar", "relaxed" }, { "bar", "last" }, { "bar", "kept" }, { "bar", "close" }, { "lone" },
+    for _, e in ipairs({ { "bar", "share" }, { "bar", "last" }, { "bar", "kept" }, { "bar", "close" }, { "lone" },
       { "sea" }, { "sea", "back" }, { "room", "time" }, { "room", "stops" }, { "split" }, { "group" }, { "way", "far" }, { "way", "notWorth" }, { "near" },
       { "opener" }, { "crossings" }, { "crossings", "both" }, { "order" }, { "swap" }, { "none" }, { "away" } }) do
       local v = { why = e[1], kind = e[2], ratio = 446.2, bar = 459, n = 1, q = 5 }
       out[#out + 1] = { ns.Route.VerdictText(v) or false, ns.Route.VerdictDiag(v) or false }
     end
-    out[#out + 1] = { ns.Route.VerdictText({ why = "bar", kind = "mobs", ratio = 458.8, bar = 459.1 }), "" }
+    out[#out + 1] = { ns.Route.VerdictText({ why = "bar", kind = "share", ratio = 458.8, bar = 459.1 }), "" }
     RESULT = ns.Json.Encode(out)`, { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
   const en = run('enUS'), es = run('esES');
-  assert.equal(new Set(en.map((e) => e[0])).size, 24, JSON.stringify(en));
-  assert.equal(new Set(es.map((e) => e[0])).size, 24, JSON.stringify(es));
+  assert.equal(new Set(en.map((e) => e[0])).size, 22, JSON.stringify(en));
+  assert.equal(new Set(es.map((e) => e[0])).size, 22, JSON.stringify(es));
   for (let i = 0; i < en.length; i++) assert.notEqual(en[i][0], es[i][0]);
-  assert.equal(new Set(en.map((e) => e[1])).size, 24);
-  assert.equal(en[0][0], '446 XP/min with the rides, under killing mobs (459)');
-  assert.equal(en[0][1], '446 xp/min with the rides, bar 459 (killing mobs)');
-  assert.equal(en[7][1], 'across the sea, the trip has 1 quest with work, needs 3 (446 xp/min with the rides)');
-  assert.equal(en[23][0], '458.8 XP/min with the rides, under killing mobs (459.1)', 'a miss by a hair keeps its decimal');
+  assert.equal(new Set(en.map((e) => e[1])).size, 22);
+  assert.equal(en[0][0], '446 XP/min with the rides, well under the rest of the plan (its bar: 459)');
+  assert.equal(en[0][1], '446 xp/min with the rides, bar 459 (75% of the plan\'s rate)');
+  assert.doesNotMatch(JSON.stringify([en, es]), /killing|floor|matar/);
+  // (A verdict saved by an older version, by a bar that is gone.)
+  assert.equal(runLua(BOOT + 'RESULT = ns.Route.VerdictText({ why = "bar", kind = "mobs", ratio = 446.2, bar = 459 })', {}, ROUTE_FILES, ROUTE_PRELUDE), en[0][0]);
+  assert.equal(en[5][1], 'across the sea, the trip has 1 quest with work, needs 3 (446 xp/min with the rides)');
+  assert.equal(en[21][0], '458.8 XP/min with the rides, well under the rest of the plan (its bar: 459.1)', 'a miss by a hair keeps its decimal');
   assert.doesNotMatch(JSON.stringify([en, es]), /\u2014/);
 });
 
@@ -155,7 +158,7 @@ test('the verdicts kept with the plan are 25 at most, the best rates first, the 
 
 // Whole plans in the world of route-cross.test.js, with Duskwood next to
 // Stranglethorn Vale: level 48 in the Barrens, 570 yd from the Ratchet dock,
-// the floor about 396 XP/min. JOB: a quest in the log worth `xp`.
+// the lone-quest rule on. JOB: a quest in the log worth `xp`.
 const SEA = `
   for k in pairs(QUESTS) do QUESTS[k] = nil end
   LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
@@ -171,7 +174,7 @@ const SEA = `
   GetQuestLogRewardXP = function(id) return XP[id] or 900 end
   function JOB(id, name, map, x, y, xp, complete) ADD_QUEST(id, name, map, x, y, complete, 48); XP[id] = xp end
 `;
-// This side: a small hub here, and a two-quest hub far off worth about 0.65 of the floor.
+// This side: a small hub here, and a two-quest hub far off worth about 260 XP/min.
 const SIDE = `
   JOB(1, "Camp Job 1", 1413, 0.56, 0.5, 5000)
   JOB(2, "Camp Job 2", 1413, 0.57, 0.5, 5000)
@@ -180,7 +183,7 @@ const SIDE = `
 `;
 const VALE = `JOB(21, "Vale Job 1", 1434, 0.40, 0.2, 7000); JOB(22, "Vale Job 2", 1434, 0.42, 0.2, 7000)\n`;
 const WOOD = `JOB(23, "Wood Job", 1431, 0.40, 0.7, 7000); JOB(24, "Wood Report", 1431, 0.42, 0.72, 5000, true)\n`;
-const plan = (before, script = '', locale = 'enUS') => JSON.parse(runLua(SEA + before + BOOT + `FLOOR_ON()
+const plan = (before, script = '', locale = 'enUS') => JSON.parse(runLua(SEA + before + BOOT + `LONE_RULE_ON()
   ${script}
   local r = PLAN(true)
   local d = ns.Route:Diagnostics()
@@ -192,7 +195,7 @@ const plan = (before, script = '', locale = 'enUS') => JSON.parse(runLua(SEA + b
     if st.kind == "cross" then cross = cross + 1 end
   end
   RESULT = ns.Json.Encode({ path = ns.Route.ZonePath(r), q = q, cross = cross, blocks = blocks, seeds = #(r.seeds or {}), verdicts = d.verdicts or {},
-    zones = ns.Route:ZonesAhead(r), outlook = d.outlook, minutes = r.minutes, floor = r.floor })`,
+    zones = ns.Route:ZonesAhead(r), outlook = d.outlook, minutes = r.minutes })`,
 { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
 
 test('one trip across the sea counts the quests of all its zones: two in the Vale, one and a hand-in in Duskwood, one crossing, before the poorer hub far off on this side', () => {
@@ -234,7 +237,7 @@ test('a tour across of three far-apart single quests is left out on its own ride
   assert.equal(out.cross, 0, out.path);
   const line = out.verdicts.find((l) => l.startsWith('25 '));
   assert.match(line, /^25 Glade Job \(Tirisfal Glades\): \d+ xp\/min with the rides, bar \d+ \(.+\); with .+ \+ .+ \+ .+; 3 quests together$/);
-  assert.match(zone(out, 'Tirisfal Glades'), /not in this plan: \d+ XP\/min with the rides, under /);
+  assert.match(zone(out, 'Tirisfal Glades'), /not in this plan: \d+ XP\/min with the rides, well under the rest of the plan \(its bar: \d+\)/);
 });
 
 test('hand-ins alone across never pull the route, in however many zones and however rich', () => {
@@ -298,12 +301,12 @@ const STOPS = `
     STOP("turnin", id, map, x, y, 20000, 0.5, { afterObjective = true })
   end
 `;
-const byHand = (build, locale = 'enUS') => JSON.parse(runLua(SEA + BOOT + `FLOOR_ON()
+const byHand = (build, locale = 'enUS') => JSON.parse(runLua(SEA + BOOT + `LONE_RULE_ON()
   local list = {}
   ${STOPS}
   ${build}
   local here = ns.Route.Place(1413, 55, 50)
-  local kept, _, info = ns.Route.Select(list, here, { level = 48, floor = ns.Route.Floor(48, 1, 0), minMinutes = 10, horizon = 180 })
+  local kept, _, info = ns.Route.Select(list, here, { level = 48, minMinutes = 10, horizon = 180 })
   local has, r = {}, { outlook = info.outlook, verdicts = info.verdicts, stops = {} }
   for _, s in ipairs(kept) do has["q" .. s.q] = true end
   local why, text = {}, {}

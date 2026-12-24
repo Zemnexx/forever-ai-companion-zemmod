@@ -518,7 +518,7 @@ test('the AI check\'s limits have one source: each Route constant the app mirror
   const out = JSON.parse(runLua(BOOT + `
     local R = ns.Route
     local r = PLAN(true)
-    RESULT = ns.Json.Encode({ check = R:Payload(r).check, floor = r.floor,
+    RESULT = ns.Json.Encode({ check = R:Payload(r).check, floor = r.floor or false,
       consts = { MAX_STEPS = R.MAX_STEPS, TEXT_STEPS = R.TEXT_STEPS, AI_TRAVEL_MIN = R.AI_TRAVEL_MIN, AI_TRAVEL_SHARE = R.AI_TRAVEL_SHARE,
         AI_LEFT_SHARE = R.AI_LEFT_SHARE, HEARTH_MIN = R.HEARTH_MIN, HEARTH_READY_MIN = R.HEARTH_READY_MIN, CROSS_MAX = R.CROSS_MAX,
         STEER_MIN_MINUTES = R.STEER_MIN_MINUTES, STEER_MAX_MINUTES = R.STEER_MAX_MINUTES, STEER_LIST_MAX = R.STEER_LIST_MAX,
@@ -532,12 +532,9 @@ test('the AI check\'s limits have one source: each Route constant the app mirror
     STEER_MIN_MINUTES, STEER_MAX_MINUTES, STEER_LIST_MAX, STEER_NAME_MIN, STEER_NAME_MAX, ELITE_EASY_BELOW, FLY_MIN,
     MAX_FLIGHTS: FLIGHTS_SHOWN,
   });
-  // The request's "check": every limit the app's check would otherwise keep a copy of, and the plan's floor.
-  const { floor, ...limits } = out.check;
-  const { floor: noFloor, ...defaults } = CHECK_DEFAULTS;
-  assert.deepEqual(limits, defaults);
-  assert.equal(noFloor, 0, 'an older addon sends no floor');
-  assert.equal(floor, out.floor);
+  // The request's "check": every limit the app's check would otherwise keep a copy of, and nothing else (no rate for killing creatures).
+  assert.deepEqual(out.check, CHECK_DEFAULTS);
+  assert.equal(out.floor, false, 'nor does the plan keep one');
   assert.deepEqual(checkLimits({ check: out.check }), out.check);
 });
 
@@ -565,25 +562,29 @@ test('the app checks by the addon\'s limits when it sends them, its own for an o
   // The rules the AI reads carry the addon's numbers; the message never shows "check".
   assert.match(buildRouteSystem('en', checkLimits({ check: { maxSteps: 80, textSteps: 30 } })), /At most 80 steps/);
   assert.match(buildRouteSystem('en'), new RegExp(`At most ${MAX_STEPS} steps`));
-  const message = buildRouteMessage({ ...base, check: { maxSteps: 80, floor: 431 } });
+  const message = buildRouteMessage({ ...base, check: { maxSteps: 80, crossMax: 2 } });
   assert.doesNotMatch(message, /"check"/);
-  assert.doesNotMatch(message, /"floor"/);
+  assert.doesNotMatch(message, /"floor"|crossMax/);
 });
 
-test('one rate for "which order is better", as the addon\'s Route.OrderRate: the experience within the plan\'s length and the floor\'s for the minutes it leaves unused, over that length', () => {
+test('the AI is never told to weigh killing creatures: neither in its instructions, in either language, nor in the message', () => {
+  for (const lang of ['en', 'es']) assert.doesNotMatch(buildRouteSystem(lang), /killing (mobs|creatures)|grind|matar criaturas/i);
+  const out = runLua(BOOT + 'RESULT = ns.Json.Encode(ns.Route:Payload(PLAN(true)))', {}, ROUTE_FILES, ROUTE_PRELUDE);
+  assert.doesNotMatch(out, /floor|killing|grind/i);
+  assert.doesNotMatch(buildRouteMessage(JSON.parse(out)), /floor|killing|grind/i);
+});
+
+test('one rate for "which order is better", as the addon\'s Route.OrderRate: the experience within the plan\'s length over that length, nothing for the minutes it leaves unused', () => {
   const base = { ...PLAN(), travel: { yardsPerSecond: 7 }, horizonMinutes: 120 };
   for (const s of base.stops) s.xp = 1000;
   const stops = new Map(base.stops.map((s) => [s.id, s]));
   const flights = new Map(base.flights.map((f) => [f.id, f]));
   const none = orderRate(base.localOrder, base, stops, flights);
-  const withFloor = orderRate(base.localOrder, { ...base, check: { floor: 300 } }, stops, flights);
-  // The order takes less than its 120 minutes: what it leaves unused counts at 300 a minute.
+  // The order takes less than its 120 minutes: the same experience over twice the length is half the rate.
   assert.ok(none > 0);
-  assert.ok(withFloor > none);
-  assert.ok(withFloor < 300 * 60 + none, `${withFloor} against ${none}`);
-  // Longer than the length: nothing unused, the floor changes nothing.
-  const short = { ...base, horizonMinutes: 1 };
-  assert.equal(orderRate(base.localOrder, { ...short, check: { floor: 300 } }, stops, flights), orderRate(base.localOrder, short, stops, flights));
+  assert.ok(Math.abs(orderRate(base.localOrder, { ...base, horizonMinutes: 240 }, stops, flights) - none / 2) <= 1);
+  // An older addon's rate for killing creatures ("check".floor) is not read.
+  assert.equal(orderRate(base.localOrder, { ...base, check: { floor: 300 } }, stops, flights), none);
 });
 
 // (Route.OrderRate's for the same stops, by hand: 65 of the 130 at 5 minutes, 130 at 10, 130 + 500 at 15, 130 + 900 at 19, all at 20 and 25.)

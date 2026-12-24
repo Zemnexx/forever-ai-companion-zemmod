@@ -386,12 +386,12 @@ test('zones ahead: the experience counts the creatures the work kills, and the t
   assert.ok(out.slow.perHour < out.fast.perHour);
 });
 
-test('one rate for "which order is better" (Route.OrderRate), the floor on: the AI check\'s rates equal the app\'s for the same plan; over the steps still to do from where the character stands, the time an order leaves unused at the floor', () => {
+test('one rate for "which order is better" (Route.OrderRate): the AI check\'s rates equal the app\'s for the same plan; over the steps still to do from where the character stands, nothing for the time an order leaves unused', () => {
   const out = json(PRE + `
-    FLOOR_ON()
+    LONE_RULE_ON()
     LEVEL = 25
     local r = PLAN(true)
-    local a = { payload = ns.Route:Payload(r), floor = r.floor, horizon = r.horizon }
+    local a = { payload = ns.Route:Payload(r), horizon = r.horizon }
     -- The route's own order given back: its rate and the AI's by the one rate.
     r.ai = { state = "asking", id = "ai1" }
     local own = {}
@@ -400,26 +400,29 @@ test('one rate for "which order is better" (Route.OrderRate), the floor on: the 
     a.rates = r.aiRates
     -- By hand: the steps from where the plan starts, and with its first stop done, from there.
     a.planRate = ns.Route.PlanRate(r)
-    a.noFloor = ns.Route.PlanRate(r, nil, nil, 0.0001)
+    a.twice = ns.Route.PlanRate(r, 2 * r.horizon)
     local first
+    local _, m = ns.Route.PlanRate(r)
     for _, st in ipairs(r.steps) do if st.stop then first = st break end end
     first.state = "done"
-    a.afterFirst = ns.Route.PlanRate(r, nil, r.stops[first.stop])
+    local _, rest = ns.Route.PlanRate(r, nil, r.stops[first.stop])
+    local m1 = m - rest
+    a.afterFirst = ns.Route.PlanRate(r, r.horizon - m1, r.stops[first.stop])
     -- (Charged the minutes already played, as the order in use was before: every step from where the plan started.)
     local ctx = ns.Route.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
-    a.charged = ns.Route.OrderRate(r.steps, r, ctx, r.horizon, r.at, r.floor)
+    a.charged = ns.Route.OrderRate(r.steps, r, ctx, r.horizon - m1, r.at)
     RESULT = ns.Json.Encode(a)`);
   const plan = out.payload;
-  assert.ok(out.floor > 0, 'the floor on');
-  assert.equal(plan.check.floor, out.floor);
+  assert.equal('floor' in plan.check, false);
   const stops = new Map(plan.stops.map((s) => [s.id, s]));
   const flights = new Map(plan.flights.map((f) => [Number(f.id), f]));
-  // The app's same rate of the addon's own order (the addon's numbers: its floor in "check").
+  // The app's same rate of the addon's own order (the addon's numbers).
   assert.equal(xpPerHour(plan.localOrder, plan, stops, flights), out.rates.own);
   assert.equal(out.rates.ai, out.rates.own);
   assert.equal(out.planRate, out.rates.own, 'Route.PlanRate: the same rate for the plan as made');
-  // The floor counts the minutes the order leaves unused; without it they count as nothing.
-  assert.ok(out.planRate > out.noFloor, `${out.planRate} against ${out.noFloor}`);
+  // The minutes the order leaves unused count for nothing: over twice the length, half the rate; in the app too.
+  assert.ok(Math.abs(out.twice - out.planRate / 2) <= 1, `${out.twice} against ${out.planRate}`);
+  assert.equal(xpPerHour(plan.localOrder, { ...plan, horizonMinutes: 2 * out.horizon }, stops, flights), out.twice);
   // A step done: the rest from where it was done, not charged the minutes it took.
   assert.ok(out.afterFirst > out.charged, `${out.afterFirst} against ${out.charged}`);
 });

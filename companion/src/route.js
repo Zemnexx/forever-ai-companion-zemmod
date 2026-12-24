@@ -47,13 +47,12 @@ export const FLIGHTS_SHOWN = 30;       // known flight points the AI is shown, t
 
 // The AI check's limits the addon sends once ("check": Route.CheckForApp),
 // as it sends the travel numbers: maxSteps, textSteps, the AI order's
-// margins, the hearthstone's, the steer's, crossMax, and the plan's floor
-// (experience per minute, for the one rate: orderRate). The app's own
+// margins, the hearthstone's, the steer's and crossMax. The app's own
 // values above stand in for an addon that does not send one (an older one).
 export const CHECK_DEFAULTS = {
   maxSteps: MAX_STEPS, textSteps: TEXT_STEPS, aiTravelMin: AI_TRAVEL_MIN, aiTravelShare: AI_TRAVEL_SHARE, aiLeftShare: AI_LEFT_SHARE,
   hearthMinYards: HEARTH_MIN_YARDS, hearthReadyMin: HEARTH_READY_MIN, steerMinMinutes: STEER_MIN_MINUTES, steerMaxMinutes: STEER_MAX_MINUTES,
-  steerListMax: STEER_LIST_MAX, steerNameMin: STEER_NAME_MIN, steerNameMax: STEER_NAME_MAX, crossMax: CROSS_MAX, floor: 0,
+  steerListMax: STEER_LIST_MAX, steerNameMin: STEER_NAME_MIN, steerNameMax: STEER_NAME_MAX, crossMax: CROSS_MAX,
 };
 
 // The limits a plan is checked by: the addon's ("check"), each a number
@@ -872,11 +871,8 @@ function wholeIn(steps, stops) {
 // horizon (the plan's length: a stop that straddles its end counts by the
 // part of its minutes, travel and work, that fits); the creatures an objective kills ("killXp")
 // at that objective, doubled as far as the rested pool ("rested") goes (as
-// Route.OrderMinutes); and the minutes of the horizon the order leaves
-// unused at the floor (the addon's "check".floor, experience per minute;
-// none from an older addon):
-//   (XP within the horizon + floor x the unused minutes) / the horizon.
-// Without a horizon, over the order's own minutes.
+// Route.OrderMinutes); all of it per hour of the horizon, so the minutes the
+// order leaves unused count for nothing. Without a horizon, over the order's own minutes.
 export function orderRate(steps, plan, stops, flights, crossings = crossingsOf(plan)) {
   const tr = travelModel(plan);
   const cross = { crossings, hearth: readyHearth(plan) };
@@ -916,8 +912,7 @@ export function orderRate(steps, plan, stops, flights, crossings = crossingsOf(p
     }
   });
   const m = horizon || minutes;
-  const unused = horizon ? Math.max(0, horizon - minutes) : 0;
-  return m > 0 ? Math.floor((inside + checkLimits(plan).floor * unused) / m * 60 + 0.5) : 0;
+  return m > 0 ? Math.floor(inside / m * 60 + 0.5) : 0;
 }
 // (Its older name.)
 export const xpPerHour = orderRate;
@@ -1242,7 +1237,7 @@ export function buildRouteSystem(lang = 'en', limits = CHECK_DEFAULTS) {
 - "zoneNames" (only with "playerNotes"): the zones the steer may name.
 - A stop's "needs": what its quest asks for, from the quest database: "targets" (creatures to kill, objects to use, items to collect and what they come from, "x10" when the count is known), "area" (an id: stops with the same id are done in the same place) and "group".
 - "groups": quests that share work: they need the same creatures, objects or items, or are done in the same area. Each has its "pickups" and "objectives" (stop ids), its "area" and the "sharedTargets".
-- "horizonMinutes": the plan's length, what the addon's own order takes; "rested": the experience still doubled by rest (the creatures' experience counts double up to it); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives (a plan is 45 minutes to three hours long: the addon stops where nothing left is worth more than killing creatures where the player stands); "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, one among the "flightCandidates" known ones nearest each end (the pair that takes the fewest minutes), taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
+- "horizonMinutes": the plan's length, what the addon's own order takes; "rested": the experience still doubled by rest (the creatures' experience counts double up to it); "planMinutes", "planXp" and "planXpPerHour": what the addon's own order ("localOrder") takes and gives (a plan is 45 minutes to three hours long: the addon stops where nothing left is worth it beside the rest of the plan, or where the quests in reach run out); "travel": the addon's time model for the legs between stops ("yardsPerSecond" on the ground, "roadFactor" for the way around, and between zones the way goes through the places where they connect, so a straight line across a mountain range is longer than it looks; a flight between two known flight points, one among the "flightCandidates" known ones nearest each end (the pair that takes the fewest minutes), taken when the leg is "flyMinYards" or longer on the ground and the walks to and from the flight points, the flight and "flightFixedMinutes" take less time than the way on the ground (when "flyCut" is given instead: when the leg is "flyMinYards" or longer and walking to and from the flight points cuts it by "flyCut", or "flyCutSameZone" within one zone): its minutes along the game's own flight paths ("flightTimes", when given: [from id, to id, minutes]), else the straight line x "flightBend" at "flightYardsPerSecond", plus "flightFixedMinutes"; and "zoneChangeMinutes" more for every leg into another zone).
 The stops are already chosen: the quests worth the most experience per minute from here, by their worth, the creatures their work kills included, for about "planMinutes" minutes of play. Your job is their order.
 
 ## Rules
@@ -1256,7 +1251,7 @@ The stops are already chosen: the quests worth the most experience per minute fr
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
 - Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon". A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it.
-- A stop with "lastChance": true is a quest that loses its value at the character's next level (it turns green or grey, the game stops offering it, or it gives less than killing creatures): keep it in the order, before the character levels.
+- A stop with "lastChance": true is a quest that loses its value at the character's next level (it turns green or grey, or the game stops offering it): keep it in the order, before the character levels.
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".

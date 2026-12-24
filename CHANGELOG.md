@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.31.0 (addon 1.37.0)
+
+### Changed: the quest route no longer compares quests with killing mobs
+
+At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "nothing else within your level limit beats about 729 XP/min (killing mobs here)". Single quests at 580 and 568 XP a minute were left out, and the AI was still asked to order a plan with no steps. The owner's decision: a route is always wanted, so the comparison goes.
+
+- **No quest is left out, and no plan cut short, because grinding would earn more.** The first 45 minutes take the best quests there are. In the stand-in the owner's case goes from an empty plan to 24 minutes with both single quests.
+- **What still shapes a plan:** the best experience per minute first, with the rides counted; past 45 minutes an addition must reach three quarters of the plan's own rate; 3 hours at most; the level limit, your notes and the elite, group and dungeon rules; a sea trip needs 3 quests with work across; a lone quest far away does not fill the first 45 minutes. When no hub is left anywhere, the best single quests are planned.
+- **Last chance** now means a quest the route would leave out, or only take on the way, one level up (it turns green or grey, or is no longer offered). It needs half of the plan's rate to get in, and only when its trip is already paid: every stop in a zone the plan visits, or within 3 minutes of the way.
+- **Two orders are compared by experience over the compared length,** with nothing credited for minutes left unused, in the addon and in the app's same check. The AI is no longer told about killing creatures.
+- **A group's far errand no longer rides along with its group:** a member that adds more than 3 minutes of travel needs three quarters of the group's rate.
+- **A short or empty plan says why** from what was actually left out: lone quests far away, quests across the sea, quests with no room, the level limit. An empty plan shows that on the tracker in place of "Route complete!", and the AI is not asked to order it.
+- `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
+- **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
+- Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
 ## 2.30.0 (addon 1.36.2)
 
 ### Changed: Armory analyses count your unspent talent points (Armory 0.12.0)

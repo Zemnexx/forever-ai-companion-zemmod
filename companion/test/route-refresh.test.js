@@ -1,7 +1,7 @@
 // What a plan keeps from when it was made, read again (Route.lua:
 // Route.Refresh at each re-sort, Route:BindChanged at HEARTHSTONE_BOUND,
 // Route.Relevel at a level-up): the hearthstone (a bind moved mid-route:
-// the hearth step goes to the new one), the rested pool, the floor, each
+// the hearth step goes to the new one), the rested pool, each
 // stop's levels above the character. The stand-in's world (route-game.js):
 // at Splintertree Post, the hearthstone bound at Orgrimmar's inn.
 import test from 'node:test';
@@ -40,17 +40,15 @@ test('the hearthstone bound elsewhere mid-route: the plan\'s hearthstone follows
   assert.match(en.row, /Orgrimmar/);
 });
 
-test('each re-sort reads the rested pool and the floor again; a level gained sets each stop\'s levels above the character again', () => {
+test('each re-sort reads the rested pool again; a level gained sets each stop\'s levels above the character again', () => {
   const out = json(`
     GIVE_WORK()
-    FLOOR_ON()
+    LONE_RULE_ON()
     local r = PLAN(true)
-    local a = { rested = r.rested or false, floor = r.floor }
+    local a = { rested = r.rested or false }
     GetXPExhaustion = function() return 40000 end
     ns.Route:Resort("test")
     a.restedAfter = r.rested
-    a.floorAfter = r.floor
-    a.floorWant = math.floor(ns.Route.Floor(25, ns.Route.Calibration().work, 40000) * 10 + 0.5) / 10
     -- Old Errand (12) and Kolkar Leaders (25) at level 25, then 26.
     a.rel = { r.stops.o850 and r.stops.o850.rel or false }
     LEVEL = 26
@@ -59,8 +57,6 @@ test('each re-sort reads the rested pool and the floor again; a level gained set
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.rested, false);
   assert.equal(out.restedAfter, 40000);
-  assert.ok(out.floorAfter > out.floor, `${out.floorAfter} against ${out.floor}`);
-  assert.equal(out.floorAfter, out.floorWant);
   assert.deepEqual(out.rel, [0]);
   assert.deepEqual(out.relAfter, [-1, 26]);
 });

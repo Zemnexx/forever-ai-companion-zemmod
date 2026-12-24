@@ -42,8 +42,8 @@ test('plan notes: folded by default, the steps right under the toggle, source li
     a.rows = ns.RouteUI.rows[1] and ns.RouteUI.rows[1].shown
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.toggle, true);
-  // The default world: two zones ahead and one left-out line, no advice (a local plan).
-  assert.equal(out.label, '[+] Show plan notes: 2 zones ahead, 1 note');
+  // The default world: two zones ahead and two left-out lines (a short plan, what the options leave out), no advice (a local plan).
+  assert.equal(out.label, '[+] Show plan notes: 2 zones ahead, 2 notes');
   assert.equal(out.area, false);
   assert.equal(out.advice, false);
   assert.equal(out.zones, false);
@@ -99,7 +99,7 @@ test('plan notes: a click opens them in their own area, saved per character, kep
   assert.equal(a.open.stepsUnderNotes, true, 'the steps start under the notes area');
   assert.equal(a.open.stepsUnderToggle, false);
   assert.match(a.zonesText, /^Zones ahead:\n/);
-  assert.equal(a.leftText, 'Left out: 1 group, 1 dungeon, 2 grey.');
+  assert.match(a.leftText, /^Planned \d+ min, less than 45: few quests within your level limit can be planned from here\.\nLeft out: 1 group, 1 dungeon, 2 grey\.$/);
   // The stand-in measures every text at 10: 10 + 4 + 10.
   assert.deepEqual(a.zonesAt, [true, 0]);
   assert.deepEqual(a.leftAt, [true, -14]);
@@ -125,10 +125,10 @@ test('plan notes: the folded toggle names only the parts that have something, in
     local a = {}
     local function label() ns.RouteUI:RefreshView(); return p.notesToggle.label.text end
     a.plain = label()
-    -- Advice and the left-out line, no zones.
+    -- Advice and the two left-out lines (the short plan's, the options'), no zones.
     r.advice, r.outlook = "Start with the turn-ins.", nil
     a.noZones = label()
-    -- Advice, nine zones ahead and three left-out lines.
+    -- Advice, nine zones ahead and four left-out lines.
     r.outlook = {}
     for i = 1, 9 do r.outlook[i] = { other = true, name = "Zone " .. i, quests = 3 } end
     r.pickedUp, r.added = 2, { "Wood for the Front" }
@@ -137,20 +137,20 @@ test('plan notes: the folded toggle names only the parts that have something, in
     r.advice, r.pickedUp, r.added = nil, 0, nil
     r.outlook = { { other = true, name = "Zone 1", quests = 3 } }
     ns.Route:SetOption("grey", true)
-    r.excluded = {}
+    r.excluded, r.short = {}, nil
     a.oneZone = label()
     a.summary = { ns.RouteUI.NotesSummary(true, 0, 0), ns.RouteUI.NotesSummary(false, 0, 2), ns.RouteUI.NotesSummary(false, 0, 0) or false }
     RESULT = ns.Json.Encode(a)`;
   const en = json(script);
-  assert.equal(en.plain, '[+] Show plan notes: 2 zones ahead, 1 note');
-  assert.equal(en.noZones, '[+] Show plan notes: advice, 1 note');
-  assert.equal(en.all, '[+] Show plan notes: advice, 9 zones ahead, 3 notes');
+  assert.equal(en.plain, '[+] Show plan notes: 2 zones ahead, 2 notes');
+  assert.equal(en.noZones, '[+] Show plan notes: advice, 2 notes');
+  assert.equal(en.all, '[+] Show plan notes: advice, 9 zones ahead, 4 notes');
   assert.equal(en.oneZone, '[+] Show plan notes: 1 zone ahead');
   assert.deepEqual(en.summary, ['advice', '2 notes', false]);
   const es = json(script, { LOCALE: 'esES' });
-  assert.equal(es.all, '[+] Mostrar notas del plan: consejo, 9 zonas por delante, 3 notas');
+  assert.equal(es.all, '[+] Mostrar notas del plan: consejo, 9 zonas por delante, 4 notas');
   assert.equal(es.oneZone, '[+] Mostrar notas del plan: 1 zona por delante');
-  assert.equal(es.noZones, '[+] Mostrar notas del plan: consejo, 1 nota');
+  assert.equal(es.noZones, '[+] Mostrar notas del plan: consejo, 2 notas');
 });
 
 test('plan notes: nothing to show hides the toggle, even when saved open; the steps start under the stale line', () => {
@@ -160,7 +160,7 @@ test('plan notes: nothing to show hides the toggle, even when saved open; the st
     QUESTS[130], QUESTS[861] = nil, nil
     for i, e in ipairs(LOG) do if e.id == 861 then table.remove(LOG, i) break end end
     local r = PLAN(true)
-    r.outlook, r.advice = nil, nil
+    r.outlook, r.advice, r.short = nil, nil, nil
     ns.Core:CharData().routeTracker = { notesOpen = true }
     ns.UI:Show()
     ns.RouteUI:ShowView()
