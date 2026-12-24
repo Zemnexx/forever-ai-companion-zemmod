@@ -712,6 +712,17 @@ function Route.SameDungeon(here, p)
   return here.zone ~= nil and p.zone == here.zone
 end
 
+-- Is quest q a dungeon quest by where its work is (QuestHelp.byPlace: no tag
+-- says so) and the character (here) not in that instance? Then it is not on
+-- the way, whatever else of it is near: QuestieDB has no place for the work
+-- inside, and the instance may be a raid nothing marks as one.
+function Route.WorkElsewhere(q, here)
+  local QH = ns.QuestHelp
+  local by = QH and type(QH.byPlace) == "table" and QH.byPlace[q]
+  if type(by) ~= "table" or by.kind ~= "dungeon" then return false end
+  return not (Route.InDungeon(here) and here.zone == by.name)
+end
+
 -- Yards between two places: in the world when both have world positions,
 -- else estimated from the same map (a zone map is a few thousand yards
 -- across: "map"), else a rough guess by zone ("rough"), which orders the
@@ -1194,6 +1205,24 @@ function Route.QuestTagsText(r)
   end
   if #left > 0 then text = text .. "; left out of this plan: " .. table.concat(left, ", ") end
   return text
+end
+
+-- "118 instance zones known; by where their work is: 9229 raid (Naxxramas)",
+-- for /ia datos: the quests whose kind came from it this session
+-- (QuestHelp.byPlace), WORK_INSIDE_SHOWN at most.
+Route.WORK_INSIDE_SHOWN = 12
+function Route.WorkInsideText()
+  local QH = ns.QuestHelp
+  local n, ids = 0, {}
+  for _ in pairs(QH and QH.Instances and QH.Instances() or {}) do n = n + 1 end
+  if n == 0 then return "no instance zones known (QuestieDB)" end
+  local by = type(QH.byPlace) == "table" and QH.byPlace or {}
+  for q in pairs(by) do ids[#ids + 1] = q end
+  table.sort(ids)
+  local out = {}
+  for i = 1, math.min(#ids, Route.WORK_INSIDE_SHOWN) do out[i] = string.format("%s %s (%s)", tostring(ids[i]), by[ids[i]].kind, tostring(by[ids[i]].name)) end
+  if #ids > #out then out[#out + 1] = "... " .. #ids .. " in all" end
+  return string.format("%d instance zones known; by where their work is: %s", n, #out > 0 and table.concat(out, ", ") or "none")
 end
 
 function Route.Difficulty(rel)
@@ -4648,6 +4677,7 @@ function Route.OnWayNow(r, list, n, here)
   local dungeon = Route.InDungeon(here)
   local way
   for _, s in ipairs(list) do way = way or s.onWay end
+  if way == "dungeon" and list[1] and Route.WorkElsewhere(list[1].q, here) then return false end
   local function near(p, objective, handIn)
     if not (placed(p) and p.zone) then return false end
     if way == "dungeon" and objective and dungeon and Route.SameDungeon(here, p) then return true end
@@ -6594,6 +6624,7 @@ function Route.Select(stops, here, opts)
       if ok and u.split and not coveredBy(u, zonesOf(route.seq)) then ok = false end
       for q in pairs(u.qs) do
         local n = opts.needs and opts.needs[q]
+        if ok and u.onWay == "dungeon" and Route.WorkElsewhere(q, here) then ok = false end
         for _, a in ipairs(toPick and type(n) == "table" and type(n.a) == "table" and n.a or Route.RemainingPlaces(n)) do
           if ok and not onWay(a, u, true) then ok = false end
         end
@@ -9104,12 +9135,19 @@ local NEARBY_NOT_EXPECTED = { minLevel = true, maxLevel = true, race = true, cla
 -- (L; ns.Locales.en for the diagnostics): raid, pvp, daily and weekly
 -- quests and repeats are never planned, elite and group quests only when easy and on the way (notEasy:
 -- the levels above the character of one that is not easy, below it < 0),
--- dungeon quests only on the way. nil for a normal quest.
+-- dungeon quests only on the way. nil for a normal quest. id: the quest,
+-- when known: one whose kind came from where its work is (QuestHelp.byPlace)
+-- says so, with the instance's name.
 local KIND_WHY = { elite = "ROUTE_WHY_ELITE", group = "ROUTE_WHY_GROUP", dungeon = "ROUTE_WHY_DUNGEON", raid = "ROUTE_WHY_RAID",
   pvp = "ROUTE_WHY_PVP", ["repeat"] = "ROUTE_WHY_REPEAT", daily = "ROUTE_WHY_DAILY", weekly = "ROUTE_WHY_WEEKLY",
   repeatable = "ROUTE_WHY_REPEATABLE" }
-function Route.KindReason(kind, notEasy, texts)
+function Route.KindReason(kind, notEasy, texts, id)
   texts = texts or L
+  local QH = ns.QuestHelp
+  local by = id and QH and type(QH.byPlace) == "table" and QH.byPlace[id]
+  if type(by) == "table" and by.kind == kind and by.name and (kind == "raid" or kind == "dungeon") then
+    return string.format(kind == "raid" and texts.ROUTE_WHY_RAID_INSIDE or texts.ROUTE_WHY_DUNGEON_INSIDE, by.name)
+  end
   local key = KIND_WHY[kind]
   if not key then return nil end
   if num(notEasy) and (kind == "elite" or kind == "group") then
@@ -9405,7 +9443,7 @@ function Route:RouteReason(r, id, rel)
   if lb.notes and lb.notes[id] then return "left out by your steering (" .. tostring(lb.notes[id]) .. ")" end
   if why == "hard" then return string.format("level limit (+%d, limit +%d)", rel or 0, lb.cap or 0) end
   if why == "failed" then return "failed" end
-  if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en) end
+  if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en, id) end
   if why == "rep" then return Route.RepReason(lb.repLeft and lb.repLeft[id], en) end
   if why == "notOffered" then return en.ROUTE_WHY_NOT_OFFERED end
   if why == "skipped" then
@@ -9439,6 +9477,9 @@ function Route:RouteReason(r, id, rel)
     if nw.why == "away" then
       return string.format("its work is on %s (%s): left for a route there", tostring(nw.contName or "?"), tostring(nw.zone or "?"))
     end
+    -- (No place because it is inside an instance: said so.)
+    local by = nw.what == "work" and ns.QuestHelp and ns.QuestHelp.byPlace and ns.QuestHelp.byPlace[id]
+    if by then return Route.KindReason(by.kind, nil, en, id) end
     return Route.NoPlaceText(nw.what) .. ": never only picked up"
   end
   -- Its work spread over zones the plan doesn't go to (Route.Select's split rule).
@@ -9490,7 +9531,7 @@ function Route:RouteReason(r, id, rel)
       return string.format("%s (%+d): right where you are or next to your other objectives, but worth less per minute than the plan (or no room)",
         kind, s.rel or rel or 0)
     end
-    return Route.KindReason(kind, nil, en)
+    return Route.KindReason(kind, nil, en, id)
   end
   if not placed(s) then return "giver not placed" end
   local at = r.at or {}
@@ -9527,7 +9568,7 @@ function Route:PoolReason(r, row, rel)
   local lb = self.lastBuild or {}
   if row.kind then
     local hard = (row.kind == "elite" or row.kind == "group") and (num(rel) or 0) > -Route.ELITE_EASY_BELOW
-    return Route.KindReason(row.kind, hard and (num(rel) or 0) or nil, ns.Locales and ns.Locales.en or L)
+    return Route.KindReason(row.kind, hard and (num(rel) or 0) or nil, ns.Locales and ns.Locales.en or L, row.id)
       or (tostring(row.kind) .. " quest")
   end
   local cap = lb.cap or num(self:Option("levelCap")) or 0
@@ -11100,7 +11141,7 @@ function Route.LeaveOut(r, hard, at)
     if h.kind == "group" or h.kind == "elite" then
       say(string.format(h.kind == "group" and L.ROUTE_HARD_GROUP_NOTE or L.ROUTE_HARD_ELITE_NOTE, title, h.rel))
     else
-      say(string.format(L.ROUTE_HARD_KIND_NOTE, title, Route.KindReason(h.kind) or tostring(h.kind)))
+      say(string.format(L.ROUTE_HARD_KIND_NOTE, title, Route.KindReason(h.kind, nil, nil, h.q) or tostring(h.kind)))
     end
     if #r.hardLeft < Route.HARD_KEPT then r.hardLeft[#r.hardLeft + 1] = { q = h.q, kind = h.kind, rel = h.rel, at = at } end
   end
@@ -11239,7 +11280,9 @@ function Route:OnLogChanged(newLevel)
         else
           -- Re-sorting off (AddQuest not asked): the options alone say why.
           if not resort then why = self:OptionsLeaveOut(q) end
+          local noted = not r.stale
           markStale(r, "accepted", q.title, why, q.level, info)
+          if noted then r.stale.q = q.id end
         end
       end
     end
@@ -12808,7 +12851,7 @@ function Route:Row(st, r, here, cur, i)
     if st.goneWhy == "elite" or st.goneWhy == "group" then row.gone = string.format(row.gone, num(st.goneRel) or 0) end
   elseif st.state == "gone" and KIND_WHY[st.goneWhy or ""] then
     -- (A kind found after the plan: dungeon, raid, pvp, a repeat... Route.LeaveOut.)
-    row.gone = Route.KindReason(st.goneWhy)
+    row.gone = Route.KindReason(st.goneWhy, nil, nil, s and s.q)
   end
   if not st.state and s and s.waitTask then row.wait = L.ROUTE_TASK_FIRST end
   if st.state == "skipped" and st.skippedWith then
@@ -13670,7 +13713,7 @@ function Route:StaleText(r)
       local level = num(safe(UnitLevel, "player")) or r.level
       local rel = num(s.qlevel) and s.qlevel > 0 and level and s.qlevel - level or nil
       local hard = (reason == "elite" or reason == "group") and rel ~= nil and rel > -Route.ELITE_EASY_BELOW
-      return string.format(L.ROUTE_STALE_ACCEPTED_KIND, title, Route.KindReason(reason, hard and rel or nil))
+      return string.format(L.ROUTE_STALE_ACCEPTED_KIND, title, Route.KindReason(reason, hard and rel or nil, nil, s.q))
     end
     -- (Above the limit: too far above, or within LATER_LEVELS but not on the way.)
     if reason == "levelCap" or reason == "above" then return string.format(L.ROUTE_STALE_ACCEPTED_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
@@ -15030,6 +15073,8 @@ function Route:Diagnostics()
   -- The quest tags the game reported (QuestHelp.QuestTag), and the quests
   -- this plan left out once their tag showed (Route.LeaveOut).
   d.questTags = Route.QuestTagsText(r)
+  -- The quests judged by where their work is, not by a tag (QuestHelp.WorkInside).
+  d.workInside = Route.WorkInsideText()
   -- The time model's factors learned from real play (Route.Calibration), with or without a plan.
   d.calibration = Route.CalibrationText()
   -- The speed measured in the game, mounted and on foot (Route:TrackSpeed), and the one in use.

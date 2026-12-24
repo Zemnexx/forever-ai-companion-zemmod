@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.1)
+## 2.31.0 (addon 1.37.2)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,18 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Changed (addon 1.37.2): a quest is judged by where its work is
+
+The route decided "raid" and "dungeon" from a quest's tag alone. The owner asked for it to look at where the work is.
+
+- **A quest whose remaining work can only be done inside an instance counts as a quest of that instance,** tag or no tag. Each target is read with all its sources: one creature, object or vendor in the open world makes it open-world work. A quest with some work outside and some only inside counts by its inside part, since it cannot be finished outside; a part the log shows as done no longer counts.
+- **Instances come from QuestieDB's own table of dungeon zones,** not from a list in the addon. Without that table the rule is off.
+- **Raid or dungeon:** QuestieDB has no raid field, so an instance counts as a raid when the game tagged a quest filed there as raid, or the database's raid flag is on the quests filed there. A raid quest by place is never planned. A dungeon quest by place is taken only while the character is inside that instance (stricter than a tagged dungeon quest, which is also taken next to its objectives), because some raids come out as "dungeon" by this test. Work only inside a battleground counts as PvP.
+- A quest complete in the log is handed in whatever its kind.
+- The left-out reasons name the instance ("raid, never planned: its work is inside Naxxramas"), and `/ia datos` has a `workInside` line.
+- **This did not explain "The Elemental Equation" (9128)**, the quest that prompted it: in Forever's data its 30 Cores of Elements drop from ordinary creatures in Eastern Plaguelands. What makes it look good is the route counting 1.5 kills per item whatever the drop rate; that is not changed here.
+- Tested against the stand-in only; the fixed cases plan as before.
 
 ### Fixed (addon 1.37.1, from the owner's first plans on 1.37.0)
 

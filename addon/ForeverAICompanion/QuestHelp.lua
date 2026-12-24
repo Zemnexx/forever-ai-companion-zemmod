@@ -3012,6 +3012,161 @@ local function eliteKill(db, id)
   return false
 end
 
+-- Work inside instances ----------------------------------------------------------
+-- Some quests whose work is inside a raid or a dungeon carry no tag, so a
+-- quest is also judged by where its work is. QuestieDB files the creatures
+-- and objects of an instance under the instance's own zone id, and has the
+-- table of those zones (its support data's "ZoneDB": dungeons = { [area id]
+-- = { name, { other area ids }, ... } }, battlegrounds among them).
+
+-- That table by area id, the other ids too: { [area] = { id, name } }, or
+-- nil without it (then no quest is judged by its place). From QuestieDB,
+-- else from Questie.
+function QuestHelp.Instances()
+  if QuestHelp.instanceAreas then return QuestHelp.instanceAreas end
+  local ok, zones = pcall(function() return LibQuestieDB.Support.Get("ZoneDB").private.dungeons end)
+  if not ok or type(zones) ~= "table" then
+    ok, zones = pcall(function() return QuestieLoader:ImportModule("ZoneDB"):GetDungeons() end)
+  end
+  if not ok or type(zones) ~= "table" or next(zones) == nil then return nil end
+  local out = {}
+  for area, z in pairs(zones) do
+    if num(area) and type(z) == "table" then
+      local inst = { id = area, name = areaName(area) or (type(z[1]) == "string" and z[1]) or ("#" .. area) }
+      out[area] = inst
+      for _, other in ipairs(list(z[2])) do out[other] = out[other] or inst end
+    end
+  end
+  QuestHelp.instanceAreas = out
+  return out
+end
+
+-- The parts of quest id's work found only inside instances: { { name, inst
+-- } }, or false. One entry per target (a creature, an object, an item, a
+-- kill credit, the place of its triggerEnd). One source in the open world
+-- (a creature, an object or a vendor) makes a target open-world work.
+-- Sources with no spawn in QuestieDB say nothing; a target with only those
+-- is not counted. Every source is read, up to the first in the open world
+-- (QuestHelp:Needs stops at NEED_SOURCES). Kept for the session.
+local insideCache = {}
+function QuestHelp.InsideParts(id)
+  local db, areas = database(), QuestHelp.Instances()
+  if not db or not areas or not num(id) then return false end
+  if insideCache[id] ~= nil then return insideCache[id] end
+  local parts = {}
+  -- Where a spawn list is: "open", an instance (the lowest id), or nil (nowhere known).
+  local function where(spawns)
+    local found
+    for area, points in pairs(type(spawns) == "table" and spawns or {}) do
+      if type(points) == "table" and next(points) ~= nil then
+        local inst = areas[area]
+        if not inst then return "open" end
+        if not found or inst.id < found.id then found = inst end
+      end
+    end
+    return found
+  end
+  local function part(name, sources)
+    local inside
+    for _, s in ipairs(sources) do
+      local at = where(s.spawns or get(s[1], s[2], "spawns"))
+      if at == "open" then return end
+      inside = inside or at
+    end
+    if inside then parts[#parts + 1] = { name = type(name) == "string" and name or nil, inst = inside } end
+  end
+  local function from(sources, entity, ids)
+    for _, sid in ipairs(list(ids)) do if num(sid) then sources[#sources + 1] = { entity, sid } end end
+    return sources
+  end
+  local obj = get(db.quest, id, "objectives")
+  obj = type(obj) == "table" and obj or {}
+  local function first(e) return num(e) or (type(e) == "table" and num(e[1])) or nil end
+  for g, entity in ipairs({ db.npc, db.object }) do
+    for _, e in ipairs(list(obj[g])) do
+      local t = first(e)
+      if t then part(get(entity, t, "name"), { { entity, t } }) end
+    end
+  end
+  for _, e in ipairs(list(obj[3])) do
+    local item = first(e)
+    if item then
+      local sources = from({}, db.npc, get(db.item, item, "npcDrops"))
+      from(sources, db.object, get(db.item, item, "objectDrops"))
+      from(sources, db.npc, get(db.item, item, "vendors"))
+      part(get(db.item, item, "name"), sources)
+    end
+  end
+  for _, e in ipairs(list(obj[5])) do
+    if type(e) == "table" then part(type(e[3]) == "string" and e[3] or get(db.npc, e[2], "name"), from({}, db.npc, e[1])) end
+  end
+  local te = get(db.quest, id, "triggerEnd")
+  if type(te) == "table" and type(te[2]) == "table" then part(te[1], { { spawns = te[2] } }) end
+  insideCache[id] = #parts > 0 and parts or false
+  return insideCache[id]
+end
+
+-- Is instance `inst` a raid, for quest id? QuestieDB's table does not say
+-- which are, so from what is known of quests, never on doubt: the game
+-- tagged a quest filed under it (zoneOrSort) as a raid's and none as a
+-- dungeon's; or QuestieDB flags quests filed under it as made for a raid
+-- group (questFlags 64), and this quest too, or every one of them. The flag
+-- alone says nothing: open-world quests carry it (The Elemental Equation).
+QuestHelp.RAID_FLAG = 64
+function QuestHelp.RaidInstance(inst, id)
+  local db = database()
+  if not db or not index then return false end
+  local store = tagStore(false) or {}
+  local function flagged(q) return hasBit(num(get(db.quest, q, "questFlags")) or 0, QuestHelp.RAID_FLAG) end
+  local n, flags, raid, dungeon = 0, 0, false, false
+  for area, i in pairs(QuestHelp.Instances() or {}) do
+    if i == inst then
+      for _, q in ipairs(index.byArea[area] or {}) do
+        n = n + 1
+        if flagged(q) then flags = flags + 1 end
+        local kind = type(store[q]) == "table" and store[q].kind
+        raid, dungeon = raid or kind == "raid", dungeon or kind == "dungeon"
+      end
+    end
+  end
+  if raid ~= dungeon then return raid end
+  return flags > 0 and (flags == n or flagged(id))
+end
+
+-- The kind quest id's work gives it: "raid", "dungeon" (also an instance
+-- not known to be a raid) or "pvp" (a battleground), and the instance's
+-- name; nil when none of its work is only inside an instance. A quest with
+-- some work in the open world and some only inside one counts by the part
+-- inside: without it, it can't be finished. inLog: it is in the log, where a
+-- part the game counts as done no longer counts.
+function QuestHelp.WorkInside(id, inLog)
+  local parts = QuestHelp.InsideParts(id)
+  if not parts then return nil end
+  local done = {}
+  if inLog and C_QuestLog and C_QuestLog.GetQuestObjectives then
+    local ok, objectives = pcall(C_QuestLog.GetQuestObjectives, id)
+    for _, o in ipairs(ok and type(objectives) == "table" and objectives or {}) do
+      if type(o) == "table" and o.finished == true and type(o.text) == "string" then done[#done + 1] = o.text:lower() end
+    end
+  end
+  local kind, name
+  for _, p in ipairs(parts) do
+    local left = true
+    for _, text in ipairs(p.name and done or {}) do if text:find(p.name:lower(), 1, true) then left = false break end end
+    if left then
+      if QuestHelp.BATTLEGROUND_AREAS[p.inst.id] then
+        if not kind then kind, name = "pvp", p.inst.name end
+      elseif QuestHelp.RaidInstance(p.inst, id) then return "raid", p.inst.name
+      elseif kind ~= "dungeon" then kind, name = "dungeon", p.inst.name end
+    end
+  end
+  return kind, name
+end
+
+-- The quests whose kind came from where their work is, not from a tag:
+-- { [id] = { kind, name (the instance's) } }, as QuestHelp.Kind last said.
+QuestHelp.byPlace = {}
+
 -- What kind of quest it is, for the route: "daily", "weekly", "repeat",
 -- "repeatable", "pvp", "raid", "dungeon", "group", "elite", or nil for a
 -- normal one. The repeat kinds first (QuestHelp.Repeatable: never planned,
@@ -3024,7 +3179,22 @@ end
 -- suggested group size, then Questie's own checks when Questie is loaded,
 -- then its creatures to kill: an elite one makes it an elite quest
 -- (eliteKill), though nothing tags it so.
+-- A tag of a raid, a dungeon or a battleground is taken as it is. Without
+-- one, where its work is says more than the rest: a quest with work found
+-- only inside an instance is a quest of that instance (QuestHelp.WorkInside).
 function QuestHelp.Kind(id, suggestedGroup, inLog)
+  local kind = QuestHelp.TagKind(id, suggestedGroup, inLog)
+  if not num(id) then return kind end
+  QuestHelp.byPlace[id] = nil
+  if kind and kind ~= "elite" and kind ~= "group" then return kind end
+  local place, name = QuestHelp.WorkInside(id, inLog ~= nil)
+  if not place then return kind end
+  QuestHelp.byPlace[id] = { kind = place, name = name }
+  return place
+end
+
+-- The same without looking at where its work is.
+function QuestHelp.TagKind(id, suggestedGroup, inLog)
   local as = QuestHelp.Repeatable(id, inLog)
   if as == "daily" or as == "weekly" or as == "repeat" then return as end
   if as == "first time" and QuestHelp.SkipRepeatables() then return "repeatable" end
