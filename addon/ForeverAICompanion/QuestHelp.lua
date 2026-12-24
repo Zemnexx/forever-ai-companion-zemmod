@@ -3461,8 +3461,112 @@ local function homeFirst(sources, home)
   return here
 end
 
+-- How often a creature drops an item ---------------------------------------------
+-- QuestieDB's support data has three tables, as Questie reads them (its
+-- DropDB): { [item] = { [creature] = percent, 0 to 100 } }. In order:
+--   corrections by hand (a negative number names the table to read: -1
+--     Wowhead's, -2 the next one);
+--   items that drop only for a player on their quest (from cmangos);
+--   Wowhead's, of every kill anyone reported.
+-- An item in the second table is never read from Wowhead's: there the kills
+-- of players not on the quest count too, and the number is far too low.
+-- Questie has them as tables once it has started (DropDB.tableWowhead...);
+-- QuestieDB keeps two of them as text ("return { [22527] = { -- Core of
+-- Elements [8519] = 5.0848, ... } }", over half a megabyte), of which only the
+-- items asked for are read. Kept for the session.
+local dropRows = {}
+QuestHelp.PSERVER_RATE, QuestHelp.WOWHEAD_RATE = -2, -1
+
+-- Item `item`'s rows in text table `data`, or nil.
+function QuestHelp.DropRowsIn(data, item)
+  if type(data) ~= "string" then return nil end
+  local key, from = "[" .. item .. "]", 1
+  while true do
+    local _, last = data:find(key, from, true)
+    if not last then return nil end
+    -- (The same number is also a creature's key, with no table of its own.)
+    local block = data:match("^%s*=%s*(%b{})", last + 1)
+    if block then
+      local rows = {}
+      for npc, rate in block:gsub("%-%-[^\n]*", ""):gmatch("%[(%d+)%]%s*=%s*([%d%.]+)") do rows[tonumber(npc)] = tonumber(rate) end
+      return rows
+    end
+    from = last + 1
+  end
+end
+
+-- The three tables' rows for an item: { fixed, quest, wowhead, from =
+-- "Questie" or "QuestieDB" }, or nil when neither has the tables.
+function QuestHelp.DropRows(item)
+  if dropRows[item] then return dropRows[item] end
+  local out
+  local ok, mod = pcall(function() return QuestieLoader:ImportModule("DropDB") end)
+  if ok and type(mod) == "table" and type(mod.tableWowhead) == "table" then
+    out = { fixed = list(mod.tableCorrections)[item], quest = list(mod.tablePserver)[item], wowhead = mod.tableWowhead[item], from = "Questie" }
+  else
+    local okS, data = pcall(function() return LibQuestieDB.Support.Get("QuestieClassicItemDrops") end)
+    if not okS or type(data) ~= "table" or type(data.wowheadData) ~= "string" then return nil end
+    local okC, fixes = pcall(function() return LibQuestieDB.Support.Get("QuestieItemDropCorrections").Era end)
+    out = { fixed = okC and list(fixes)[item] or nil, quest = QuestHelp.DropRowsIn(data.cmangosData, item),
+      wowhead = QuestHelp.DropRowsIn(data.wowheadData, item), from = "QuestieDB" }
+  end
+  dropRows[item] = out
+  return out
+end
+
+-- The percent of the time creature npc drops item `item`, or nil when no table says.
+function QuestHelp.DropRate(item, npc)
+  local rows = QuestHelp.DropRows(item)
+  if not rows then return nil end
+  local function of(t)
+    local v = type(t) == "table" and num(t[npc])
+    return v and v > 0 and math.min(v, 100) or nil
+  end
+  local fix = type(rows.fixed) == "table" and num(rows.fixed[npc])
+  if fix and fix > 0 then return math.min(fix, 100) end
+  if fix == QuestHelp.WOWHEAD_RATE and of(rows.wowhead) then return of(rows.wowhead) end
+  if type(rows.quest) == "table" then return of(rows.quest) end
+  return of(rows.wowhead)
+end
+
+-- What an item drops at where the route goes for it: of its sources read
+-- (t.from: { { spawns, rate, object } }), those with a spawn point in `zone`
+-- (none there: all of them), the creatures' rates weighed by their spawn
+-- points, since the player kills whatever stands there: { kills (per item),
+-- lo, hi (percent) }. nil when no rate is known for any (a source without one
+-- is left out of the mix), or when an object there gives it too: then
+-- nobody has to kill for it.
+local function dropMix(t, zone)
+  local function mix(area)
+    local n, sum, lo, hi, any, object = 0, 0, nil, nil, false, false
+    for _, s in ipairs(t.from) do
+      local points = 0
+      for a, list_ in pairs(type(s.spawns) == "table" and s.spawns or {}) do
+        if not area or a == area then
+          for _, pt in ipairs(list(list_)) do
+            local x, y = type(pt) == "table" and num(pt[1]), type(pt) == "table" and num(pt[2])
+            if x and y and x >= 0 and y >= 0 then points = points + 1 end
+          end
+        end
+      end
+      if points > 0 then
+        any = true
+        if s.object then object = true
+        elseif s.rate then
+          n, sum = n + points, sum + points * s.rate
+          lo, hi = math.min(lo or s.rate, s.rate), math.max(hi or s.rate, s.rate)
+        end
+      end
+    end
+    return any, not object and sum > 0 and { kills = 100 * n / sum, lo = lo, hi = hi } or nil
+  end
+  local any, out = mix(zone)
+  if not any and zone then any, out = mix(nil) end
+  return out
+end
+
 local function itemTarget(db, id, step, home)
-  local t = { key = "i" .. id, name = nameOf(db.item, id), kind = "collect", clusters = {}, via = {}, viaNames = {} }
+  local t = { key = "i" .. id, name = nameOf(db.item, id), kind = "collect", clusters = {}, via = {}, viaNames = {}, from = {} }
   local sources = {}
   for _, sid in ipairs(list(get(db.item, id, "npcDrops"))) do if num(sid) then sources[#sources + 1] = { db.npc, "n", sid } end end
   for _, sid in ipairs(list(get(db.item, id, "objectDrops"))) do if num(sid) then sources[#sources + 1] = { db.object, "o", sid } end end
@@ -3471,8 +3575,10 @@ local function itemTarget(db, id, step, home)
     t.via[#t.via + 1] = s[2] .. s[3]
     local n = nameOf(s[1], s[3])
     if n then t.viaNames[#t.viaNames + 1] = n end
-    if addSource(t, get(s[1], s[3], "spawns"), step, home, s[2] == "n" and rareRank(rankOf(db, s[3]))) then t.cut = true end
+    local spawns = get(s[1], s[3], "spawns")
+    if addSource(t, spawns, step, home, s[2] == "n" and rareRank(rankOf(db, s[3]))) then t.cut = true end
     if s[2] == "n" then levelFrom(t, db, s[3]) end
+    t.from[#t.from + 1] = { spawns = spawns, object = s[2] == "o", rate = s[2] == "n" and QuestHelp.DropRate(id, s[3]) or nil }
   end
   -- An item QuestieDB knows with no source in the world: no creature or
   -- object drops it, no item holds it, no vendor sells it (Morrowgrain grows
@@ -3615,6 +3721,8 @@ local function spreadOver(targets, zone)
       split[#split + 1] = names
     end
     t.sources, t.rareSources, t.cut = nil, nil, t.cut or nil
+    -- (How often its creatures there drop it.)
+    if t.from then t.drop, t.from = dropMix(t, zone), nil end
   end
   return split
 end
@@ -3629,7 +3737,7 @@ local function keysOf(by)
 end
 
 -- What one quest needs: { targets = { { key, name, kind, via, viaNames, at
--- = { zone, x, y }, count, spawns, rare, noSource, made (an item no creature,
+-- = { zone, x, y }, count, drop (an item's kills per item and drop rates: dropMix), spawns, rare, noSource, made (an item no creature,
 -- object or vendor gives), cut, spot, level } }, areas = {
 -- { zone, x, y, n } } (largest first), zone, next = the next quest of its
 -- chain and nextName, pre = its prerequisites, finisher = { name, at },

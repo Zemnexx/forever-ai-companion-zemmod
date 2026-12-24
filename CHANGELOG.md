@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.2)
+## 2.31.0 (addon 1.37.3)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,18 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Fixed (addon 1.37.3): items to collect are counted by their drop rate
+
+The owner's plan gave "The Elemental Equation" (30 Cores of Elements) 30 minutes of work: the route counted 1.5 kills for every item to collect, 45 kills, where the database's drop rates of 3 to 5% mean about 730.
+
+- **Kills per item come from the drop rate** where QuestieDB has one: 100 divided by the average rate of the creatures the route sends you to, weighted by their spawn points in that zone. Without a rate it stays at 1.5 (so do Forever's own new items, which have none). Items from objects and from "use" are not changed.
+- **With Forever's data,** 9128 comes out at about 730 kills and 417 minutes of work, and Bonescythe Digs at about 420 kills and 239 minutes: neither fits a plan's 3 hours. Cryptstalker Armor (about 280 kills, 164 minutes) can fit, and then has to earn its place by rate. Of 838 quests with a known rate, 229 take more than twice as long as before and 12 more than 3 hours; none gets shorter by half.
+- **A long grind does not fill a short plan.** A quest with 15 or more minutes of extra kills does not make its place count as a hub, and must reach three quarters of the plan's rate even in the first 45 minutes. Picked up after planning, it joins only if it passes that and fits.
+- **The numbers are shown:** a step's details say "About 38 kills for 30 Common Part (drops 80% of the time)", a left-out quest's reason names the kills when an item takes 5 or more, and `/ia datos` has a `dropRates` line.
+- Rates are read from Questie's own drop tables, else from QuestieDB's support data; corrections first, then the quest-only table, then Wowhead's.
+- To know: old timings of collect objectives were measured against 1.5 kills, so the learned work factor can sit a little high until they rotate out. When a long grind is the only thing left, it can be the whole plan if it fits, and the plan is empty if it does not.
+- Tested against the stand-in and against a public copy of Forever's QuestieDB data, not in the game.
 
 ### Changed (addon 1.37.2): a quest is judged by where its work is
 

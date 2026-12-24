@@ -1207,6 +1207,26 @@ function Route.QuestTagsText(r)
   return text
 end
 
+-- "12 items by their drop rate, 3 without one (1.5 kills each); rates from
+-- Questie; in the plan: 30 Core of Elements 710 kills (3-5%)", for /ia datos.
+function Route.DropRatesText(r)
+  local QH = ns.QuestHelp
+  local st = type(r) == "table" and type(r.dropStats) == "table" and r.dropStats or {}
+  local rows = QH and QH.DropRows and QH.DropRows(22527)
+  local out = string.format("%d items by their drop rate, %d without one (%s kills each); rates from %s", num(st.rated) or 0, num(st.unrated) or 0,
+    tostring(Route.KILLS_PER_ITEM), rows and rows.from or "nowhere (no drop tables)")
+  local parts, ids = {}, {}
+  for id, s in pairs(type(r) == "table" and type(r.stops) == "table" and r.stops or {}) do if s.drops then ids[#ids + 1] = id end end
+  table.sort(ids)
+  for _, id in ipairs(ids) do
+    for _, e in ipairs(r.stops[id].drops) do
+      if #parts < 8 then parts[#parts + 1] = string.format("%s %d %s %d kills (%.1f-%.1f%%)", id, e.c, tostring(e.n), e.k, num(e.lo) or 0, num(e.hi) or 0) end
+    end
+  end
+  if #parts > 0 then out = out .. "; in the plan: " .. table.concat(parts, ", ") end
+  return out
+end
+
 -- "118 instance zones known; by where their work is: 9229 raid (Naxxramas)",
 -- for /ia datos: the quests whose kind came from it this session
 -- (QuestHelp.byPlace), WORK_INSIDE_SHOWN at most.
@@ -1411,6 +1431,8 @@ function Route.NeedOf(raw, counts)
       n.t[#n.t + 1] = { k = t.key, n = t.name, c = c, left = left, count = num(t.count), kind = t.kind, via = t.via,
         from = from, at = type(t.at) == "table" and t.at or nil, rare = t.rare or nil, spawns = num(t.spawns),
         noSource = t.noSource or nil, made = t.made or nil, lvl = num(t.level),
+        kpi = type(t.drop) == "table" and num(t.drop.kills) or nil, dlo = type(t.drop) == "table" and t.drop.lo or nil,
+        dhi = type(t.drop) == "table" and t.drop.hi or nil,
         zones = type(t.zones) == "table" and #t.zones > 0 and t.zones or nil }
     end
   end
@@ -1510,6 +1532,10 @@ local function needStats(stats, ids, raw)
         if type(t) == "table" and stats[t.kind] then
           stats[t.kind] = stats[t.kind] + 1
           if t.kind == "collect" and type(t.via) == "table" and #t.via > 0 then stats.collectWithSource = stats.collectWithSource + 1 end
+          if t.kind == "collect" and Route.FromCreatures(t) then
+            local k = type(t.drop) == "table" and "rated" or "unrated"
+            stats[k] = (stats[k] or 0) + 1
+          end
         end
       end
       local withArea = type(n.areas) == "table" and #n.areas > 0
@@ -1525,7 +1551,7 @@ end
 
 function Route.NewNeedStats()
   return { asked = 0, known = 0, withTargets = 0, kill = 0, use = 0, collect = 0, explore = 0, collectWithSource = 0, withArea = 0,
-    objectivesTable = 0, escort = 0, exploration = 0, delivery = 0, noPlace = 0 }
+    objectivesTable = 0, escort = 0, exploration = 0, delivery = 0, noPlace = 0, rated = 0, unrated = 0 }
 end
 
 -- Reads what each quest of `ids` needs into `into` (QuestHelp:Needs, in a
@@ -3377,7 +3403,8 @@ local legMinutes = Route.LegMinutes
 Route.ZERO_DIFF = { { 7, 5 }, { 9, 6 }, { 11, 7 }, { 15, 8 }, { 19, 9 }, { 29, 11 }, { 39, 12 }, { 44, 13 }, { 49, 14 }, { 54, 15 },
   { 59, 16 }, { 999, 17 } } -- { up to this character level, zero difference }
 Route.KILL_ABOVE_MAX = 4      -- levels above the character that still add (a creature higher gives as one 4 above)
-Route.KILLS_PER_ITEM = 1.5    -- kills per item to collect from creatures (not every kill drops it)
+Route.KILLS_PER_ITEM = 1.5    -- kills per item to collect from creatures whose drop rate nobody knows (else 100 / the rate: QuestHelp.DropRate)
+Route.DROP_LOW_KILLS = 5      -- kills per item from which a verdict names the drop rate (20% or less)
 
 -- The experience one creature of level mobLevel gives a character of
 -- plevel (not rested), or 0.
@@ -3446,11 +3473,17 @@ end
 -- objective (its members' areas are one place). shared: { [target key] =
 -- count already counted } for a group, whose work is counted once. All of
 -- it x `factor`, the work factor learned from real play (Route.Calibration:
--- used when not given). Also returns the experience of the creatures it
--- kills (Route.KillXp, not rested): each kill target at its count, and
--- KILLS_PER_ITEM kills per item to collect from creatures; each at the
+-- used when not given). An item whose drop rate is known (t.kpi, kills per
+-- item) takes KILL_MIN for each kill it needs over KILLS_PER_ITEM, or that
+-- much less under it (COLLECT_MIN is the time of KILLS_PER_ITEM kills and
+-- the looting), and its creatures respawn by those kills.
+-- Also returns the experience of the creatures it
+-- kills (Route.KillXp, not rested): each kill target at its count, and the
+-- kills per item (KILLS_PER_ITEM when the rate is not known) for items to collect from creatures; each at the
 -- target's creature level (t.lvl), else the quest's (s.lvl). plevel: the
--- character's level (UnitLevel when not given).
+-- character's level (UnitLevel when not given). And the minutes, of those,
+-- that come from items dropping less often than KILLS_PER_ITEM has it: a
+-- grind (s.grind), which is no reason to go to a place (Route.ChoiceShape).
 Route.KIND_OF_KEY = { n = "kill", o = "use", i = "collect", e = "explore" }
 local function perTarget(kind)
   if kind == "collect" then return Route.COLLECT_MIN elseif kind == "use" then return Route.USE_MIN end
@@ -3464,13 +3497,61 @@ function Route.FromCreatures(t)
   end
   return false
 end
+-- The kills an item target needs for each item, by its drop rate, or nil:
+-- no rate known, or not an item creatures drop.
+function Route.KillsPerItem(t)
+  return type(t) == "table" and t.kind == "collect" and Route.FromCreatures(t) and num(t.kpi) or nil
+end
+-- What the drop rates make of need n's items still to collect: { { n = name,
+-- c = items, k = kills, lo, hi (percent) } }, or nil when none was used.
+function Route.DropWork(n)
+  local out
+  for _, t in ipairs(type(n) == "table" and type(n.t) == "table" and n.t or {}) do
+    local kpi = Route.KillsPerItem(t)
+    local c = kpi and (num(t.left) or num(t.c) or num(t.count) or Route.DEFAULT_COUNTS.collect) or 0
+    if c > 0 then
+      out = out or {}
+      out[#out + 1] = { n = t.n, c = c, k = floor(c * kpi + 0.5), lo = num(t.dlo), hi = num(t.dhi) }
+    end
+  end
+  return out
+end
+-- "about 710 kills for 30 Core of Elements (drops 3 to 5% of the time)" for
+-- one of them, in `texts` (L by default). Kills over 100 to the nearest ten.
+function Route.DropText(e, texts)
+  texts = texts or L
+  local function pc(v) return v >= 0.95 and tostring(floor(v + 0.5)) or string.format("%.1f", math.max(v, 0.1)) end
+  local lo, hi = pc(num(e.lo) or 0), pc(num(e.hi) or 0)
+  local k = num(e.k) or 0
+  if k >= 100 then k = floor(k / 10 + 0.5) * 10 end
+  return string.format(texts.ROUTE_DROPS, Route.Thousands(k), num(e.c) or 0, tostring(e.n or "?"),
+    lo == hi and string.format(texts.ROUTE_DROPS_ONE, lo) or string.format(texts.ROUTE_DROPS_RANGE, lo, hi))
+end
+-- "; about 710 kills for..." for quest id, when plan r left it out and an
+-- item of it seldom drops (its verdict's), else "" (the diagnostics, English).
+function Route.DropWhy(r, id)
+  local v = type(r) == "table" and type(r.verdicts) == "table" and r.verdicts.list or nil
+  for _, e in ipairs(type(v) == "table" and v or {}) do
+    if e.q == id and type(e.drop) == "table" then return "; " .. Route.DropText(e.drop, ns.Locales and ns.Locales.en or L) end
+  end
+  return ""
+end
+-- The one of `drops` (Route.DropWork) that takes the most kills, when it
+-- drops seldom (DROP_LOW_KILLS kills per item or more), or nil.
+function Route.DropLow(drops)
+  local worst
+  for _, e in ipairs(type(drops) == "table" and drops or {}) do
+    if num(e.k) and num(e.c) and e.c > 0 and e.k / e.c >= Route.DROP_LOW_KILLS and (not worst or e.k > worst.k) then worst = e end
+  end
+  return worst
+end
 function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
   if type(s) ~= "table" then return 0, 0 end
   if s.kind == "pickup" then return Route.PICKUP_MIN + Route.NpcAccess(s.giverKey), 0 end
   if s.kind == "turnin" then return Route.TURNIN_MIN + Route.NpcAccess(s.giverKey), 0 end
   if s.kind ~= "objective" then return 0, 0 end
   factor = num(factor) or Route.Calibration().work
-  local m, any, kills = 0, false, 0
+  local m, any, kills, grind = 0, false, 0, 0
   local function killed(n, lvl) if n > 0 then kills = kills + n * Route.KillXp(lvl or num(s.lvl), plevel) end end
   for _, t in ipairs(type(need) == "table" and type(need.t) == "table" and need.t or {}) do
     any = true
@@ -3482,13 +3563,18 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
       shared[t.k] = math.max(before, n)
       n = math.max(0, n - before)
     end
-    local w = n * perTarget(kind)
+    local kpi = Route.KillsPerItem(t)
+    local w = n * (perTarget(kind) + (kpi and (kpi - Route.KILLS_PER_ITEM) * Route.KILL_MIN or 0))
     -- (The respawn floor only with a count known: DEFAULT_COUNTS is a guess.)
     local spawns = num(t.spawns)
-    if known and spawns and spawns > 0 and (kind == "kill" or kind == "collect") then w = math.max(w, n / spawns * Route.RESPAWN_MIN) end
+    if known and spawns and spawns > 0 and (kind == "kill" or kind == "collect") then w = math.max(w, n * (kpi or 1) / spawns * Route.RESPAWN_MIN) end
     m = m + w
+    -- (What the drop rate adds to the time of an item with none known.)
+    if kpi then
+      grind = grind + math.max(0, w - math.max(n * perTarget(kind), known and spawns and spawns > 0 and n / spawns * Route.RESPAWN_MIN or 0))
+    end
     if kind == "kill" then killed(n, num(t.lvl))
-    elseif kind == "collect" and Route.FromCreatures(t) then killed(n * Route.KILLS_PER_ITEM, num(t.lvl)) end
+    elseif kind == "collect" and Route.FromCreatures(t) then killed(n * (kpi or Route.KILLS_PER_ITEM), num(t.lvl)) end
   end
   if not any then
     local lw = type(s.logWork) == "table" and s.logWork or nil
@@ -3504,11 +3590,12 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
   end
   -- (An elite or group quest's: ELITE_WORK times.)
   m = m * Route.Difficulty(s.rel) * eliteWork(s)
+  grind = grind * Route.Difficulty(s.rel) * eliteWork(s)
   local spread = type(need) == "table" and num(need.spread)
   if spread and spread > 0 and not s.group then
     m = m + spread * Route.ROAD_FACTOR / math.max(num(speed) or Route.RUN_YPS, 1) / 60
   end
-  return m * factor, floor(kills + 0.5)
+  return m * factor, floor(kills + 0.5), grind * factor
 end
 
 -- Each stop's work (s.minutes; s.wf: the work factor in it, when not 1)
@@ -3525,10 +3612,13 @@ function Route.SetMinutes(stops, needs, speed, factor, plevel)
       shared[s.group] = shared[s.group] or {}
       sh = shared[s.group]
     end
-    local kill
-    s.minutes, kill = Route.WorkMinutes(s, needs and needs[s.q], sh, speed, factor, plevel)
+    local kill, grind
+    s.minutes, kill, grind = Route.WorkMinutes(s, needs and needs[s.q], sh, speed, factor, plevel)
     s.killXp = kill and kill > 0 and kill or nil
+    s.grind = grind and grind > 0 and grind or nil
     s.wf = s.kind == "objective" and factor ~= 1 and factor or nil
+    -- (The kills its items take by their drop rates, for the details and the verdict.)
+    s.drops = s.kind == "objective" and Route.DropWork(needs and needs[s.q]) or nil
   end
 end
 
@@ -5279,7 +5369,8 @@ function Route.UnitWork(u)
   for _, s in ipairs(u.stops) do
     if not (s.kind == "turnin" and s.complete) then u.handIn = false end
     all = all + (num(s.minutes) or 0)
-    local m = s.kind == "objective" and (num(s.minutes) or 0) or num(s.guess)
+    -- (Less the grind of items that seldom drop: s.grind.)
+    local m = s.kind == "objective" and math.max(0, (num(s.minutes) or 0) - (num(s.grind) or 0)) or num(s.guess)
     if m and s.zone then
       local e = wz[s.zone] or { n = 0, m = 0 }
       wz[s.zone] = e
@@ -5297,7 +5388,8 @@ end
 -- zone), only hand-ins of complete quests (c.handIns), and its zone with
 -- the most quests with work (c.zone, c.nq). A trip across the sea over
 -- several zones (c.sea, their names: Route.SeaTrips) is a batch as a whole,
--- its zones and all its quests with work counted together.
+-- its zones and all its quests with work counted together. The minutes of
+-- items that seldom drop (s.grind) make no batch; c.grind is their sum.
 function Route.ChoiceShape(c)
   local stopMin, by = 0, {}
   c.handIns = #(c.units or {}) > 0
@@ -5312,6 +5404,10 @@ function Route.ChoiceShape(c)
     end
   end
   c.detour = math.max(0, (num(c.added) or 0) - stopMin)
+  c.grind = 0
+  for _, u in ipairs(c.units or {}) do
+    for _, s in ipairs(u.stops) do c.grind = c.grind + (s.kind == "objective" and num(s.grind) or 0) end
+  end
   c.batch, c.zone, c.nq = false, nil, 0
   local mostM
   for z, t in pairs(by) do
@@ -6037,7 +6133,8 @@ function Route.Select(stops, here, opts)
   -- more than CHEAP_MIN minutes of travel has none either then, as alone;
   -- one that does is an errand of its own, and is held to `share` of the
   -- choice's experience per minute, or of the plan's with the choice in it
-  -- when that is less: the group doesn't carry it.
+  -- when that is less: the group doesn't carry it. Nor does it carry a
+  -- grind (s.grind, BATCH_WORK minutes or more), however close.
   local function sharesPass(c, bar, share)
     local errand = bar
     if route.minutes < minMinutes - 1e-9 then
@@ -6048,6 +6145,13 @@ function Route.Select(stops, here, opts)
         local gone, any = {}, false
         for _, e in ipairs(Route.GroupShares(ctx, route, c, u, shareWork)) do
           local own = e.travel <= Route.CHEAP_MIN + 1e-9 and bar or errand
+          -- (Hours of killing for an item that seldom drops: held to that
+          -- share of what the rest of the choice gives, which it would drag
+          -- down with it.)
+          local grind = 0
+          for _, s in ipairs(u.stops) do if s.q == e.q and s.kind == "objective" then grind = grind + (num(s.grind) or 0) end end
+          local rest = c.added - e.minutes
+          if grind >= Route.BATCH_WORK and rest > 0.5 then own = math.max(own, share * (c.ratio * c.added - e.xp) / rest) end
           if e.ratio < own - 1e-9 then
             gone[e.q], any = true, true
             local s = u.qs[e.q]
@@ -6091,13 +6195,18 @@ function Route.Select(stops, here, opts)
   -- away never fills the minimum (none passes), and hand-ins far away need
   -- FILL_SHARE of the plan's rate then too. Nothing passes: the plan ends
   -- there; with no hub left and nothing with work in it yet, the lone quests
-  -- far away go in by that same bar (loneFar, fill below). Each returns the
+  -- far away go in by that same bar (loneFar, fill below). A choice with
+  -- BATCH_WORK minutes or more of grind (items that seldom drop) has the
+  -- plan's bar then too: hours of killing go in when they are worth it, not
+  -- to fill the minimum. Each returns the
   -- bar and which one it is ("share", "last", "kept", "lone").
   local loneFar = false
   local function barNow(c)
     if route.minutes < minMinutes - 1e-9 then
       if c.detour == nil then Route.ChoiceShape(c) end
-      if c.batch or c.detour <= Route.CHEAP_MIN + 1e-9 then return 0, "share" end
+      if c.batch or c.detour <= Route.CHEAP_MIN + 1e-9 then
+        return (c.grind or 0) >= Route.BATCH_WORK - 1e-9 and Route.FILL_SHARE * planRate() or 0, "share"
+      end
       if not (c.handIns or loneFar) then return math.huge, "lone" end
     elseif lastPaid(c) then
       return Route.LAST_CHANCE_SHARE * planRate(), "last"
@@ -6984,7 +7093,9 @@ function Route.Select(stops, here, opts)
   while #view > Route.ZONE_OUTLOOK do table.remove(view) end
   -- The candidates left out, each with its verdict (above): one never
   -- weighed in the fill's last round, with what kept it from it.
-  local left, listed, inSeqNow = {}, {}, {}
+  local left, listed, inSeqNow, dropOf = {}, {}, {}, {}
+  -- (What makes a quest long: an item that drops seldom.)
+  for _, s in ipairs(stops) do if s.drops then dropOf[s.q] = Route.DropLow(s.drops) end end
   for _, s in ipairs(route.seq) do inSeqNow[s.id] = true end
   local finalOk = allowedNow()
   local function leftOut(u, how)
@@ -7002,7 +7113,7 @@ function Route.Select(stops, here, opts)
         end
         left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar),
           n = e.n, quests = e.quests, trip = e.trip and table.concat(e.trip, " + ") or nil, group = g and g.group or nil,
-          horizon = e.kind == "time" and horizon or nil, least = e.why == "lone" and minMinutes or nil }
+          horizon = e.kind == "time" and horizon or nil, least = e.why == "lone" and minMinutes or nil, drop = dropOf[q] }
       end
     end
   end
@@ -7022,7 +7133,8 @@ function Route.Select(stops, here, opts)
     if not has[q] and not listed[q] then
       local s
       for _, o in ipairs(stops) do if o.q == q then s = s or o end end
-      left[#left + 1] = { q = q, title = g.title, zone = s and s.zone or nil, why = "group", ratio = g.ratio, bar = g.bar, group = g.group }
+      left[#left + 1] = { q = q, title = g.title, zone = s and s.zone or nil, why = "group", ratio = g.ratio, bar = g.bar, group = g.group,
+        drop = dropOf[q] }
     end
   end
   local verdictInfo = Route.VerdictList(left)
@@ -9013,6 +9125,7 @@ function Route:NewPlan(built, yield, opts)
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
     pairs = pairsFound, stats = built.needStats, groupLeft = info.groupLeft })
+  r.dropStats = built.needStats and { rated = built.needStats.rated, unrated = built.needStats.unrated } or nil
   -- (A complete quest whose hand-in the steering leaves out: to hand in elsewhere.)
   local all = built.stops
   if #steerOut > 0 then
@@ -9553,11 +9666,11 @@ function Route:RouteReason(r, id, rel)
   local most = num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES
   if d and d <= Route.NEAR_PICKUP and s.kind == "pickup" then
     return string.format("giver %d yd away, but its work does not fit the plan (%d minutes, %d stops; %d close by at most)", floor(d + 0.5),
-      most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX)
+      most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX) .. Route.DropWhy(r, id)
   end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
   return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, %d%% of the plan's; a lone quest far away only past %d minutes (or past %d stops)",
-    most, floor(Route.FILL_SHARE * 100 + 0.5), num(r.minMinutes) or Route.PLAN_MIN_MINUTES, Route.MAX_STOPS)
+    most, floor(Route.FILL_SHARE * 100 + 0.5), num(r.minMinutes) or Route.PLAN_MIN_MINUTES, Route.MAX_STOPS) .. Route.DropWhy(r, id)
 end
 
 -- Why a quest QuestHelp:Nearby finds available near the character never
@@ -9888,8 +10001,13 @@ Route.VERDICT_BARS = { share = "ROUTE_VERDICT_SHARE", last = "ROUTE_VERDICT_LAST
   kept = "ROUTE_VERDICT_KEPT", close = "ROUTE_VERDICT_CLOSE" }
 Route.VERDICT_PLAIN = { split = "ROUTE_VERDICT_SPLIT", near = "ROUTE_VERDICT_NEAR", opener = "ROUTE_VERDICT_OPENER", swap = "ROUTE_VERDICT_SWAP",
   none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY", order = "ROUTE_VERDICT_ORDER" }
+-- With what its item takes when that drops seldom (e.drop: Route.DropText).
 function Route.VerdictText(e, texts)
-  if type(e) ~= "table" then return nil end
+  local text = type(e) == "table" and Route.VerdictWhy(e, texts) or nil
+  if text and type(e.drop) == "table" then text = text .. "; " .. Route.DropText(e.drop, texts) end
+  return text
+end
+function Route.VerdictWhy(e, texts)
   texts = texts or L
   local rate, bar = Route.RatePair(e.ratio, e.bar)
   if e.why == "bar" then return string.format(texts[Route.VERDICT_BARS[e.kind] or "ROUTE_VERDICT_SHARE"], rate, bar) end
@@ -9953,6 +10071,7 @@ function Route.VerdictDiag(e)
   if e.trip then out = string.format("%s; with %s", out, e.trip) end
   if (num(e.quests) or 0) > 1 then out = string.format("%s; %d quests together", out, e.quests) end
   if e.group then out = string.format("%s; left group %s", out, tostring(e.group)) end
+  if type(e.drop) == "table" then out = out .. "; " .. Route.DropText(e.drop, ns.Locales and ns.Locales.en or L) end
   return out
 end
 
@@ -11223,6 +11342,7 @@ local function markStale(r, why, detail, reason, qlevel, info)
     local pr = type(info.prof) == "table" and info.prof
     if pr then r.stale.prof = { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } end
     if type(info.made) == "table" then r.stale.made = info.made end
+    if type(info.drop) == "table" then r.stale.drop = info.drop end
     r.stale.rel = num(info.rel)
   end
 end
@@ -11553,7 +11673,7 @@ end
 -- the plan's experience per minute; for a plan shorter than its least, none
 -- (0), and math.huge (none passes) for a lone quest far away then, or that
 -- share on a plan made with no hub left (r.loneFar). c, when known: {
--- detour (minutes of travel it adds), batch } as Route.ChoiceShape gives
+-- detour (minutes of travel it adds), batch, grind } as Route.ChoiceShape gives
 -- them; lone and far is no batch and more than CHEAP_MIN minutes of travel.
 -- c.last: the quest is last chance (Route:LookedLast) and its trip is paid
 -- (every stop of it in a zone the plan has a stop in): past the least,
@@ -11563,7 +11683,9 @@ function Route.PlanBar(r, c)
   local m, least = num(r and r.minutes) or 0, num(r and r.minMinutes) or Route.PLAN_MIN_MINUTES
   local rate = (num(r and r.xp) or 0) / math.max(m, least, 0.5)
   if m < least then
-    if c.batch or (num(c.detour) or 0) <= Route.CHEAP_MIN + 1e-9 then return 0 end
+    if c.batch or (num(c.detour) or 0) <= Route.CHEAP_MIN + 1e-9 then
+      return (num(c.grind) or 0) >= Route.BATCH_WORK - 1e-9 and Route.FILL_SHARE * rate or 0
+    end
     return r and r.loneFar and Route.FILL_SHARE * rate or math.huge
   end
   return (c.last and Route.LAST_CHANCE_SHARE or Route.FILL_SHARE) * rate
@@ -11716,17 +11838,19 @@ function Route:AddLooked(r, rows)
     local ratio, added = worth(list, need)
     if not ratio then return nil end
     -- (Its bar as Route.Select's: the travel it adds, its work's minutes.)
-    local own, work = 0, 0
+    local own, work, grind = 0, 0, 0
     for _, x in ipairs(list) do
       own = own + (num(x.minutes) or 0)
-      if x.kind == "objective" then work = work + (num(x.minutes) or 0) end
+      if x.kind == "objective" then
+        work, grind = work + (num(x.minutes) or 0) - (num(x.grind) or 0), grind + (num(x.grind) or 0)
+      end
     end
     local detour = math.max(0, added - own)
     -- (Last chance with every stop where the plan already goes: Route:LookedLast.)
     local paid = true
     for _, x in ipairs(list) do if not (x.zone and planZones[x.zone]) then paid = false end end
     local last = paid and self:LookedLast(r, list, level) or false
-    local bar = Route.PlanBar(r, { detour = detour, batch = work >= Route.BATCH_WORK - 1e-9, last = last })
+    local bar = Route.PlanBar(r, { detour = detour, batch = work >= Route.BATCH_WORK - 1e-9, grind = grind, last = last })
     if bar == math.huge then
       return nil, string.format("a lone quest %.1f min of travel away, the plan short of its least (%d min)", detour,
         num(r.minMinutes) or Route.PLAN_MIN_MINUTES)
@@ -12205,6 +12329,7 @@ end
 -- something was added, else false and why: a reason of Route:LogQuestOut
 -- ("levelCap" for "hard"), "noSource", "outOfReach", the kind it is only
 -- on the way by when it is not ("elite", "dungeon", "above", "rare"),
+-- "grind" (an item that seldom drops makes it too long: info.drop),
 -- "notes" (the steer), "elsewhere" (not in the route's zones or on its
 -- continent), "full" (MAX_STOPS) or "none" (nothing could be placed); and
 -- the Route:LogQuestOut with it (its reputation, its profession, reach:
@@ -12282,6 +12407,18 @@ function Route:AddQuest(r, q)
     local ratio = Route.AddedWorth(new, Route.Ahead(r), ctx, here)
     local rate = (num(r.minutes) or 0) > 0 and (num(r.xp) or 0) / r.minutes or 0
     if not ratio or ratio < rate - 1e-9 then return false, way, info end
+  end
+  -- Hours of killing for an item that seldom drops (BATCH_WORK minutes of
+  -- grind or more): only when it passes the plan's bar and there is room for it.
+  if o and not q.complete and (num(o.grind) or 0) >= Route.BATCH_WORK then
+    local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {}, r.speedRaw)
+    local ratio, added = Route.AddedWorth(new, Route.Ahead(r), ctx, here)
+    local rate = (num(r.minutes) or 0) > 0 and (num(r.xp) or 0) / r.minutes or 0
+    local room = num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES
+    if not ratio or ratio < Route.FILL_SHARE * rate - 1e-9 or (num(r.minutes) or 0) + (num(added) or 0) > room then
+      info.drop = Route.DropLow(o.drops)
+      return false, "grind", info
+    end
   end
   -- (What the plan's steering leaves out stays out: a quest still to do
   -- whole, by its places and its need; a complete one by its hand-in.)
@@ -13167,6 +13304,12 @@ function Route:Details(i)
     what(string.format(L.ROUTE_D_LEVEL, s.lvl, Route.DifficultyText(s.rel, s.lvl)))
   end
   if s then for _, line in ipairs(Route.SharedLines(r, s, st.kind)) do what(line) end end
+  -- The kills its items take, where their drop rates are known.
+  local work = s and (st.kind == "objective" and s or st.kind == "pickup" and r.stops["o" .. s.q]) or nil
+  for _, e in ipairs(work and type(work.drops) == "table" and work.drops or {}) do
+    local text = Route.DropText(e)
+    what(text:sub(1, 1):upper() .. text:sub(2) .. ".")
+  end
   -- A quest in the log above the level limit, taken because it is right there.
   if s and s.onWay == "above" and (st.kind == "objective" or st.kind == "turnin") then
     what(string.format(L.ROUTE_D_ABOVE, s.rel or 0, num(r.levelCap) or 0))
@@ -13706,6 +13849,7 @@ function Route:StaleText(r)
     if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
     if reason == "repeatable" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEATABLE, title, L.ROUTE_OPT_REPEATABLES) end
     if reason == "repeat" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEAT, title) end
+    if reason == "grind" and type(s.drop) == "table" then return string.format(L.ROUTE_STALE_ACCEPTED_WHY, title, Route.DropText(s.drop)) end
     if reason == "daily" then return string.format(L.ROUTE_STALE_ACCEPTED_DAILY, title) end
     if reason == "weekly" then return string.format(L.ROUTE_STALE_ACCEPTED_WEEKLY, title) end
     if KIND_WHY[reason] then
@@ -15075,6 +15219,8 @@ function Route:Diagnostics()
   d.questTags = Route.QuestTagsText(r)
   -- The quests judged by where their work is, not by a tag (QuestHelp.WorkInside).
   d.workInside = Route.WorkInsideText()
+  -- The items this plan weighed by their drop rate (QuestHelp.DropRate).
+  d.dropRates = Route.DropRatesText(r)
   -- The time model's factors learned from real play (Route.Calibration), with or without a plan.
   d.calibration = Route.CalibrationText()
   -- The speed measured in the game, mounted and on foot (Route:TrackSpeed), and the one in use.

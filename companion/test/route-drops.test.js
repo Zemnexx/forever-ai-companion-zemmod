@@ -1,0 +1,165 @@
+// How often a creature drops an item (QuestHelp.DropRate, dropMix), and the
+// kills it makes of an item to collect (Route.WorkMinutes: kills per item =
+// 100 / the rate, KILLS_PER_ITEM where nobody knows it): the time, the
+// creatures' experience, the plan, and what the player is told.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runLua } from './helpers.js';
+import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
+
+const json = (script, globals = {}, before = '') => JSON.parse(runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE));
+const near = (a, b, d = 0.01) => assert.ok(Math.abs(a - b) <= d, `${a} is not ${b}`);
+
+// QuestieDB's tables as it ships them: text, percents, comments and all. A
+// creature's key can be an item's number ([80002] in the first block).
+const TABLES = `
+  WOWHEAD = [[return {
+    [80001] = { -- Rare Part [80009]
+        [70001] = 4.0,
+        [70002] = 6.0,
+        [80002] = 50.0,
+    },
+    [80002] = { -- Common Part
+        [70003] = 80.0,
+    },
+    [80003] = { [70004] = 2.0, [70005] = 2.0 },
+    [80004]={[70006]=2.0},
+    [80005] = { [70001] = 10.0 },
+    [80006] = { [70007] = 11.0 },
+}]]
+  CMANGOS = [[return {
+    [80003] = { [70004] = 40.0 },
+}]]
+  SUPPORT = { QuestieClassicItemDrops = { wowheadData = WOWHEAD, cmangosData = CMANGOS },
+    QuestieItemDropCorrections = { Era = { [80004] = { [70006] = 25 }, [80002] = { [70003] = -1 } } } }
+  LibQuestieDB.Support = { Get = function(name) return SUPPORT[name] end }
+`;
+
+test('the rate: corrections first, then the quest-only table (never Wowhead for an item it has), then Wowhead', () => {
+  const rates = `
+    local R = ns.QuestHelp.DropRate
+    local function s(v) return v or "-" end
+    RESULT = ns.Json.Encode({ from = (ns.QuestHelp.DropRows(80001) or {}).from or "-", wow = s(R(80001, 70001)), none = s(R(80001, 70009)), noItem = s(R(80009, 1)),
+      key = s(R(80002, 70003)), quest = s(R(80003, 70004)), questOther = s(R(80003, 70005)), fixed = s(R(80004, 70006)) })`;
+  const want = { wow: 4, none: '-', noItem: '-', key: 80, quest: 40, questOther: '-', fixed: 25 };
+  assert.deepEqual(json(rates, {}, TABLES), { from: 'QuestieDB', ...want });
+  // Questie started: its own tables, the same answers.
+  assert.deepEqual(json(rates, {}, `${TABLES}
+    local db = { tableWowhead = load(WOWHEAD)(), tablePserver = load(CMANGOS)(), tableCorrections = SUPPORT.QuestieItemDropCorrections.Era }
+    QuestieLoader = { ImportModule = function(_, name) return name == "DropDB" and db or {} end }
+    LibQuestieDB.Support = nil`), { from: 'Questie', ...want });
+  assert.deepEqual(json(rates), { from: '-', wow: '-', none: '-', noItem: '-', key: '-', quest: '-', questOther: '-', fixed: '-' });
+});
+
+// Level 53 in Ashenvale: three ordinary quests, and item quests near them.
+const WORLD = `
+  for k in pairs(QUESTS) do QUESTS[k] = nil end
+  LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
+  LEVEL = 53
+  MAP, POS, ZONE, SUBZONE = 1440, { 0.5, 0.5 }, "Ashenvale", ""
+  function DROPPER(npc, n, area)
+    local pts = {}
+    for i = 1, n do pts[i] = { 60 + (i % 6) * 0.5, 50 + math.floor(i / 6) * 0.5 } end
+    NPCS[npc] = { name = "Dropper " .. npc, minLevel = 53, maxLevel = 53, spawns = { [area or 331] = pts } }
+  end
+  function QUEST(id, name, objectives, text)
+    NPCS[40000 + id] = { name = "Giver " .. id, friendlyToFaction = "H", spawns = { [331] = { { 58, 50 } } } }
+    QUESTS[id] = QUEST_ROW(name, 331, 53, 40000 + id, { objectives = objectives, finishedBy = { { 40000 + id } }, objectivesText = text })
+  end
+  DROPPER(70001, 30); DROPPER(70002, 10); DROPPER(70003, 30); DROPPER(70007, 30); DROPPER(70008, 5, 17)
+  ITEMS[80001] = { name = "Rare Part", npcDrops = { 70001, 70002, 70008 } }
+  ITEMS[80002] = { name = "Common Part", npcDrops = { 70003 } }
+  ITEMS[80006] = { name = "Mid Part", npcDrops = { 70007 } }
+  ITEMS[80007] = { name = "Unknown Part", npcDrops = { 70003 } }
+  OBJECTS[90001] = { name = "Crate", spawns = { [331] = { { 60, 50 } } } }
+  ITEMS[80005] = { name = "Crated Part", npcDrops = { 70001 }, objectDrops = { 90001 } }
+  for i = 1, 7 do
+    DROPPER(60100 + i, 20)
+    QUEST(3000 + i, "Camp " .. i, { { { 60100 + i } } })
+  end
+`;
+const RARE = 'QUEST(4001, "Rare Errand", { nil, nil, { { 80001 } } }, "Bring 30 Rare Part.")';
+const COMMON = 'QUEST(4002, "Common Errand", { nil, nil, { { 80002 } } }, "Bring 30 Common Part.")';
+
+test('the work: kills per item by the rates of the creatures there, by their spawns; the respawns by the kills; as before without a rate', () => {
+  const out = json(`
+    local QH, R = ns.QuestHelp, ns.Route
+    local raw = QH:Needs({ 4001, 4002, 4003, 4004 })
+    local a = {}
+    for _, q in ipairs({ 4001, 4002, 4003, 4004 }) do
+      local n = R.NeedOf(raw[q])
+      local m, k, g = R.WorkMinutes({ kind = "objective", q = q, lvl = 53, rel = 0 }, n, nil, 10, 1, 53)
+      a[#a + 1] = { m = m, kills = k / R.KillXp(53, 53), grind = g, drops = R.DropWork(n) or false }
+    end
+    -- In the log, 28 of 30 done: the work of the two left.
+    local n = R.NeedOf(raw[4001], { { text = "rare part: 28/30", need = 30, left = 2 } })
+    a[#a + 1] = { k = R.DropWork(n)[1].k }
+    RESULT = ns.Json.Encode(a)`, {}, `${TABLES}${WORLD}${RARE}\n${COMMON}
+    QUEST(4003, "Unknown Errand", { nil, nil, { { 80007 } } }, "Bring 30 Unknown Part.")
+    QUEST(4004, "Crated Errand", { nil, nil, { { 80005 } } }, "Bring 30 Crated Part.")`);
+  // (30 x 4% + 10 x 6%) / 40 = 4.5%: 22.2 kills each, 667 in all; the Barrens' creature not counted.
+  near(out[0].kills, 666.67, 0.1);
+  near(out[0].m, 30 * (0.7 + (100 / 4.5 - 1.5) * 0.4), 0.05);
+  assert.ok(out[0].grind > 200 && out[0].grind < out[0].m);
+  assert.deepEqual(out[0].drops, [{ n: 'Rare Part', c: 30, k: 667, lo: 4, hi: 6 }]);
+  near(out[1].kills, 37.5, 0.1);
+  near(out[1].m, 30 * (0.7 - 0.25 * 0.4), 0.05);
+  assert.equal(out[1].grind, 0);
+  near(out[2].m, 21, 0.01);
+  near(out[2].kills, 45, 0.1);
+  assert.equal(out[2].drops, false);
+  near(out[3].kills, 45, 0.1);
+  assert.equal(out[3].drops, false, 'a crate there gives it too: nobody has to kill for it');
+  assert.equal(out[4].k, 44);
+});
+
+test('the plan: an item that seldom drops is left out and says why; one that often drops goes in, with its kills in the details', () => {
+  const run = (locale) => json(`
+    local r = PLAN(true)
+    local d = ns.Route:Diagnostics()
+    local a = { rare = r.stops.o4001 ~= nil, common = r.stops.o4002 ~= nil, line = d.dropRates, details = {}, reason = ns.Route:RouteReason(r, 4001, 0) }
+    for _, e in ipairs(r.verdicts and r.verdicts.list or {}) do if e.q == 4001 then a.verdict = ns.Route.VerdictText(e) end end
+    for i, st in ipairs(r.steps) do
+      if st.stop == "o4002" or st.stop == "p4002" or st.stop == "t4002" then a.details[st.kind] = ns.Route:DetailsText(i) end
+    end
+    RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, `${TABLES}${WORLD}${RARE}\n${COMMON}`);
+  const en = run('enUS');
+  assert.equal(en.rare, false);
+  assert.equal(en.common, true);
+  assert.match(en.verdict, /; about 670 kills for 30 Rare Part \(drops 4 to 6% of the time\)$/);
+  assert.match(en.reason, /; about 670 kills for 30 Rare Part/);
+  assert.match(en.details.objective, /\nAbout 38 kills for 30 Common Part \(drops 80% of the time\)\.\n/);
+  assert.match(en.details.pickup, /About 38 kills/);
+  assert.doesNotMatch(en.details.turnin, /kills/);
+  assert.match(en.line, /^2 items by their drop rate, 0 without one \(1\.5 kills each\); rates from QuestieDB; in the plan: o4002 30 Common Part 38 kills \(80\.0-80\.0%\)$/);
+  const es = run('esES');
+  assert.match(es.verdict, /; unas 670 muertes para 30 Rare Part \(cae entre el 4 y el 6% de las veces\)$/);
+  assert.match(es.details.objective, /Unas 38 muertes para 30 Common Part \(cae el 80% de las veces\)\./);
+});
+
+test('a grind never fills the plan\'s least minutes: it needs the plan\'s bar even next to the camp, or nothing better to do', () => {
+  const MID = 'QUEST(4006, "Mid Errand", { nil, nil, { { 80006 } } }, "Bring 30 Mid Part.")';
+  const run = (extra) => json(`
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ mid = r.stops.o4006 ~= nil, minutes = r.minutes, least = r.minMinutes })`, {}, `${TABLES}${WORLD}${MID}\n${extra}`);
+  const camp = run('');
+  assert.equal(camp.mid, false, 'two hours of killing at an 11% drop, by quests worth twice as much');
+  assert.ok(camp.minutes < camp.least + 15);
+  assert.equal(run('for i = 1, 7 do QUESTS[3000 + i] = nil end').mid, true, 'nothing else in the world: the best there is');
+});
+
+test('picked up after the plan: a grind the plan has no room for stays out, and the note says why', () => {
+  const out = json(`
+    QUESTS[4001].requiredLevel, QUESTS[4002].requiredLevel = 60, 60
+    local r = PLAN(true)
+    r.stale = nil
+    ACCEPT(4001, "Rare Errand", 53)
+    local a = { rare = r.stops.o4001 ~= nil, text = ns.Route:StaleText(r) }
+    r.stale = nil
+    ACCEPT(4002, "Common Errand", 53)
+    a.common = r.stops.o4002 ~= nil
+    RESULT = ns.Json.Encode(a)`, {}, `${TABLES}${WORLD}${RARE}\n${COMMON}`);
+  assert.equal(out.rare, false);
+  assert.equal(out.text, 'Out of date: you picked up Rare Errand, which the route leaves out: about 670 kills for 30 Rare Part (drops 4 to 6% of the time).');
+  assert.equal(out.common, true);
+});
