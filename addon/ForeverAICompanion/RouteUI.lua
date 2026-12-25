@@ -26,8 +26,8 @@ local Route = ns.Route
 local floor = math.floor
 
 local ROW_H = 38
-local OPTS_H = 120      -- the options at the bottom of the view: five rows...
-local OPTS_LINK_H = 144 -- ...and a sixth while the link to bring back skipped quests shows
+local OPTS_H = 144      -- the options at the bottom of the view: six rows...
+local OPTS_LINK_H = 168 -- ...and a seventh while the link to bring back skipped quests shows
 local NOTES_SHARE = 0.4 -- the open plan notes take at most this share of the view's height
 local NOTES_GAP = 4
 local TRACKER_W = 280
@@ -320,8 +320,8 @@ function RouteUI:BuildView()
   local function option(key, text)
     return checkbox(opts, text, function(on) Route:SetOption(key, on) end)
   end
-  -- (Group, elite, dungeon and raid quests have no option: the route plans
-  -- quests that can be done alone, Route.ELITE_EASY_BELOW.)
+  -- (Group, dungeon and raid quests have no option: the route plans quests
+  -- that can be done alone. Easy elite ones do: easyElites, below.)
   local grey = option("grey", L.ROUTE_OPT_GREY)
   grey:SetPoint("TOPLEFT", 0, 0)
   local waypoint = option("waypoint", L.ROUTE_OPT_WAYPOINT)
@@ -350,12 +350,17 @@ function RouteUI:BuildView()
   K.tooltip(repeatables, L.ROUTE_OPT_REPEATABLES, L.ROUTE_OPT_REPEATABLES_TIP)
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
   professions:SetPoint("TOPLEFT", 0, -96)
+  -- Easy elite quests planned like any other (Route.EliteAsPlain: off). A
+  -- row of its own: the label above runs past the right column.
+  local easyElites = option("easyElites", L.ROUTE_OPT_EASY_ELITES)
+  easyElites:SetPoint("TOPLEFT", 0, -120)
+  K.tooltip(easyElites, L.ROUTE_OPT_EASY_ELITES, string.format(L.ROUTE_OPT_EASY_ELITES_TIP, Route.ELITE_EASY_BELOW))
   -- The quests whose pick-up the player skipped stay out of later plans
   -- (Route.SkipRecord): this link, shown only while there are some, brings
   -- them all back from the next plan. A row of its own: the labels of the
   -- rows above run long in the left column (Spanish longer still).
   local bringBack = K.linkButton(opts, "", 210, 18)
-  bringBack:SetPoint("TOPLEFT", 0, -120)
+  bringBack:SetPoint("TOPLEFT", 0, -144)
   bringBack.label:ClearAllPoints()
   bringBack.label:SetPoint("LEFT", 0, 0)
   bringBack.label:SetJustifyH("LEFT")
@@ -387,7 +392,8 @@ function RouteUI:BuildView()
     notesToggle = notesToggle, notes = notes, notesChild = notesChild, opts = opts,
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
-    greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables, bringBack = bringBack,
+    greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables, easyElites = easyElites,
+    bringBack = bringBack,
   }
   self.rows = {}
   self:PlaceSteps(notesToggle)
@@ -623,6 +629,7 @@ function RouteUI:RefreshView()
   p.hints:SetChecked(Route:Option("hints"))
   p.professions:SetChecked(Route:Option("professions"))
   p.repeatables:SetChecked(Route:Option("repeatables"))
+  p.easyElites:SetChecked(Route:Option("easyElites"))
   -- The link to bring back skipped quests: its own row, the options a row
   -- taller while it shows (the steps and the status line sit on their top).
   p.bringBack.label:SetText(d.bringBack or "")

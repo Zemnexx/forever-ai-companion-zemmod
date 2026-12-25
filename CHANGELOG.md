@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.3)
+## 2.31.0 (addon 1.37.4)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,19 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Added (addon 1.37.4): an option to plan easy elite quests
+
+An elite quest was only ever taken on the way: easy (4 or more levels below the character) and next to something already planned. The owner's plan left 47 of them out as "not near".
+
+- **"Plan easy elite quests"**, off by default, on its own row in the Route view's options. On, an elite quest 4 or more levels below you is planned like any other quest and competes by experience per minute under the same rules. Off, nothing changes.
+- **Green ones too:** easy starts at 4 levels below and green at 5, so with green quests kept to "on the way" the option would only have covered quests exactly 4 below. For easy elites the option overrides the green setting. Grey quests still need the grey option.
+- **"Elite" and "group" are one set here.** The game's group tag is what marks these quests, and for a quest not yet picked up the route cannot tell one that needs a group from one a player can solo, so the option covers both. In the quest log it can: a quest with a suggested group size above 1 stays on-the-way only.
+- **Pricing:** an elite quest's work was already counted at twice the time. Its kills now count twice the experience too, but only when planned through this option and only for creatures the database marks as elite.
+- A planned easy elite shows "(elite)" in its step and a line in the details, and the AI is told it is elite and never to call it easy or quick.
+- Not covered: elite quests that are not easy, and dungeon and raid quests, also those classed by where their work is.
+- `/ia datos`: an `easyElites` line, and the `onWay` line says what was planned through the option.
+- The option knows only the level difference, not whether a quest can really be done alone. Tested against the stand-in only; with the option off the fixed cases plan exactly as before.
 
 ### Fixed (addon 1.37.3): items to collect are counted by their drop rate
 

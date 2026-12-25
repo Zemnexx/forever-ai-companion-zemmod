@@ -134,16 +134,16 @@ test('"Bring back skipped quests (N)" in the view\'s options: shown only while t
     a.back = { IN_PLAN(r, 3001), IN_PLAN(r, 3002) }
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
-  assert.deepEqual(en.none, [false, false, 120]);
-  assert.deepEqual(en.anchor, ['TOPLEFT', 0, -120]);
-  assert.deepEqual(en.two, [true, 'Bring back skipped quests (2)', 144], 'the options a row taller while it shows');
+  assert.deepEqual(en.none, [false, false, 144]);
+  assert.deepEqual(en.anchor, ['TOPLEFT', 0, -144]);
+  assert.deepEqual(en.two, [true, 'Bring back skipped quests (2)', 168], 'the options a row taller while it shows');
   assert.deepEqual(en.out, [false, false]);
   assert.equal(en.noPlan, 'Bring back skipped quests (2)');
   assert.equal(en.said, 'Changed: it applies when you plan again.');
-  assert.deepEqual(en.gone, [false, false, 120]);
+  assert.deepEqual(en.gone, [false, false, 144]);
   assert.deepEqual(en.back, [true, true]);
   const es = run('esES');
-  assert.deepEqual(es.two, [true, 'Recuperar misiones saltadas (2)', 144]);
+  assert.deepEqual(es.two, [true, 'Recuperar misiones saltadas (2)', 168]);
   assert.equal(es.said, 'Cambiado: se aplica al planear de nuevo.');
 });
 

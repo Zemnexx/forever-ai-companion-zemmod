@@ -3419,6 +3419,8 @@ end
 local function levelFrom(t, db, npc)
   local level = npcLevel(db, npc)
   if level and (not t.level or level < t.level) then t.level = level end
+  local rank = rankOf(db, npc)
+  t.npcs, t.eliteNpcs = (t.npcs or 0) + 1, (t.eliteNpcs or 0) + (rank >= 1 and rank <= 3 and 1 or 0)
 end
 
 -- One target: { key = "n123" / "o45" / "i678" / "e12" (a place to explore)
@@ -3426,7 +3428,8 @@ end
 -- "collect" / "explore", via = { keys of the creatures or objects it comes
 -- from }, viaNames, clusters, cut (its sources or spawn points were cut:
 -- NEED_SOURCES, NEED_POINTS), sources, rareSources, noSource (an item with
--- no source in the world), level (its creatures' lowest: npcLevel) }. home:
+-- no source in the world), level (its creatures' lowest: npcLevel), elite (every
+-- creature it comes from is: rank 1 to 3) }. home:
 -- the quest's own zone, read first.
 local function creatureTarget(db, id, step, home)
   local t = { key = "n" .. id, name = nameOf(db.npc, id), kind = "kill", clusters = {} }
@@ -3720,6 +3723,8 @@ local function spreadOver(targets, zone)
       split = split or {}
       split[#split + 1] = names
     end
+    if (t.npcs or 0) > 0 and t.eliteNpcs == t.npcs then t.elite = true end
+    t.npcs, t.eliteNpcs = nil, nil
     t.sources, t.rareSources, t.cut = nil, nil, t.cut or nil
     -- (How often its creatures there drop it.)
     if t.from then t.drop, t.from = dropMix(t, zone), nil end
@@ -4034,11 +4039,13 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- character at most (0 = any), later = levels above it read and marked
 -- `above` when cap is set (never planned: counted as too hard), grey =
 -- keep grey quests, easyBelow = keep elite and group quests at least this
--- many levels below the character (none without it), max = quests kept in
+-- many levels below the character (none without it), easyElites = those
+-- count like any other quest for the bound, max = quests kept in
 -- all (POOL_MAX), share = { keys, areas, zones }: what the route's quests
 -- need, see below }. Of the other kinds (QuestHelp.Kind) dungeon quests are
 -- kept within the cap (never above it), raid and pvp quests never: the
--- route takes an elite, group or dungeon quest only on the way.
+-- route takes an elite, group or dungeon quest only on the way (easy elite
+-- and group ones like any other with its option easyElites).
 --
 -- A quest's level and required level are read first: one the character
 -- can't take or the options leave out is skipped before the full checks
@@ -4128,7 +4135,10 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     for _, row in ipairs(buckets[name].rows) do all[#all + 1] = row end
   end
   local function gap(r) return abs((r.level or p.level) - p.level) end
-  local function late(r) return r.above and 2 or (r.kind and 1) or 0 end
+  local function late(r)
+    if opts.easyElites and not r.above and (r.kind == "elite" or r.kind == "group") then return 0 end
+    return r.above and 2 or (r.kind and 1) or 0
+  end
   table.sort(all, function(a, b)
     if late(a) ~= late(b) then return late(a) < late(b) end
     if gap(a) ~= gap(b) then return gap(a) < gap(b) end
