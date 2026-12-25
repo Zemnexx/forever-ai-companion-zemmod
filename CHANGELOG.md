@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.5)
+## 2.31.0 (addon 1.37.6)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,22 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Fixed (addon 1.37.6, from the owner's report): the tracker jumping past a hand-in
+
+The owner saw the tracker move on from a hand-in before the quest was handed in, now and then, with no quest named. Seven ways for a ready hand-in to be set aside were reproduced in the stand-in and fixed; which one the owner met, if any of them, is not known.
+
+- **A quest the log reads as "not complete" for a moment:** its ready hand-in moved behind the current block and stayed there. It goes back to its turn when the quest reads complete again.
+- **The same on an elite or group quest:** the hand-in was gone for good. A hand-in set aside comes back once its quest is complete in the log.
+- **The game saying a quest was removed while it is still in the log** was taken for an abandoned quest. The log is checked first.
+- **The game's "completed" flag set while the quest is still in the log** counted as handed in. It no longer does.
+- **A repeatable quest handed in and accepted again in one session** was marked done at once in the next plan.
+- **A hand-in the game re-placed 200 yards away while you were in another zone** went from the next step to the last. It keeps its place in the order.
+- **A hand-in placed or added after the plan, 20 yards away,** was put behind another area's work.
+- **A hand-in that waits, comes later, leaves the route or comes back says so in the chat**, and a step gone because its quest was abandoned or failed says why.
+- `/ia datos`: `stepLog` (the last 12 step changes that were not plain check-offs, with the reason), `handInLog` (the last 6 hand-ins checked off, and which signal said so) and `handInsLeft` (quests complete in the log with no hand-in step, and why).
+- Not changed: a new plan forces a complete quest's hand-in in only within 1,500 yards; farther away it must earn its place, so a ready hand-in can be left out of a new plan (now said in the chat when the old plan had it).
+- Tested against the stand-in only; the fixed cases plan exactly as before.
 
 ### Changed (addon 1.37.5): with the option on, an elite quest is easy from 3 levels below
 

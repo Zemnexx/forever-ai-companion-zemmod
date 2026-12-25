@@ -9193,10 +9193,16 @@ function Route:NewPlan(built, yield, opts)
   Route.KeepElsewhere(r, all)
   r.nearbyLeftOut = self:NearbyLeftOut(r, built, at)
   if opts.dryRun then return r, lb end
+  r.logLeft = self:LogLeft(r)
   if self.lastBuilt then self.lastBuilt.plannedAt = r.plannedAt end
   local data = charData()
   if data then
     local old2 = data.route
+    if old2 then
+      r.stepLog, r.handInLog = old2.stepLog, old2.handInLog
+      Route.NoteOrder(r, (Route.HandIns(old2, Route.Log())), nil, self.autoPlanning and "re-plan:" .. tostring(self.autoPlanning) or "re-plan",
+        function(q) return r.logLeft and r.logLeft[q] end)
+    end
     data.route = r
     if old2 and old2.waypoint then r.waypoint = old2.waypoint end -- still ours to replace
   end
@@ -9277,6 +9283,10 @@ function Route:RefillUnderSteer(r)
     local data = charData()
     if data then data.route = fresh end
     self.lastBuild = lb
+    fresh.logLeft = self:LogLeft(fresh)
+    fresh.stepLog, fresh.handInLog = r.stepLog, r.handInLog
+    Route.NoteOrder(fresh, (Route.HandIns(r, Route.Log())), nil, "re-plan under your steering",
+      function(q) return fresh.logLeft and fresh.logLeft[q] end)
     self:Check()
     self:UpdateWaypoint()
     self:Changed()
@@ -10572,6 +10582,7 @@ function Route:OnResult(res)
   -- check, so the AI's order and the route's own are compared without what
   -- it leaves out (and the route's own, if it stays, is without it too).
   local removed, newSteer = {}, false
+  local log = Route.Log()
   if r.notes and not r.steer then
     local steer = Route.ValidateSteer(data.steer, Route.RequestZones(r), Route.RequestQuests(r))
     if steer then
@@ -10579,7 +10590,9 @@ function Route:OnResult(res)
       steer.v = Route.STEER_VERSION
       local saved = charData()
       if saved then saved.routeSteer = { notes = r.notes, steer = steer } end
+      local readyWas, firstWas = Route.HandIns(r, log)
       removed = Route.SteerPlan(r, steer)
+      Route.NoteOrder(r, readyWas, firstWas, "your steering")
       newSteer = true
     end
   end
@@ -10707,7 +10720,11 @@ function Route:OnResult(res)
     return
   end
   for _, st in ipairs(aiSteps) do history[#history + 1] = st end
+  local readyWas, firstWas = Route.HandIns(r, log)
   r.steps = numberSteps(history)
+  local aiWhy = {}
+  for _, e in ipairs(leftOut or {}) do local s = r.stops[e.stop]; if s then aiWhy[s.q] = e.why ~= "" and e.why or nil end end
+  Route.NoteOrder(r, readyWas, firstWas, "the AI's order", function(q) return aiWhy[q] end)
   r.source = "ai"
   r.advice = clean(data.advice, self.ADVICE_MAX)
   r.leftOut = leftOut
@@ -10728,14 +10745,149 @@ end
 
 -- Checking off ------------------------------------------------------------------------
 
+-- What happened to the steps, for the next paste of /ia datos (saved with the
+-- plan and handed to the next one): r.stepLog, the last STEPLOG_KEPT changes
+-- that were not a step checked off in its turn (done out of turn or by the
+-- game's flag, gone, waiting, moved by a re-sort, left out by a new plan or
+-- the AI, placed again), and r.handInLog, the last HANDINS_KEPT hand-ins
+-- checked off with the signal that said so. Written only when one happens.
+Route.STEPLOG_KEPT = 12
+Route.HANDINS_KEPT = 6
+Route.HANDINS_SHOWN = 10      -- complete quests not in the plan, named in the diagnostics
+
+local function keepLine(list, kept, s, what)
+  local title = clean(s.title, 200) or "?"
+  -- (Cut whole: never inside a letter of more than one byte.)
+  if #title > 24 then title = title:sub(1, 24):gsub("[\192-\255][\128-\191]*$", "") .. "..." end
+  local text = string.format("%s %s: %s", tostring(s.id), title, what)
+  -- (The same thing again: its time only.)
+  if #list > 0 and list[#list]:sub(-#text) == text then table.remove(list) end
+  list[#list + 1] = date("%H:%M:%S", now()) .. " " .. text
+  while #list > kept do table.remove(list, 1) end
+end
+
+-- s: the step's stop.
+function Route.LogStep(r, s, what)
+  if type(r) ~= "table" or type(s) ~= "table" then return end
+  r.stepLog = type(r.stepLog) == "table" and r.stepLog or {}
+  keepLine(r.stepLog, Route.STEPLOG_KEPT, s, what)
+end
+
+-- Was quest q handed in, and which signal says so: "turnedIn" (the game's
+-- event this session; forgotten when the quest is accepted again) or
+-- "flag" (the game's list of completed quests). A quest still in the log
+-- (log: Route.Log) is not handed in whatever that list says: a repeatable
+-- one done before may be in both.
+function Route.HandedIn(q, log)
+  if turnedIn[q] then return "turnedIn" end
+  if not (log and log[q]) and completed(q) then return "flag" end
+  return nil
+end
+
+-- The hand-ins still to do of plan r whose quest is complete in the log, in
+-- order (their stops), and the stop of its next quest step.
+function Route.HandIns(r, log)
+  local out, first = {}, nil
+  for _, st in ipairs(type(r) == "table" and type(r.stops) == "table" and type(r.steps) == "table" and r.steps or {}) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    if s then
+      first = first or s
+      local q = st.kind == "turnin" and log[s.q]
+      if q and q.complete then out[#out + 1] = s end
+    end
+  end
+  return out, first
+end
+
+-- After the order of plan r changed (why: what changed it): was, the
+-- hand-ins ready before (Route.HandIns), and first, the next quest step's
+-- stop then. One no longer among the steps still to do is noted
+-- (r.handInsOut: { [q] = why }) and said in the chat; a next step that comes
+-- later now is noted, and said when it was a hand-in ready. reason(q): more on why
+-- one is left out, or nil.
+function Route.NoteOrder(r, was, first, why, reason)
+  local at, n = {}, 0
+  for _, st in ipairs(r.steps) do
+    if st.stop and not st.state then n = n + 1; at[st.stop] = at[st.stop] or n end
+  end
+  local names, ready = {}, {}
+  for _, s in ipairs(was) do
+    ready[s.id] = true
+    -- (Done, skipped or gone meanwhile: not left out by the new order.)
+    local over = false
+    for _, st in ipairs(r.steps) do if st.stop == s.id and st.state then over = true end end
+    if not at[s.id] and not over and not turnedIn[s.q] then
+      local more = reason and reason(s.q)
+      r.handInsOut = type(r.handInsOut) == "table" and r.handInsOut or {}
+      r.handInsOut[s.q] = clean("left out by " .. why .. (more and (": " .. more) or ""), 320)
+      Route.LogStep(r, s, "left out by " .. why)
+      names[#names + 1] = tostring(s.title or ("#" .. s.q))
+    end
+  end
+  if #names > 0 then Route.Say(string.format(L.ROUTE_HANDIN_LEFT, table.concat(names, ", "))) end
+  if first and (at[first.id] or 1) > 1 then
+    Route.LogStep(r, first, string.format("moved by %s: was next, now %d quest steps later", why, at[first.id] - 1))
+    if ready[first.id] then Route.Say(string.format(L.ROUTE_HANDIN_LATER, tostring(first.title or ("#" .. first.q)))) end
+  end
+end
+
+-- The quests of the log plan r has no hand-in for, each with why
+-- (Route:RouteReason while the build is in memory): kept with the plan
+-- (r.logLeft), so it survives a /reload.
+function Route:LogLeft(r)
+  local out = {}
+  for id in pairs(type(r.planLog) == "table" and r.planLog or {}) do
+    if not r.stops["t" .. id] then
+      local ok, why = pcall(self.RouteReason, self, r, id)
+      out[id] = clean(ok and why or nil, 300) or "no rule known"
+    end
+  end
+  return next(out) and out or nil
+end
+
+-- For the diagnostics: the quests ready in the log now with no hand-in
+-- still to do in plan r, and why; and those the game does not call complete
+-- though every objective in their log is finished. { lines }, or "none".
+function Route.HandInsLeft(r)
+  local log, order = Route.Log()
+  local lines, n = {}, 0
+  local ai = {}
+  for _, e in ipairs(type(r.leftOut) == "table" and r.leftOut or {}) do ai[e.stop] = e.why ~= "" and e.why or "no reason given" end
+  for _, id in ipairs(order) do
+    local q, why = log[id], nil
+    if q.complete then
+      local todo, over = false, nil
+      for _, st in ipairs(r.steps) do
+        if st.stop == "t" .. id then
+          if not st.state then todo = true else over = st.state .. (st.goneWhy and (":" .. st.goneWhy) or "") end
+        end
+      end
+      if not todo then
+        why = over and ("its step is " .. over) or (type(r.handInsOut) == "table" and r.handInsOut[id])
+          or (ai["t" .. id] and ("left out by the AI: " .. ai["t" .. id])) or (type(r.logLeft) == "table" and r.logLeft[id])
+          or (type(r.planLog) == "table" and not r.planLog[id] and "picked up after the plan and not joined") or "no place for its hand-in"
+      end
+    elseif not q.failed and #(logCounts(id, q)) > 0 and not Route.TaskLeft(id, q) then
+      why = "the game does not call it complete, all its objectives finished"
+    end
+    if why then
+      n = n + 1
+      if n <= Route.HANDINS_SHOWN then lines[#lines + 1] = string.format("%d %s: %s", id, clean(q.title, 40) or "?", why) end
+    end
+  end
+  if n == 0 then return "none" end
+  if n > #lines then lines[#lines + 1] = string.format("and %d more", n - #lines) end
+  return lines
+end
+
 -- Is a step done? Quest steps from the game's state, whenever they happen;
 -- moving steps (travel, fly, hearth) only while they are the current step.
 function Route:StepDone(step, isCurrent, log, r)
   local s = step.stop and r.stops[step.stop]
   if s then
     if step.kind == "pickup" then return log[s.q] ~= nil or completed(s.q) end
-    if step.kind == "objective" then return (log[s.q] and log[s.q].complete) or completed(s.q) end
-    if step.kind == "turnin" then return completed(s.q) end
+    if step.kind == "objective" then return (log[s.q] and log[s.q].complete) or Route.HandedIn(s.q, log) ~= nil end
+    if step.kind == "turnin" then return Route.HandedIn(s.q, log) ~= nil end
     return false
   end
   if not isCurrent then return false end
@@ -10792,7 +10944,7 @@ end
 -- first stop, Route.Select) is nearest in its zone among those with stops
 -- still to do; with none in its zone, the block of the stop still to do
 -- nearest it there (the route goes there for that one); with none either,
--- after the last block. own: { [stop id] = true }, its quest's own stops.
+-- after the last block (then also returns true). own: { [stop id] = true }, its quest's own stops.
 -- (The local order takes a stop with no block after every block.)
 local function blockFor(r, at, own)
   local todo, alive = {}, {}
@@ -10824,7 +10976,7 @@ local function blockFor(r, at, own)
     end
     if best then return best end
   end
-  return floor(last or lastAll or 0) + 1
+  return floor(last or lastAll or 0) + 1, true
 end
 Route.BlockFor = blockFor
 
@@ -10833,9 +10985,13 @@ Route.BlockFor = blockFor
 -- do it needs (its pick-up, then its objective, then its hand-in: a later
 -- one is raised to it); marked s.later (a re-sort never takes a block for
 -- the area the character stands in by them: Route:Resort). only: { [stop
--- id] = true }, the stops to give one (all the quest's when nil). Returns
+-- id] = true }, the stops to give one (all the quest's when nil). was: { [stop
+-- id] = zone }, for stops placed again, the zone one was in before: one still
+-- in its zone, with no other stop of the route left there to take a block
+-- from, keeps its own (it is the route's only stop there, and moving a
+-- little is no reason to go last). Returns
 -- the block of its objective, else of its hand-in.
-function Route.BlockQuest(r, q, only)
+function Route.BlockQuest(r, q, only, was)
   local own, todo = {}, {}
   for id, s in pairs(r.stops) do if s.q == q then own[id] = true end end
   for _, st in ipairs(r.steps or {}) do if st.stop and not st.state then todo[st.stop] = true end end
@@ -10845,7 +11001,8 @@ function Route.BlockQuest(r, q, only)
     local s = r.stops[id]
     if s then
       if not only or only[id] then
-        local b = blockFor(r, s, own)
+        local b, none = blockFor(r, s, own)
+        if none and was and num(s.block) and (was[id] or s.zone) == s.zone then b = s.block end
         if prev and b < prev then b = prev end
         s.block, s.later = b, true
       elseif todo[id] and prev and num(s.block) and s.block < prev then
@@ -10923,37 +11080,86 @@ end
 --     stops: s.block a half after it), marked "do its task first"
 --     (s.waitTask), until the game places its objective (the quest then
 --     joins with it: Route:AddQuest, from Route:OnLogChanged or
---     Route:PlaceFromGame) or it is complete.
+--     Route:PlaceFromGame) or it is complete: then its hand-in goes back
+--     to where it was (st.waitBefore) and the rest is ordered again;
+--   - a hand-in gone (its quest left out for its kind while it was not
+--     complete: Route:LeaveOutHard, or failed, or taken for abandoned)
+--     whose quest is complete in the log is to do again: a complete quest
+--     is handed in, whatever its kind.
+-- Each hand-in set aside or back is said in the chat.
 -- Returns whether the order has to be worked out again (Route:Check re-sorts).
-function Route:CheckLog(r, log)
+-- tell: a list that gets the steps that now wait (Route:Check says so, once each).
+function Route:CheckLog(r, log, tell)
   local changed = false
   for _, st in ipairs(r.steps) do
     local s = st.stop and r.stops[st.stop]
     local q = s and log[s.q]
     if q and q.failed and not st.state and (st.kind == "objective" or st.kind == "turnin") then
       st.state, st.goneWhy, st.goneAt = "gone", "failed", now()
+      Route.LogStep(r, s, "gone:failed")
+      if st.kind == "turnin" then Route.Say(string.format(L.ROUTE_HARD_KIND_NOTE, tostring(s.title or ("#" .. s.q)), L.ROUTE_GONE_FAILED)) end
       changed = true
-    elseif q and not q.complete and not q.failed and st.state == "done" and st.kind == "objective" and not completed(s.q)
+    elseif q and not q.complete and not q.failed and st.state == "done" and st.kind == "objective" and not turnedIn[s.q]
       and Route.TaskLeft(s.q, q) then
       st.state, st.doneAt, st.doneAct, st.doneIdle = nil, nil, nil, nil
+      Route.LogStep(r, s, "open again: the log says not complete, a task left")
       changed = true
+    elseif q and q.complete and not q.failed and st.state == "gone" and st.kind == "turnin" and not turnedIn[s.q] then
+      -- (Unless the quest joined again with a hand-in of its own.)
+      local other = false
+      for _, x in ipairs(r.steps) do if x ~= st and x.stop == st.stop and x.state ~= "gone" then other = true end end
+      if not other then
+        Route.LogStep(r, s, "to do again: complete in the log (was gone:" .. tostring(st.goneWhy or "?") .. ")")
+        st.state, st.goneWhy, st.goneAt, st.goneRel = nil, nil, nil, nil
+        Route.Say(string.format(L.ROUTE_HANDIN_BACK, tostring(s.title or ("#" .. s.q))))
+        changed = true
+      end
     end
   end
   -- Deliveries not complete: which hand-ins wait, which no longer do.
-  local waits = {}
+  local waits, ready = {}, {}
   for _, st in ipairs(r.steps) do
     local s = not st.state and st.kind == "turnin" and st.stop and r.stops[st.stop]
     if s then
       local q = log[s.q]
-      local hold = q ~= nil and not q.complete and not q.failed and not completed(s.q) and r.stops["o" .. s.q] == nil
+      local hold = q ~= nil and not q.complete and not q.failed and not turnedIn[s.q] and r.stops["o" .. s.q] == nil
         and Route.TaskLeft(s.q, q)
       if hold then
-        if not s.waitTask then s.waitTask, s.blockWas = true, s.block end
+        if not s.waitTask then
+          s.waitTask, s.blockWas = true, s.block
+          Route.LogStep(r, s, "waits: do its task first (the log says not complete, a task left)")
+          if tell then tell[#tell + 1] = st end
+        end
         waits[#waits + 1] = st
-      elseif s.waitTask then
+      elseif s.waitTask and q then
+        -- (Out of the log for a moment: as it was.)
         s.waitTask, s.block, s.blockWas = nil, s.blockWas, nil
+        Route.LogStep(r, s, "waits no longer: " .. (q.complete and "complete" or "no task left") .. " in the log")
+        ready[#ready + 1] = st
       end
     end
+  end
+  -- Those that wait no longer go back before the stop they were moved
+  -- behind (gone by now: before the first still to do), and the rest is
+  -- ordered again from here.
+  for _, st in ipairs(ready) do
+    local at, to
+    for i, x in ipairs(r.steps) do
+      if x == st then at = i end
+      if not x.state and x ~= st and x.stop and x.stop == st.waitBefore then to = i end
+    end
+    if st.waitBefore then
+      to = to or self:CurrentIndex(r)
+      -- (Before the way to it, too.)
+      while to > 1 and not r.steps[to - 1].stop and not r.steps[to - 1].state do to = to - 1 end
+      if to < at then
+        table.remove(r.steps, at)
+        table.insert(r.steps, to, st)
+        numberSteps(r.steps)
+      end
+      st.waitBefore = nil
+    end
+    changed = true
   end
   if #waits == 0 then return changed end
   -- The current block's run: from the first stop still to do that does not
@@ -10974,6 +11180,11 @@ function Route:CheckLog(r, log)
     local at
     for i, x in ipairs(r.steps) do if x == st then at = i end end
     if at and at < runEnd then
+      for i = at + 1, runEnd do
+        local x = r.steps[i]
+        local o = not x.state and x.stop and r.stops[x.stop]
+        if o and not o.waitTask and not st.waitBefore then st.waitBefore = x.stop end
+      end
       table.remove(r.steps, at)
       table.insert(r.steps, runEnd, st)
       changed = true
@@ -10993,6 +11204,9 @@ function Route:Check()
   local cur = self:CurrentIndex(r)
   local curStep = cur and r.steps[cur]
   local doneNow, ahead = {}, false
+  -- (The quest step whose turn it is, for the log: Route.LogStep.)
+  local turn
+  for _, st in ipairs(r.steps) do if st.stop and not st.state then turn = st break end end
   for i, st in ipairs(r.steps) do
     -- The game overrides a skip: a skipped quest step that got done anyway
     -- (the quest picked up after all) is done, and what it took with it comes back.
@@ -11002,6 +11216,22 @@ function Route:Check()
       st.doneAct, st.doneIdle = Route.PlayCounts()
       if wasSkipped then bringBack(r, st.stop) end
       doneNow[#doneNow + 1] = st
+      local s = st.stop and r.stops[st.stop]
+      if s then
+        local how = st.kind == "turnin" and Route.HandedIn(s.q, log) or nil
+        if how then
+          how = how == "turnedIn" and "turnedIn" or "the game's flag"
+          r.handInLog = type(r.handInLog) == "table" and r.handInLog or {}
+          keepLine(r.handInLog, Route.HANDINS_KEPT, s, "done by " .. how .. (log[s.q] and ", still in the log" or ""))
+        end
+        if st ~= turn or how == "the game's flag" then
+          Route.LogStep(r, s, "done" .. (how and (" by " .. how) or "") .. (st ~= turn and " out of order" or "") .. (wasSkipped and " (was skipped)" or ""))
+        end
+        if st == turn then
+          turn = nil
+          for j = i + 1, #r.steps do if r.steps[j].stop and not r.steps[j].state then turn = r.steps[j] break end end
+        end
+      end
       if i ~= cur and st.stop and not wasSkipped then ahead = true end
       -- The moving steps that led here were passed.
       for j = i - 1, 1, -1 do
@@ -11018,8 +11248,16 @@ function Route:Check()
   -- (Failed, no longer complete, a delivery not complete: Route:CheckLog,
   -- with what was just checked off; an elite or group quest the plan took
   -- for a normal one: Route:LeaveOutHard.)
-  local reorder = self:CheckLog(r, log)
+  local waiting = {}
+  local reorder = self:CheckLog(r, log, waiting)
   local hard = self:LeaveOutHard(r, log)
+  for _, st in ipairs(waiting) do
+    local s = r.stops[st.stop]
+    if not st.state and not s.waitSaid then
+      s.waitSaid = true
+      Route.Say(string.format(L.ROUTE_HANDIN_WAITS, tostring(s.title or ("#" .. s.q))))
+    end
+  end
   if #doneNow > 0 then
     -- Each quest step checked off is timed for the calibration (Route.TimeCheckOff).
     local firstQuest = true
@@ -11170,12 +11408,14 @@ function Route:Skip(i)
   if not st or st.state then return false end
   st.state, st.skippedAt, st.skippedWith = "skipped", now(), nil
   local s = st.stop and r.stops[st.stop]
+  if s then Route.LogStep(r, s, "skipped by the player") end
   if s and st.kind == "pickup" then self:NoteSkipped(s.q) end
   if s and LATER[st.kind] then
     for _, other in ipairs(r.steps) do
       local o = other.stop and r.stops[other.stop]
       if not other.state and o and o.q == s.q and LATER[st.kind][other.kind] then
         other.state, other.skippedAt, other.skippedWith = "skipped", st.skippedAt, st.stop
+        Route.LogStep(r, o, "skipped with " .. st.stop)
       end
     end
   end
@@ -11214,6 +11454,7 @@ end
 local function say(msg)
   if print then pcall(print, "|cff66ccffForever AI:|r " .. msg) end
 end
+Route.Say = say
 
 -- The steps still to do of the quests in `out` ({ [quest id] = why }) are
 -- gone, saying why (st.goneWhy), and so are those of the follow-ups
@@ -11231,9 +11472,13 @@ function Route.DropQuests(r, out, rel, follow)
       end
     end
   end
-  local at = now()
+  local at, noted = now(), {}
   for _, st in ipairs(r.steps) do
     local s = not st.state and st.stop and r.stops[st.stop]
+    if s and out[s.q] and not noted[s.q] then
+      noted[s.q] = true
+      Route.LogStep(r, s, "gone:" .. tostring(out[s.q]))
+    end
     if s and out[s.q] then st.state, st.goneWhy, st.goneAt, st.goneRel = "gone", out[s.q], at, rel and rel[s.q] or nil end
   end
 end
@@ -11540,7 +11785,10 @@ function Route:Abandoned(id)
     local s = st.stop and r.stops[st.stop]
     if s and s.q == id then
       title = title or s.title
-      if not st.state then st.state = "gone" end
+      if not st.state then
+        st.state, st.goneWhy = "gone", "abandoned"
+        Route.LogStep(r, s, "gone:abandoned (left the log with no hand-in)")
+      end
     end
   end
   -- A quest the route left out (a group quest...) changes nothing in it.
@@ -11654,7 +11902,10 @@ function Route:ConfirmChains(r)
   for q, title in pairs(dropQ) do
     for _, st in ipairs(r.steps) do
       local o = st.stop and r.stops[st.stop]
-      if o and o.q == q and not st.state then st.state = "gone" end
+      if o and o.q == q and not st.state then
+        st.state = "gone"
+        Route.LogStep(r, o, "gone:follow-up not available")
+      end
     end
     for _, o in pairs(r.stops) do if o.q == q then o.predicted = nil end end
     r.chainDropped = r.chainDropped or {}
@@ -11986,7 +12237,19 @@ function Route:Tick()
     if turnedIn[id] then pendingRemoval[id] = nil
     elseif t - at >= self.ABANDON_WAIT then
       pendingRemoval[id] = nil
-      if not completed(id) then self:Abandoned(id) end
+      local r = self:Current()
+      if not completed(id) then
+        if not Route.Log()[id] then self:Abandoned(id)
+        elseif r then
+          -- (Still in the log, or picked up again by now: not abandoned. One
+          -- whose steps are gone, failed before, joins again.)
+          for _, st in ipairs(r.steps) do
+            local s = st.stop and r.stops[st.stop]
+            if s and s.q == id and st.state == "gone" and (st.goneWhy == "failed" or st.goneWhy == "abandoned") and r.quests then r.quests[id] = nil end
+          end
+          self:OnLogChanged()
+        end
+      end
     end
   end
   local r = self:Current()
@@ -12071,6 +12334,7 @@ function Route:Resort(trigger)
     end
   end
   if #stops == 0 then return false end
+  local readyWas, firstWas = Route.HandIns(r, Route.Log())
   local flights = {}
   for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
   table.sort(flights, function(a, b) return a.id < b.id end)
@@ -12081,7 +12345,8 @@ function Route:Resort(trigger)
   -- the block of the nearest stop within CLUSTER_YARDS that can be done now
   -- and came with the plan (a stop added or placed since, s.later, has a
   -- block by its own place, held back behind what its quest needs: it says
-  -- nothing of the area the character stands in). The plan's areas' places
+  -- nothing of the area the character stands in, but one of the current
+  -- block nearer than any other does). The plan's areas' places
   -- (r.seeds) go with their block.
   -- (A hand-in waiting for its task, Route:CheckLog, takes no part: it
   -- stays a half block after the current one.)
@@ -12114,7 +12379,10 @@ function Route:Resort(trigger)
     else
       local near, nearD
       for _, st in ipairs(stops) do
-        local d = not st.waitTask and not st.later and allDone(prereq(st), {}) and measured(here, st)
+        -- (One added or placed since the plan, s.later, only when it is of
+        -- the current block: nearer than any other, the character is still
+        -- in that block's area, and it is not left for a later one.)
+        local d = not st.waitTask and (not st.later or st.block == first) and allDone(prereq(st), {}) and measured(here, st)
         if d and (not nearD or d < nearD) then near, nearD = st, d end
       end
       if near and nearD <= Route.CLUSTER_YARDS and near.block and near.block > first then
@@ -12158,7 +12426,8 @@ function Route:Resort(trigger)
       lost[s.q] = true
     end
   end
-  for id in pairs(steeredOut) do r.stops[id] = nil end
+  local steeredQ = {}
+  for id in pairs(steeredOut) do steeredQ[r.stops[id].q] = true; r.stops[id] = nil end
   for _ in pairs(lost) do
     r.beyond = r.beyond or { other = {}, zones = {}, later = 0 }
     r.beyond.later = (r.beyond.later or 0) + 1
@@ -12167,6 +12436,9 @@ function Route:Resort(trigger)
   local moved = 0
   for i = 1, math.max(#before, #after) do if before[i] ~= after[i] then moved = moved + 1 end end
   r.steps = numberSteps(steps)
+  Route.NoteOrder(r, readyWas, firstWas, "re-sort:" .. tostring(trigger), function(q)
+    return steeredQ[q] and "your steering" or string.format("no room in %d steps", Route.MAX_STEPS)
+  end)
   r.pointAt = nil
   r.resorted = { at = now(), trigger = trigger, moved = moved }
   self.resortedAt = GetTime()
@@ -12608,13 +12880,15 @@ function Route:PlaceFromGame(r, log)
       end
     end
     if placed(p) and (not placed(s) or dist(p, s) >= Route.PLACE_MOVED_YARDS) then
-      local had = placed(s)
+      local had, wasZone, wasBlock = placed(s), s.zone, s.block
       for _, k in ipairs(PLACE_KEYS) do s[k] = p[k] end
       if p.giver and (s.kind == "turnin" or not s.giver) then s.giver, s.giverKey = p.giver, p.giverKey or s.giverKey end
       s.fromTargets = (s.kind == "objective" and p ~= game) or nil
       -- (Its quest's area in the plan's order was chosen without that place:
       -- each of its stops takes the block of its own place now, Route.BlockQuest.)
-      Route.BlockQuest(r, s.q)
+      Route.BlockQuest(r, s.q, nil, had and { [s.id] = wasZone or "" } or nil)
+      Route.LogStep(r, s, string.format("placed again by the game (%s > %s, block %s > %s)", had and tostring(wasZone or "?") or "no place",
+        tostring(s.zone or "?"), tostring(wasBlock or "-"), tostring(s.block or "-")))
       notePlaced(r, string.format("%s %s (%s)%s", s.id, tostring(s.title), tostring(s.zone or "?"), had and " moved" or ""))
       changed = true
     end
@@ -12998,7 +13272,7 @@ function Route.DifficultyText(rel, qlevel)
 end
 
 -- One step as the view and the tracker show it.
-Route.GONE_TEXT = { failed = "ROUTE_GONE_FAILED", notOffered = "ROUTE_GONE_NOT_OFFERED", opener = "ROUTE_GONE_OPENER",
+Route.GONE_TEXT = { failed = "ROUTE_GONE_FAILED", abandoned = "ROUTE_GONE_ABANDONED", notOffered = "ROUTE_GONE_NOT_OFFERED", opener = "ROUTE_GONE_OPENER",
   elite = "ROUTE_GONE_ELITE", group = "ROUTE_GONE_GROUP", openerOut = "ROUTE_GONE_OPENER_OUT" }
 function Route:Row(st, r, here, cur, i)
   local GONE_TEXT = Route.GONE_TEXT
@@ -15566,6 +15840,12 @@ function Route:Diagnostics()
     d.hearthPlace = string.format("%s: map %s, c %s, wx %s, cont %s, ready in %s min%s", tostring(h.bind), tostring(h.map), tostring(h.c ~= nil),
       tostring(h.wx ~= nil), tostring(h.cont), tostring(h.cooldownMin), h.missing and ", missing" or "")
   end
+  -- What happened to the steps (Route.LogStep), the hand-ins checked off and
+  -- by which signal, and the ready ones the plan has no step for.
+  d.stepLog = type(r.stepLog) == "table" and #r.stepLog > 0 and r.stepLog or "nothing"
+  if type(r.handInLog) == "table" and #r.handInLog > 0 then d.handInLog = r.handInLog end
+  local okL, left = pcall(Route.HandInsLeft, r)
+  d.handInsLeft = okL and left or ("error: " .. tostring(left):sub(1, 100))
   if r.handInElsewhere then
     local names = {}
     for _, q in ipairs(r.handInElsewhere.quests or {}) do names[#names + 1] = tostring(q.title) .. " in " .. tostring(q.zone) end
@@ -15805,7 +16085,13 @@ if events then
       elseif event == "PLAYER_LEVEL_UP" then
         Route:OnLogChanged(arg1)
       elseif event == "QUEST_ACCEPTED" or event == "QUEST_LOG_UPDATE" then
-        if event == "QUEST_ACCEPTED" then Route:MarkActive() end
+        if event == "QUEST_ACCEPTED" then
+          Route:MarkActive()
+          -- (Accepted again, a repeatable one: no longer handed in. The quest
+          -- is the last argument: some clients give its place in the log first.)
+          local id = num(arg2) or num(arg1)
+          if id then turnedIn[id] = nil end
+        end
         Route:OnLogChanged()
       elseif event == "QUEST_WATCH_UPDATE" or (event == "UNIT_QUEST_LOG_CHANGED" and arg1 == "player") then
         -- (Quest progress: play time counts again from now.)
