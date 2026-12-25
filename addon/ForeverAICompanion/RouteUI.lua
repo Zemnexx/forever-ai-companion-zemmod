@@ -354,7 +354,7 @@ function RouteUI:BuildView()
   -- row of its own: the label above runs past the right column.
   local easyElites = option("easyElites", L.ROUTE_OPT_EASY_ELITES)
   easyElites:SetPoint("TOPLEFT", 0, -120)
-  K.tooltip(easyElites, L.ROUTE_OPT_EASY_ELITES, string.format(L.ROUTE_OPT_EASY_ELITES_TIP, Route.ELITE_EASY_BELOW))
+  K.tooltip(easyElites, L.ROUTE_OPT_EASY_ELITES, string.format(L.ROUTE_OPT_EASY_ELITES_TIP, Route.ELITE_PLAIN_BELOW))
   -- The quests whose pick-up the player skipped stay out of later plans
   -- (Route.SkipRecord): this link, shown only while there are some, brings
   -- them all back from the next plan. A row of its own: the labels of the

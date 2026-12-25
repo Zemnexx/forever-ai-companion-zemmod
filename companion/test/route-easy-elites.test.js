@@ -1,5 +1,5 @@
 // The route's option "Plan easy elite quests" (Route.DEFAULTS.easyElites,
-// off): an elite or group quest 4 or more levels below the character is
+// off): an elite or group quest 3 or more levels below the character is
 // planned like any other quest, not only on the way; one that is not easy
 // is never planned, and one in the log with a suggested group size stays
 // only on the way. Each zone map is 4000 yd across: one map unit is 40 yd.
@@ -68,16 +68,16 @@ test('on: the easy elites are planned like any other quest, green ones too; not 
   const out = run('enUS');
   assert.deepEqual(out.planned, [true, true, true, true, false, false, false]);
   assert.deepEqual([out.excluded.group, out.excluded.elite, out.excluded.dungeon, out.excluded.green], [undefined, 1, 1, 1]);
-  assert.equal(out.hard, 'elite and not easy (2 levels below you, needs 4)');
-  assert.match(out.line, /elite: planned like any other quest \(option on\): in the plan 4 \(3801, 3802, 3803, 3804\), left out 0; not easy \(needs 4 below\): 1 \(3805\)/);
+  assert.equal(out.hard, 'elite and not easy (2 levels below you, needs 3)');
+  assert.match(out.line, /elite: planned like any other quest \(option on\): in the plan 4 \(3801, 3802, 3803, 3804\), left out 0; not easy \(needs 3 below\): 1 \(3805\)/);
   assert.match(out.line, /^green: .* 0 by the floor/);
-  assert.equal(out.option, 'option on (elite quests 4 or more below planned like any other)');
+  assert.equal(out.option, 'option on (elite quests 3 or more below planned like any other)');
   assert.equal(out.title, 'Elite 4 (elite)');
   assert.match(out.what, /An elite or group quest, easy at your level: its creatures may be elite, which hit harder/);
   // The AI: each of their stops flagged, none "onWay", and told what it means.
   assert.deepEqual(out.elite, ['o', 'p', 't'].flatMap((k) => [1, 2, 3, 4].map((i) => `${k}380${i}`)));
   assert.ok(buildRouteMessage(out.payload).includes('"elite":true'));
-  assert.match(buildRouteSystem('en'), /"elite": true: an elite or group quest 4 or more levels below the character, .* can be done alone, but its creatures may hit harder/);
+  assert.match(buildRouteSystem('en'), /"elite": true: an elite or group quest 3 or more levels below the character, .* can be done alone, but its creatures may hit harder/);
   const es = run('esES');
   assert.equal(es.title, 'Elite 4 (élite)');
   assert.match(es.what, /Misión de élite o de grupo, fácil a tu nivel/);
@@ -149,7 +149,7 @@ test('the checkbox: off by default, saved, its label and tip in both languages',
     ns.RouteUI:RefreshView()
     local box = ns.RouteUI.viewParts.easyElites
     local a = { default = ns.Route:Option("easyElites"), box = box.checked and true or false, label = box.label.text,
-      tip = string.format(ns.L.ROUTE_OPT_EASY_ELITES_TIP, ns.Route.ELITE_EASY_BELOW) }
+      tip = string.format(ns.L.ROUTE_OPT_EASY_ELITES_TIP, ns.Route.ELITE_PLAIN_BELOW) }
     box:SetChecked(true)
     box.scripts.OnClick(box)
     a.after = ns.db.routeOptions.easyElites
@@ -157,8 +157,62 @@ test('the checkbox: off by default, saved, its label and tip in both languages',
   const en = run('enUS');
   assert.deepEqual([en.default, en.box, en.after], [false, false, true]);
   assert.equal(en.label, 'Plan easy elite quests');
-  assert.match(en.tip, /4 or more levels below you.*Elite creatures hit harder/);
+  assert.match(en.tip, /3 or more levels below you.*Elite creatures hit harder/);
   const es = run('esES');
   assert.equal(es.label, 'Planear misiones de élite fáciles');
-  assert.match(es.tip, /4 o más niveles por debajo de ti.*pegan más fuerte/);
+  assert.match(es.tip, /3 o más niveles por debajo de ti.*pegan más fuerte/);
+});
+
+// 3821 a group quest 3 below and 3822 2 below, both by the elite hub, and in
+// the log 3823, 3 below with a suggested group size, by the camp's work.
+const THREE = `
+  QUEST(3821, "Three Below", 27, 30, 80, 32, 80, 1)
+  QUEST(3822, "Two Below", 28, 30, 80, 32, 80, 1)
+  TAGS[3821], TAGS[3822] = { tagID = 1 }, { tagID = 1 }
+  ADD_QUEST(3823, "Sized Three Below", 1440, 0.60, 0.50, false, 27)
+  LOG[#LOG].group = 3
+  TAGS[3823] = { tagID = 1 }
+`;
+
+test('exactly 3 below: planned with the option on, not with it off; 2 below never; with a group size it needs 4 either way', () => {
+  const run = (on) => json((on ? ON : '') + `
+    local r = PLAN(true)
+    local s = r.stops.p3821
+    RESULT = ns.Json.Encode({ planned = { IN_PLAN(r, 3821), IN_PLAN(r, 3822), IN_PLAN(r, 3823) }, way = s and s.onWay or false,
+      three = ns.Route:RouteReason(r, 3821, -3) or false, two = ns.Route:RouteReason(r, 3822, -2) or false,
+      sized = ns.Route:RouteReason(r, 3823, -3) or false, line = ns.Route.OnWayText(r) })`, {}, WORLD + THREE);
+  const on = run(true);
+  assert.deepEqual(on.planned, [true, false, false]);
+  assert.equal(on.way, false, 'an ordinary quest, not one on the way');
+  assert.equal(on.two, 'group quest and not easy (2 levels below you, needs 3)');
+  assert.equal(on.sized, 'group quest and not easy (3 levels below you, needs 4)');
+  assert.match(on.line, /not easy \(needs 3 below, 4 with a group size\): 3 \(3805, 3822, 3823\)/);
+  const off = run(false);
+  assert.deepEqual(off.planned, [false, false, false]);
+  assert.equal(off.three, 'group quest and not easy (3 levels below you, needs 4)');
+  assert.equal(off.two, 'group quest and not easy (2 levels below you, needs 4)');
+  assert.match(off.line, /not easy \(needs 4 below\): 4 /);
+});
+
+test('on: one 3 below stays in the route at its offer window and once picked up; one 2 below picked up says it needs 3', () => {
+  const out = json(ON + `
+    local r = PLAN(true)
+    local a = { offer = ns.Route:OfferShown(3821) }
+    ACCEPT(3821, "Three Below", 27)
+    r = ns.Route:Current()
+    ns.Route:Check()
+    a.kept, a.left = false, r.hardLeft or {}
+    for _, st in ipairs(r.steps) do if st.stop == "o3821" and st.state ~= "gone" then a.kept = true end end
+    r = PLAN(true)
+    a.again = IN_PLAN(r, 3821)
+    TAGS[3824] = { tagID = 1 }
+    r.stale = nil
+    ACCEPT(3824, "Two Picked Up", 28)
+    a.note = ns.Route:StaleText(r)
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + THREE);
+  assert.equal(out.offer, false);
+  assert.equal(out.kept, true);
+  assert.deepEqual(out.left, []);
+  assert.equal(out.again, true);
+  assert.match(out.note, /group quest and not easy \(2 levels below you, needs 3\)\.$/);
 });

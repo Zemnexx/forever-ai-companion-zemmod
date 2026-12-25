@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.4)
+## 2.31.0 (addon 1.37.5)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,14 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Changed (addon 1.37.5): with the option on, an elite quest is easy from 3 levels below
+
+- **"Plan easy elite quests" now takes elite quests 3 or more levels below you** (it was 4). With the option off nothing changes: an elite quest is only taken on the way, from 4 below.
+- A quest exactly 3 below no longer drops out of the route when its offer window opens or it is accepted: one check there still used the 4.
+- **To know:** a quest in the log with a suggested group size above 1 is still on-the-way only, from 4 below, and that size is only known once the quest is in the log. So a quest exactly 3 below can be planned as a pick-up and leave the route when accepted, with the chat line "... is a group quest (-3): left out of the route".
+- The tooltip, the left-out reasons and `/ia datos` name the number that applies ("needs 3 below, 4 with a group size").
+- Tested against the stand-in only; with the option off the fixed cases plan exactly as before.
 
 ### Added (addon 1.37.4): an option to plan easy elite quests
 

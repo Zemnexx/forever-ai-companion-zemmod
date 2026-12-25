@@ -43,6 +43,7 @@ export const STEER_LIST_MAX = 20;      // zones, quests, givers or titles in one
 export const STEER_NAME_MIN = 4;       // characters of a giver's name or a title in the steer at least (as Route.STEER_NAME_MIN)...
 export const STEER_NAME_MAX = 40;      // ...and at most: a longer one is cut, what is left still matches as a part (as Route.STEER_NAME_MAX)
 export const ELITE_EASY_BELOW = 4;     // an elite or group quest this many levels below the character is easy (as Route.ELITE_EASY_BELOW)
+export const ELITE_PLAIN_BELOW = 3;    // ...with the option "Plan easy elite quests" on (as Route.ELITE_PLAIN_BELOW)
 export const FLIGHTS_SHOWN = 30;       // known flight points the AI is shown, the nearest the character, when the addon sends no "maxFlights" (as Route.MAX_FLIGHTS)
 
 // The AI check's limits the addon sends once ("check": Route.CheckForApp),
@@ -1251,7 +1252,7 @@ The stops are already chosen: the quests worth the most experience per minute fr
 - Name the next zone in the advice from "zoneOutlook" (the first one not in this route), not from memory.
 - Group stops that share an area: objectives and turn-ins close together go in one pass.
 - Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon". A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it.
-- "elite": true: an elite or group quest ${ELITE_EASY_BELOW} or more levels below the character, planned like any other by the player's option. It can be done alone, but its creatures may hit harder and take longer: never call it easy or quick.
+- "elite": true: an elite or group quest ${ELITE_PLAIN_BELOW} or more levels below the character, planned like any other by the player's option. It can be done alone, but its creatures may hit harder and take longer: never call it easy or quick.
 - A stop with "lastChance": true is a quest that loses its value at the character's next level (it turns green or grey, or the game stops offering it): keep it in the order, before the character levels.
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
