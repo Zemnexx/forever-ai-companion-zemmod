@@ -172,3 +172,110 @@ test('picked up after the plan: the note says where its work is', () => {
   const es = run('esES');
   assert.match(es.dungeon, /: su trabajo está dentro de una estancia \(Stratholme\), solo se toma cuando estás dentro\.$/);
 });
+
+// Complete quests by where they are handed in (Route.HandInElsewhere,
+// Route:LogQuestOut): Operative Bijou (the owner's, 2026-12-26), a dungeon's
+// by its tag, with no objectives, so complete in the log, handed in to Bijou
+// inside Blackrock Spire across the sea; Raid Report, inside Naxxramas; Town
+// Report, a dungeon's too, handed in at the camp; Lost Report, by an NPC
+// nothing places, under a header that is no zone.
+const HANDS = `
+  LibQuestieDB.Support = { Get = function(name) return name == "ZoneDB" and { private = { dungeons = {
+    [3456] = { "Naxxramas" }, [1583] = { "Blackrock Spire", nil, 46, {} } } } } or nil end }
+  AREAS[1583] = "Blackrock Spire"
+  NPCS[10257] = { name = "Bijou", friendlyToFaction = "H", spawns = { [1583] = { { -1, -1 } } } }
+  NPCS[10258] = { name = "Raid Ender", friendlyToFaction = "H", spawns = { [3456] = { { -1, -1 } } } }
+  NPCS[10259] = { name = "Town Ender", friendlyToFaction = "H", spawns = { [331] = { { 60, 52 } } } }
+  NPCS[10260] = { name = "Lost Ender", friendlyToFaction = "H", spawns = {} }
+  local XP = { [4981] = 11850, [4982] = 9000, [4983] = 5000, [4984] = 7000 }
+  GetQuestLogRewardXP = function(id) return XP[id] end
+  function READY(id, title, header, ender, tag)
+    LOG[#LOG + 1] = { header = header }
+    LOG[#LOG + 1] = { id = id, title = title, level = 30 }
+    COMPLETE[id] = true
+    QUESTS[id] = QUEST_ROW(title, id == 4981 and 1583 or 331, 30, ender, { finishedBy = { { ender } } })
+    if tag then TAGS[id] = { tagID = tag } end
+  end
+  READY(4981, "Operative Bijou", "Blackrock Spire", 10257, 81)
+`;
+const SEE = `
+  function HANDS_OF(r)
+    local d, t = ns.Route:Diagnostics(), r.stops.t4981
+    return { t = t ~= nil, xp = r.xp, rate = r.xpPerHour, left = d.handInsLeft, view = ns.RouteUI:ViewData().leftOut or "", excluded = r.excluded,
+      waiting = d.waitingForPlace or false, unplaced = d.stops.unplaced, first = KINDS(r):match("^[^,]+") }
+  end
+`;
+
+test('a complete quest handed in only inside a dungeon: no step and no experience while the character is elsewhere, its entrance on the map or not, and why in both languages; planned, and first, inside it', () => {
+  const run = (locale, extra = '') => json(`${SEE}
+    ${extra}
+    RESULT = ns.Json.Encode(HANDS_OF(PLAN(true)))`, { LOCALE: locale }, WORLD + HANDS);
+  const none = json(`${SEE}
+    RESULT = ns.Json.Encode(HANDS_OF(PLAN(true)))`, {}, WORLD + HANDS.replace(/\n  READY\(4981.*/, ''));
+  assert.ok(none.xp > 0);
+  const en = run('enUS');
+  assert.equal(en.t, false);
+  assert.deepEqual([en.xp, en.rate], [none.xp, none.rate], 'the plan is worth what it is without it');
+  assert.deepEqual(en.left, ['4981 Operative Bijou: handed in inside Blackrock Spire, only taken when you are in it']);
+  assert.match(en.view, /1 handed in inside an instance/);
+  assert.match(en.view, /Complete, hand-in not planned: Operative Bijou \(handed in inside Blackrock Spire, only taken when you are in it\)\./);
+  const es = run('esES');
+  assert.match(es.view, /Completas, entrega sin planear: Operative Bijou \(se entrega dentro de Blackrock Spire, solo se toma cuando estás dentro\)\./);
+  // The game points at the entrance, by the character: the same.
+  assert.equal(run('enUS', 'NEXT_WAYPOINT[4981] = { 1440, 0.31, 0.5 }').t, false);
+  // Inside, where the client gives no position.
+  const inside = run('enUS', `
+    IsInInstance = function() return true, "party" end
+    POS, ZONE = nil, "Blackrock Spire"`);
+  assert.equal(inside.t, true);
+  assert.equal(inside.first, 'turnin:t4981');
+  assert.equal(inside.left, 'none');
+  assert.ok(inside.xp >= 11850, String(inside.xp));
+  // In another dungeon: not there.
+  assert.equal(run('enUS', 'IsInInstance = function() return true, "party" end\nPOS, ZONE = nil, "Scholomance"').t, false);
+});
+
+test('inside a raid never; a dungeon quest handed in at a town as before; one nothing places is no step until the game gives its place', () => {
+  const out = json(`${SEE}
+    local r = PLAN(true)
+    local a = { start = HANDS_OF(r), town = r.stops.t4983 ~= nil, townWhere = r.stops.t4983 and r.stops.t4983.giver or false, raid = r.stops.t4982 ~= nil, lost = r.stops.t4984 ~= nil }
+    NEXT_WAYPOINT[4984] = { 1440, 0.6, 0.55 }
+    RUN_FRAMES(400)
+    a.lostPlaced = r.stops.t4984 ~= nil and r.stops.t4984.map or false
+    a.after = HANDS_OF(r)
+    IsInInstance = function() return true, "raid" end
+    POS, ZONE = nil, "Naxxramas"
+    a.inRaid = PLAN(true).stops.t4982 ~= nil
+    RESULT = ns.Json.Encode(a)`, {}, `${WORLD}${HANDS}
+    READY(4982, "Raid Report", "Naxxramas", 10258, 62)
+    READY(4983, "Town Report", "Ashenvale", 10259, 81)
+    READY(4984, "Lost Report", "Special", 10260)`);
+  assert.equal(out.town, true);
+  assert.equal(out.townWhere, 'Town Ender');
+  assert.deepEqual([out.raid, out.inRaid], [false, false]);
+  assert.equal(out.lost, false);
+  assert.deepEqual(out.start.left, ['4981 Operative Bijou: handed in inside Blackrock Spire, only taken when you are in it',
+    '4982 Raid Report: handed in inside Naxxramas, never planned', '4984 Lost Report: no place known for its hand-in']);
+  assert.deepEqual([out.start.waiting, out.start.unplaced, out.start.excluded.noPlace, out.start.excluded.handInside], ['4984 Lost Report', 0, 3, 2],
+    'the two others with no place are quests to pick up');
+  assert.equal(out.lostPlaced, 1440, 'joined once the game placed it');
+  assert.equal(out.after.waiting, false);
+  assert.doesNotMatch(JSON.stringify(out.after.left), /4984/);
+  assert.doesNotMatch(out.after.view, /Lost Report \(/);
+});
+
+test('picked up or completed after the plan, handed in inside a dungeon: no step, and the note says why; not complete, its hand-in makes it that dungeon\'s', () => {
+  const run = (locale) => json(`${SEE}
+    local r = PLAN(true)
+    r.stale = nil
+    READY(4985, "Second Bijou", "Blackrock Spire", 10257)
+    FIRE("QUEST_LOG_UPDATE")
+    ns.Route:OnLogChanged()
+    RESULT = ns.Json.Encode({ t = r.stops.t4985 ~= nil, stale = ns.Route:StaleText(r) or false, kind = ns.QuestHelp.Kind(4986) or false })`, { LOCALE: locale }, `${WORLD}${HANDS}
+    QUEST(4986, "Errand Below", { { { 70005 } } }, { finishedBy = { { 10257 } } })`);
+  const en = run('enUS');
+  assert.equal(en.t, false);
+  assert.equal(en.stale, 'Out of date: you picked up Second Bijou, which the route leaves out: handed in inside Blackrock Spire, only taken when you are in it.');
+  assert.equal(en.kind, 'dungeon');
+  assert.match(run('esES').stale, /: se entrega dentro de Blackrock Spire, solo se toma cuando estás dentro\.$/);
+});

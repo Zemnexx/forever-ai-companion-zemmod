@@ -282,31 +282,28 @@ const PACE = `
   for i = 1, ns.Route.CALIB_MIN do ns.Route.NoteCalibration("work", 18, 10) end
 `;
 
-test('Review A\'s thin pool: no tour of one-offs; the hub and the Barrens\' two quests together, and the lone quests far away no longer fill the 45 minutes: the plan is short and says so', () => {
-  // (lone: the rule on lone quests far away, or without it, every choice cheap.)
-  const run = (lone, pace = PACE) => json(FLIGHTS + pace + `
-    ${lone ? '' : 'LONE_RULE_OFF()'}
+test('Review A\'s thin pool: the hub and the Barrens\' two quests first; then, no hub left and the plan under its 45 minutes, the best lone quest far away, not a tour of them; what stays out says its bar', () => {
+  const run = (pace) => json(FLIGHTS + pace + `
     local r = PLAN(true)
-    local path, changes = ns.Route.ZonePath(r)
-    RESULT = ns.Json.Encode({ minutes = r.minutes, changes = changes, path = path, q = QIDS(r), rate = r.xpPerHour, short = r.short or false,
-      text = ns.Route.ShortText(r) or false, why = ns.Route:RouteReason(r, 304, -1) or false })`,
+    RESULT = ns.Json.Encode({ minutes = r.minutes, path = ns.Route.ZonePath(r), q = QIDS(r), short = r.short or false, datos = ns.Route:Diagnostics().loneFar or false,
+      verdicts = ns.Route:Diagnostics().verdicts, text = ns.Route.ShortText(r) or false, why = ns.Route:RouteReason(r, 304, -1) or false })`,
   {}, WORLD + THIN);
-  const off = run(false);
-  const on = run(true);
-  assert.ok(on.changes < off.changes, `${on.path} against ${off.path}`);
-  assert.ok(on.minutes < off.minutes, `${on.minutes} against ${off.minutes}`);
-  assert.ok(on.rate > off.rate, `${on.rate} against ${off.rate}`);
-  // The hub by the character, then the Barrens' two quests (1,800 yd apart)
-  // as one batch: the singles in six other zones, each alone in its zone,
-  // are left to a later plan, and counted.
-  assert.deepEqual(on.q, [102, 103, 301, 302]);
-  assert.equal(on.path, 'Ashenvale > The Barrens');
-  assert.ok(on.minutes < 45, String(on.minutes));
-  assert.deepEqual(on.short.left, { lone: 6 });
-  assert.equal(on.text, `Planned ${on.minutes} min, less than 45: few quests within your level limit can be planned from here. Lone quests far away are left for later (6): a plan under 45 min goes far only for a hub (2 quests or more in one zone).`);
-  // Before the pace is learned (work factor 1): the same quests.
-  assert.deepEqual(run(true, '').q, on.q);
-  assert.equal(on.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, 75% of the plan\'s; a lone quest far away only past 45 minutes (or past 55 stops)');
+  const slow = run(PACE);
+  // Dustwallow, the best per minute with its rides, takes the plan past 45: the other five wait.
+  assert.deepEqual(slow.q, [102, 103, 301, 302, 307]);
+  assert.equal(slow.path, 'Ashenvale > The Barrens > Dustwallow Marsh');
+  assert.ok(slow.minutes >= 45, String(slow.minutes));
+  assert.equal(slow.short, false);
+  assert.equal(slow.datos, 'no hub left: lone quests far away may fill the 45 minutes, 1 taken');
+  assert.equal(slow.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, 75% of the plan\'s (or past 55 stops)');
+  // Before the pace is learned (work factor 1) the same quests take 43 minutes: short, and the reason is the bar, not the lone rule.
+  const quick = run('');
+  assert.deepEqual(quick.q, slow.q);
+  assert.ok(quick.minutes < 45, String(quick.minutes));
+  assert.deepEqual(quick.short.left, { bar: 5 });
+  assert.equal(quick.text, `Planned ${quick.minutes} min, less than 45: few quests within your level limit can be planned from here. Left out for giving far less per minute than the rest of the plan: 5.`);
+  assert.equal(quick.verdicts.length, 5);
+  for (const v of quick.verdicts) assert.match(v, /xp\/min with the rides, bar \d+ \(75% of the plan's rate\)$/);
 });
 
 // Level 48 in the Barrens, 570 yd from the Ratchet dock (as route-cross.test.js).
@@ -543,7 +540,7 @@ const HUB5 = `
   end
 `;
 
-test('hub chaining: the hub by the character kept whole, then the Barrens\' two quests (1,800 yd apart) as one batch, each area a block of its own; "Plan again" once the hub is handed in takes that batch, not a tour of singles, and says why it is short', () => {
+test('hub chaining: the hub by the character kept whole, then the Barrens\' two quests (1,800 yd apart) as one batch, each area a block of its own; "Plan again" once the hub is handed in takes that batch first, then the best singles up to its 45 minutes', () => {
   const out = json(FLIGHTS + PACE + `
     local r = PLAN(true)
     local a = { first = QIDS(r), blocks = { r.stops.p102.block, r.stops.p106.block, r.stops.p301.block, r.stops.p302.block } }
@@ -553,26 +550,21 @@ test('hub chaining: the hub by the character kept whole, then the Barrens\' two 
     HAND_IN(r, { 102, 103, 104, 105, 106 })
     GO(1440, 0.52, 0.5)
     r = PLAN(true)
-    a.again, a.short, a.text = QIDS(r), r.short or false, ns.Route.ShortText(r) or false
+    a.again, a.short, a.minutes = QIDS(r), r.short or false, r.minutes
     a.mark = r.loneFar or false
-    -- (A lone quest far away on this plan, short of its least: no bar it can pass, as in Select.)
-    a.bar = ns.Route.PlanBar(r, { detour = 10, batch = false }) == math.huge
     RESULT = ns.Json.Encode(a)`, {}, WORLD + HUB5);
   assert.deepEqual(out.first, [102, 103, 104, 105, 106, 301, 302]);
   // The hub one block; the batch's two areas a block each, after it.
   assert.equal(out.blocks[0], out.blocks[1]);
   assert.ok(out.blocks[2] > out.blocks[0] && out.blocks[3] > out.blocks[0] && out.blocks[2] !== out.blocks[3], JSON.stringify(out.blocks));
   assert.deepEqual(out.on, out.first);
-  // Before build 7: Barrens A and B, Dustwallow, Needles, Tanaris (70 minutes, four zone changes).
-  assert.deepEqual(out.again, [301, 302]);
-  assert.ok(out.short.minutes < 45, JSON.stringify(out.short));
-  assert.ok(out.short.left.lone >= 1);
-  assert.match(out.text, /Lone quests far away are left for later \(\d+\): a plan under 45 min goes far only for a hub \(2 quests or more in one zone\)\./);
-  assert.equal(out.mark, false, 'a hub was there: the lone quests wait');
-  assert.equal(out.bar, true);
+  assert.equal(out.mark, true, 'the batch alone is under 45 minutes, and no hub is left');
+  assert.deepEqual(out.again, [301, 302, 307, 304, 308]);
+  assert.ok(out.minutes >= 45, String(out.minutes));
+  assert.equal(out.short, false);
 });
 
-test('hub chaining, no hub left: with nothing with work in the plan, the lone quests far away go in after all, the best first, so the route still leaves; the plan says so in /ia datos, and a look gets the same bar', () => {
+test('hub chaining, no hub left: the lone quests far away go in after all, the best first, so the route still leaves; the plan says so in /ia datos, and a look gets the same bar', () => {
   const run = (locale) => json(FLIGHTS + `
     local r = PLAN(true)
     -- The hub and the Barrens' two quests done: only singles, each alone in its zone, are left.
@@ -590,7 +582,7 @@ test('hub chaining, no hub left: with nothing with work in the plan, the lone qu
   assert.ok(en.q.length > 0, 'not an empty plan');
   assert.ok(en.q.every((q) => q >= 303 && q <= 308), en.q.join());
   assert.equal(en.mark, true);
-  assert.equal(en.datos, 'no hub left: lone quests far away planned');
+  assert.match(en.datos, /^no hub left: lone quests far away may fill the 45 minutes, [1-9] taken$/);
   assert.ok(Math.abs(en.bar - 0.75 * en.xp / Math.max(45, en.minutes)) < 0.01, 'a look on the way: the bar the plan took them by');
   // A pool of lone quests only, from the start: a plan with them, not an empty one.
   const only = json(FLIGHTS + `
@@ -604,7 +596,7 @@ test('hub chaining, no hub left: with nothing with work in the plan, the lone qu
   assert.equal(only.mark, true);
 });
 
-test('hub chaining under the least: no bar for a batch (2 quests with work, or 15 minutes of work, in one zone) or a cheap insertion (CHEAP_MIN minutes of travel), only for those; a lone quest far away doesn\'t fill the 45 minutes, unless no hub is left and the plan holds nothing with work yet', () => {
+test('hub chaining under the least: no bar for a batch (2 quests with work, or 15 minutes of work, in one zone) or a cheap insertion (CHEAP_MIN minutes of travel), only for those; a lone quest far away waits until no hub can be taken, then goes in by the plan\'s bar', () => {
   const out = json(`
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
@@ -620,7 +612,7 @@ test('hub chaining under the least: no bar for a batch (2 quests with work, or 1
       for _, e in ipairs(list) do local o, t = q(e[1], e[2], e[3], e[4], e[5], e[6]); stops[#stops + 1] = o; stops[#stops + 1] = t end
       for _, x in ipairs(extra or {}) do stops[#stops + 1] = x end
       local kept, _, info = ns.Route.Select(stops, here, { level = 53, speed = 11 })
-      return { ids = ids(kept), left = info.leftWhy or false, mark = info.loneFar or false }
+      return { ids = ids(kept), left = info.leftWhy or false, mark = info.loneFar or false, taken = info.loneTaken }
     end
     -- A complete quest handed in by the character: no work.
     local function handIn()
@@ -635,6 +627,8 @@ test('hub chaining under the least: no bar for a batch (2 quests with work, or 1
     RESULT = ns.Json.Encode({
       cheap = plan({ here1, { 2, 1440, 60, 50, 700, 5 } }),                                       -- 400 yd: about 1 minute's travel
       lone = plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }),                                       -- a lone quest in the Barrens, 8,000 yd away
+      loneLow = plan({ here1, { 2, 1413, 50, 50, 300, 5 } }),                                     -- the same, under 75% of what the plan earns over 45 minutes
+      full = plan({ { 1, 1440, 50, 50, 9000, 50 }, { 2, 1413, 50, 50, 2000, 5 } }),               -- the plan past its 45 minutes: the ordinary bar
       batch = plan({ here1, { 2, 1413, 50, 50, 3200, 5 }, { 3, 1413, 60, 60, 3200, 5 } }),         -- two there, 560 yd apart
       long = plan({ here1, { 2, 1413, 50, 50, 3000, 16 } }),                                      -- one there with 16 minutes of work
       poor = plan({ here1, { 2, 1413, 50, 50, 20, 5 }, { 3, 1413, 60, 60, 20, 5 } }),             -- two there worth next to nothing
@@ -644,9 +638,12 @@ test('hub chaining under the least: no bar for a batch (2 quests with work, or 1
       before = (function() ns.Route.CHEAP_MIN = 1e9; return plan({ here1, { 2, 1413, 50, 50, 3200, 5 } }) end)(), -- every choice cheap
     })`);
   assert.equal(out.cheap.ids, 'o1 o2 t1 t2', 'a cheap insertion');
-  assert.equal(out.lone.ids, 'o1 t1', 'a lone quest a zone away: not under the least');
-  assert.deepEqual(out.lone.left, { lone: 1 }, 'counted for the note');
-  assert.equal(out.lone.mark, false, 'the plan has a quest with work: it ends there');
+  assert.equal(out.lone.ids, 'o1 o2 t1 t2', 'a lone quest a zone away: no hub left, it fills the least');
+  assert.deepEqual([out.lone.mark, out.lone.taken], [true, 1]);
+  assert.equal(out.loneLow.ids, 'o1 t1', 'under the bar: not to fill the least');
+  assert.deepEqual(out.loneLow.left, { bar: 1 }, 'its bar is its reason');
+  assert.equal(out.full.ids, 'o1 t1');
+  assert.deepEqual([out.full.left, out.full.mark], [{ bar: 1 }, false]);
   assert.equal(out.alone.ids, 'o2 t2', 'no hub left, nothing in the plan: the lone quest');
   assert.equal(out.alone.mark, true);
   assert.equal(out.afterHandIn.ids, 'o2 t2 t9', 'only a hand-in in the plan: the same');
@@ -755,10 +752,11 @@ test('hub chaining across the sea: with the near side dry, a hub spread over a z
   assert.equal(two.cross, 0, two.path);
 });
 
-test('looks on the way under the plan\'s least: a quest whose work is a lone quest far away is not added (as a plan leaves it out), one by the camp is', () => {
-  const out = json(FLIGHTS + PACE + `
+test('looks on the way under the plan\'s least: no hub left, a lone quest far away joins when it passes the plan\'s bar (as a plan takes it), and is refused by that bar otherwise; one by the camp joins', () => {
+  const run = (share) => json(FLIGHTS + PACE + `
     ns.Route.POOL_MAX = 0
     ns.QuestHelp.ROUTE_HERE = 0
+    ns.Route.FILL_SHARE = ${share}
     local r = PLAN(true)
     local a = { minutes = r.minutes, least = r.minMinutes }
     GO(1413, 0.505, 0.305)
@@ -767,7 +765,63 @@ test('looks on the way under the plan\'s least: a quest whose work is a lone que
     a.after = { IN_PLAN(r, 801), IN_PLAN(r, 802) }
     a.refused = ns.Route:Diagnostics().looksRefused or false
     RESULT = ns.Json.Encode(a)`, {}, WORLD + LOOK);
+  const out = run(0.75);
   assert.ok(out.minutes < out.least, `${out.minutes} of ${out.least}`);
-  assert.deepEqual(out.after, [true, false], JSON.stringify(out));
-  assert.match(out.refused, /p802 Poor Errand: a lone quest [\d.]+ min of travel away, the plan short of its least \(45 min\)/);
+  assert.deepEqual(out.after, [true, true], JSON.stringify(out));
+  const high = run(8);
+  assert.deepEqual(high.after, [true, false], JSON.stringify(high));
+  assert.match(high.refused, /p802 Poor Errand: \d+ xp\/min over [\d.]+ min, bar [1-9]\d*/);
+});
+
+// The owner's plan of 2026-12-26: level 59 in the Barrens, one quest in
+// Feralas (in the game: Winterspring) and single quests in four other zones,
+// two across the sea (fewer than CROSS_MIN_QUESTS), and a hub in Desolace
+// with hours of work. JOB: a quest in the log worth `xp`, `n` creatures to kill.
+const SHORT = SEA + `
+  LEVEL = 59
+  local XP = {}
+  GetQuestLogRewardXP = function(id) return XP[id] end
+  function JOB(id, name, map, x, y, xp, n)
+    ADD_QUEST(id, name, map, x, y, false, 59)
+    XP[id] = xp
+    if n then OBJECTIVES[id] = { { text = "Beasts slain: 0/" .. n, finished = false } } end
+  end
+  MAP, POS, ZONE = 1413, { 0.5, 0.5 }, "The Barrens"
+  JOB(1, "Far Errand", 1444, 0.50, 0.50, 11400)
+  JOB(2, "Second Best", 1446, 0.55, 0.35, 8000)
+  JOB(3, "Third", 1442, 0.50, 0.50, 2600)
+`;
+const SEA_ONE = 'JOB(21, "Across", 1434, 0.40, 0.30, 30000)\n';
+const HUB_LONG = 'JOB(31, "Slog 1", 1443, 0.50, 0.50, 20000, 600); JOB(32, "Slog 2", 1443, 0.52, 0.50, 20000, 600)\n';
+const HUB_GOOD = 'for i = 1, 4 do JOB(40 + i, "Camp " .. i, 1443, 0.48 + i * 0.01, 0.50, 6000, 20) end\n';
+const shortPlan = (world, locale = 'enUS') => json(FLIGHTS + `
+  local r = PLAN(true)
+  local d = ns.Route:Diagnostics()
+  RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, xp = r.xp, cross = COUNT(r, "cross"), datos = d.loneFar or false, verdicts = d.verdicts or {},
+    text = ns.Route.ShortText(r) or false, zones = table.concat(ns.Route:ZonesAhead(r), " / ") })`, { LOCALE: locale }, WORLD + world);
+
+test('hubs left on paper and none that can be taken (across the sea with one quest, no room): the best lone quests fill the plan toward its 45 minutes; what stays out says its real reason', () => {
+  const out = shortPlan(SHORT + SEA_ONE + HUB_LONG);
+  assert.deepEqual(out.q.slice().sort(), [1, 2], JSON.stringify(out));
+  assert.equal(out.cross, 0);
+  assert.match(out.datos, /^no hub left can be taken \(Desolace: room\): lone quests far away may fill the 45 minutes, \d taken$/);
+  const why = Object.fromEntries(out.verdicts.map((v) => [v.split(' ')[0], v]));
+  assert.match(why[3], /bar \d+ \(75% of the plan's rate\)$/);
+  assert.match(why[21], /across the sea, the trip has 1 quest with work, needs 3/);
+  assert.match(why[31], /no room in 180 minutes/);
+  assert.doesNotMatch(JSON.stringify(out), /lone quest far away/i);
+  const es = shortPlan(SHORT + SEA_ONE + HUB_LONG, 'esES');
+  assert.deepEqual(es.q, out.q);
+  assert.doesNotMatch(JSON.stringify([es.text, es.zones]), /suelta/);
+});
+
+test('a hub that can be taken goes first and the lone quests wait: past 45 minutes they need 75% of its rate; nothing but a lone quest across the sea is no plan', () => {
+  const hub = shortPlan(SHORT + SEA_ONE + HUB_GOOD);
+  for (const q of [41, 42, 43, 44]) assert.ok(hub.q.includes(q), JSON.stringify(hub));
+  assert.ok(!hub.q.includes(3) && !hub.q.includes(21), JSON.stringify(hub));
+  assert.ok(hub.minutes >= 45, String(hub.minutes));
+  assert.equal(hub.datos, false, 'the hub alone fills the least');
+  const alone = shortPlan(SHORT.replace(/\n  JOB\(\d.*/g, '') + SEA_ONE);
+  assert.deepEqual([alone.q, alone.cross], [[], 0]);
+  assert.match(alone.text, /Quests across the sea are left for later \(1\)/);
 });

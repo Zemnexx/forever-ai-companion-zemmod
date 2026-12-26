@@ -3047,7 +3047,9 @@ end
 -- (a creature, an object or a vendor) makes a target open-world work.
 -- Sources with no spawn in QuestieDB say nothing; a target with only those
 -- is not counted. Every source is read, up to the first in the open world
--- (QuestHelp:Needs stops at NEED_SOURCES). Kept for the session.
+-- (QuestHelp:Needs stops at NEED_SOURCES). Its hand-in counts as a part
+-- too (handIn = true: whoever takes it back stands only inside). Kept for
+-- the session.
 local insideCache = {}
 function QuestHelp.InsideParts(id)
   local db, areas = database(), QuestHelp.Instances()
@@ -3102,6 +3104,10 @@ function QuestHelp.InsideParts(id)
   end
   local te = get(db.quest, id, "triggerEnd")
   if type(te) == "table" and type(te[2]) == "table" then part(te[1], { { spawns = te[2] } }) end
+  -- (With no name: no line of the log says it is done.)
+  local by, before = list(get(db.quest, id, "finishedBy")), #parts
+  part(nil, from(from({}, db.npc, by[1]), db.object, by[2]))
+  if #parts > before then parts[#parts].handIn = true end
   insideCache[id] = #parts > 0 and parts or false
   return insideCache[id]
 end
@@ -3161,6 +3167,22 @@ function QuestHelp.WorkInside(id, inLog)
     end
   end
   return kind, name
+end
+
+-- Where quest id is handed in, when that is only inside an instance: its
+-- kind ("dungeon", "raid", or "pvp" for a battleground) and its name; else
+-- nil. A raid's or a dungeon's by the quest's own tag, else as WorkInside
+-- tells them apart.
+function QuestHelp.HandInInside(id)
+  for _, p in ipairs(QuestHelp.InsideParts(id) or {}) do
+    if p.handIn then
+      if QuestHelp.BATTLEGROUND_AREAS[p.inst.id] then return "pvp", p.inst.name end
+      local tag = QuestHelp.QuestTag(id, true)
+      if tag and (tag.kind == "raid" or tag.kind == "dungeon") then return tag.kind, p.inst.name end
+      return QuestHelp.RaidInstance(p.inst, id) and "raid" or "dungeon", p.inst.name
+    end
+  end
+  return nil
 end
 
 -- The quests whose kind came from where their work is, not from a tag:

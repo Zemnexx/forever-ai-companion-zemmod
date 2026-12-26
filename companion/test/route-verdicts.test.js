@@ -68,13 +68,13 @@ test('a quest under its bar: its rate with the rides, the bar and which one, in 
   assert.match(zone(sel(rich, '{}', 'esES'), 'The Barrens'), /muy por debajo del resto del plan \(su mínimo: 1\.\d{3}\)$/);
 });
 
-test('a lone quest far away while the plan is under its least; two there go in, however poor', () => {
-  const lone = `QS(list, 1, 1440, 51, 50, 4000, 4); QS(list, 9, 1413, 50, 50, 14000, 6)`;
-  const en = sel(lone, '{ min = 45 }');
-  assert.deepEqual(en.why, { q9: 'lone' });
-  assert.match(en.lines[0], /^9 Q9 \(The Barrens\): \d+ xp\/min with the rides, a lone quest far away while the plan is under its 45 minutes$/);
-  assert.match(zone(en, 'The Barrens'), /not in this plan: \d+ XP\/min with the rides, but a lone quest far away: a plan under 45 min goes far only for a hub \(2 quests or more in one zone\)$/);
-  assert.match(zone(sel(lone, '{ min = 45 }', 'esES'), 'The Barrens'), /es una misión suelta lejana: un plan de menos de 45 min/);
+test('a lone quest far away on a plan under its least with no hub left: in when it passes the bar; else its bar, or no room, is the reason, never that it is alone; two there go in, however poor', () => {
+  const lone = (xp, minutes = 6) => `QS(list, 1, 1440, 51, 50, 4000, 4); QS(list, 9, 1413, 50, 50, ${xp}, ${minutes})`;
+  assert.deepEqual(sel(lone(14000), '{ min = 45 }').q, [1, 9]);
+  const low = sel(lone(1000), '{ min = 45 }');
+  assert.deepEqual(low.why, { q9: 'bar/share' });
+  assert.match(low.lines[0], /^9 Q9 \(The Barrens\): \d+ xp\/min with the rides, bar 67 \(75% of the plan's rate\)$/);
+  assert.deepEqual(sel(lone(14000), '{ min = 45, horizon = 25 }').why, { q9: 'room/time' });
   const two = sel(`QS(list, 1, 1440, 51, 50, 4000, 4); QS(list, 8, 1413, 50, 50, 1500, 6); QS(list, 9, 1413, 51, 50, 1500, 6)`, '{ min = 45 }');
   assert.deepEqual(two.q, [1, 8, 9]);
   assert.deepEqual(two.why, []);

@@ -68,7 +68,9 @@ const FAR = `
   OFFER(702, "Far Errand", 1440, 50, 74, 53, { objectives = { { { 50701 } } } })
   NPCS[50702] = nil
 `;
-const FAR_XP = `ns.QuestHelp.NoteXp(702, 1000, 53)\n`;
+// (A plan of 5 minutes at least: under the usual 45, a plan with no hub left
+// takes a lone quest that far on its own when it passes the plan's bar.)
+const FAR_XP = `ns.QuestHelp.NoteXp(702, 1000, 53)\nns.Route.PLAN_MIN_MINUTES = 5\n`;
 const SHARE_LINE = /^G1: quests 701 \(702 left out of the group: 1000 xp for (\d+\.\d) min, (\d+) xp\/min, bar (\d+)\)$/;
 
 test('a quest whose giver is a detour before the shared work: the pair passes, its own share does not; it leaves the group and stays out, its partner is planned, and the diagnostics say why', () => {
@@ -96,7 +98,7 @@ test('a quest whose giver is a detour before the shared work: the pair passes, i
   assert.ok(minutes > 6, String(minutes));
   assert.ok(Math.abs(share - 1000 / minutes) <= 1, `${share} against ${1000 / minutes}`);
   assert.ok(share < bar, `${share} against ${bar}`);
-  // The bar under 45 minutes for an errand like this one: FILL_SHARE (0.75) of the pair's experience per minute.
+  // The bar under the plan's least for an errand like this one: FILL_SHARE (0.75) of the pair's experience per minute.
   assert.equal(en.pairs.length, 1);
   assert.ok(Math.abs(bar - 0.75 * en.pairs[0]) <= 1, `${bar} against ${en.pairs[0]}`);
   // No group left in the plan, its stops unmarked.
@@ -109,6 +111,12 @@ test('a quest whose giver is a detour before the shared work: the pair passes, i
   // As before this change: the two together.
   assert.deepEqual(en.before, [701, 702]);
   assert.deepEqual(en.beforeGroups, ['G1: quests 701+702 (pick up 701+702), shared Beast 701, area Ashenvale (54, 35)']);
+  // Under the usual 45 minutes, with nothing else to do: out of the group all the same, and in by itself.
+  const short = json(FAR_XP + `
+    ns.Route.PLAN_MIN_MINUTES = 45
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ q = QIDS(r), mark = r.loneFar or false, groups = r.groups or false })`, {}, WORLD + NEAR + FAR);
+  assert.deepEqual([short.q.slice().sort(), short.mark, short.groups], [[701, 702], true, false]);
   const es = run('esES');
   assert.deepEqual(es.q, [701]);
   assert.match(es.left, /Sin agrupar: Far Errand \(rinde muy poco para el camino\)\./);

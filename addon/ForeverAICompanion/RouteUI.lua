@@ -114,6 +114,8 @@ function RouteUI:ViewData()
   left[#left + 1] = Route:ProfessionLeftText(r)
   -- Quests whose items the player makes or buys (Route.MadeLeftText).
   left[#left + 1] = Route.MadeLeftText(r)
+  -- Complete quests with no hand-in in the plan, and why (Route.HandLeftText).
+  left[#left + 1] = Route.HandLeftText(r)
   -- Quests out of reach on the ground, and why (Route.OutOfReachText).
   left[#left + 1] = Route.OutOfReachText(r)
   left[#left + 1] = Route.BeyondText(r.beyond)

@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.31.0 (addon 1.37.6)
+## 2.31.0 (addon 1.37.7)
 
 ### Changed: the quest route no longer compares quests with killing mobs
 
@@ -15,6 +15,18 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - `/ia datos` keeps one line, `floor`: what killing creatures would earn, "for comparison only: the plan does not use it".
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
+
+### Fixed (addon 1.37.7, from the owner's plan at 59): a hand-in inside a dungeon, and a short plan with quests unused
+
+The owner's plan was 30 minutes and 23,253 XP. Half of that was the hand-in of "Operative Bijou", a quest with no objectives (so complete in the log) that is handed in inside Blackrock Spire, on the other continent: the route had no place for it and counted it at a flat 5 minutes. Four single quests were left out "while the plan is under its 45 minutes", though no hub could fill that time.
+
+- **A hand-in inside an instance is instance work.** A quest whose hand-in stands only inside a dungeon is planned only while you are in that dungeon; inside a raid or battleground, never. It is listed with its reason ("handed in inside Blackrock Spire, only taken when you are in it"). A dungeon quest handed in at a town is planned as before. The same goes for a quest not yet complete or not yet picked up.
+- **A stop with neither a place nor a zone is not a stop.** A hand-in or an objective the route cannot put anywhere counts for nothing in a plan (a quest log header such as "Blackrock Spire" or "Paladin" is not a zone). It is listed as waiting for a place and joins the route when the game places it. A stop with a zone but no point keeps the 5-minute guess.
+- **A plan still under 45 minutes takes the best single quests when no hub left can be taken.** Before, that only happened when no hub existed at all; hubs that are across the sea without enough work, or too long for the plan, kept it switched off. The bar is the one already used there: three quarters of the plan's experience over 45 minutes. Groups refused whole are tried quest by quest first.
+- **For the owner's plan** that bar is about 190 XP a minute once the false hand-in is gone, so Stormers and Rumblers (267) comes in beside the Winterspring quest; the quests at 212, 156 and 144 stay out, with the bar as their reason.
+- "A lone quest far away while the plan is under its 45 minutes" no longer appears: what stays out names its bar, the sea rule or the lack of room. `/ia datos`: `loneFar` says which case applied, and `waitingForPlace` lists what has no place.
+- In the stand-in, only plans that were under 45 minutes changed: they are longer by one to three single quests.
+- Tested against the stand-in only.
 
 ### Fixed (addon 1.37.6, from the owner's report): the tracker jumping past a hand-in
 

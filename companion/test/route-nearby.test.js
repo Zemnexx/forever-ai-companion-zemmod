@@ -340,9 +340,10 @@ test('the planner: a quest giver close by brings its quest in whole when its wor
   assert.deepEqual(out.thin, ['o1', 'o2', 'o3', 'p1', 'p3', 't1', 't2', 't3']);
 });
 
-test('the planner, a plan short of its least: a giver close by whose work is a lone quest far away is left out for that (Route.Select\'s lone rule), and the reason says so', () => {
-  const out = json(`
+test('the planner, a plan short of its least: a giver close by whose work is a lone quest far away has the plan\'s bar when no hub is left, and is left out by it, with the reason', () => {
+  const run = (xp) => json(`
     LONE_RULE_ON()
+    local XP3 = ${xp}
     local P = ns.Route.Place
     local here = P(1440, 50, 50)
     local function s(id, kind, x, y, xp, extra)
@@ -351,11 +352,11 @@ test('the planner, a plan short of its least: a giver close by whose work is a l
       for k, v in pairs(extra or {}) do p[k] = v end
       return p
     end
-    -- As above: quest 3's giver 40 yd away, its work 2,500 yd off; here worth 4,000.
+    -- As above: quest 3's giver 40 yd away, its work 2,500 yd off; here worth XP3.
     local work, back = { forPickup = true, outsidePool = true }, { afterObjective = true, outsidePool = true }
     local list = {
       s("o2", "objective", 52, 50, 900), s("t2", "turnin", 53, 50, 900),
-      s("p3", "pickup", 50, 51, 4000, { outsidePool = true }), s("o3", "objective", 95, 95, 4000, work), s("t3", "turnin", 50, 51, 4000, back),
+      s("p3", "pickup", 50, 51, XP3, { outsidePool = true }), s("o3", "objective", 95, 95, XP3, work), s("t3", "turnin", 50, 51, XP3, back),
     }
     local kept, _, info = ns.Route.Select(list, here, { level = 47, speed = 11 })
     local ids = {}
@@ -364,10 +365,10 @@ test('the planner, a plan short of its least: a giver close by whose work is a l
     ns.Route.lastBuild = { excludedIds = {}, stops = list, nearLeft = info.nearLeft, kept = {}, reached = {}, offered = {} }
     RESULT = ns.Json.Encode({ kept = ids, left = info.nearLeft[3] or false,
       why = ns.Route:RouteReason({ at = here, minMinutes = 45, stops = {} }, 3, 0) or false })`);
+  assert.deepEqual(run(4000).kept, ['o2', 'o3', 'p3', 't2', 't3']);
+  const out = run(100);
   assert.deepEqual(out.kept, ['o2', 't2']);
-  assert.equal(out.left.lone, true);
-  assert.ok(out.left.travel > 3, JSON.stringify(out.left));
-  assert.match(out.why, /^giver 40 yd away, but its work is a lone quest [\d.]+ min of travel away: a plan under 45 minutes goes that far only for a hub \(2 quests in one zone\)$/);
+  assert.match(out.why, /^giver 40 yd away, but its work isn't worth the time: \d+ xp\/min against the bar of 15 \(75% of the plan's\)$/);
 });
 
 test('a quest giver right by the character whose work is across the zone is not worth the detour: left out, with why; with its work by the giver, it is in', () => {

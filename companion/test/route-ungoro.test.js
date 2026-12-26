@@ -203,13 +203,16 @@ test('a profession quest whose items you make or gather: its work never planned,
     for _, st in ipairs(r.steps) do if st.kind == "travel" then travel[#travel + 1] = tostring(st.zone) end end
     RESULT = ns.Json.Encode({ stops = STOPS(r), skipped = d.professionSkipped or false, path = d.zonePath or false, zones = zones, travel = travel,
       left = ns.Route:ProfessionLeftText(r) or false, profession = r.excluded.profession or 0,
+      waiting = d.waitingForPlace or false, noPlace = r.excluded.noPlace or 0,
       tome = { r.stops.o1661 and r.stops.o1661.zone or false, r.stops.o1661 ~= nil } })`, { LOCALE: locale }, SMITH);
   const en = run('enUS');
   assert.ok(!/o2773|t2773/.test(en.stops), en.stops);
   assert.ok(/t2772/.test(en.stops), 'complete, its hand-in placed: handed in');
   assert.ok(!/t2771/.test(en.stops), 'complete, no place for its hand-in: not planned');
   assert.ok(/o2761/.test(en.stops), 'creatures to kill: not crafting, planned as before');
-  assert.deepEqual(en.tome, [false, true], 'a class\'s header is no zone: the quest stays, with no zone');
+  assert.deepEqual(en.tome, [false, false], 'a class\'s header is no zone: with no place either, no stop until the game places it');
+  assert.equal(en.waiting, '1661 The Tome of the Lost');
+  assert.equal(en.noPlace, 1);
   assert.equal(en.profession, 2);
   assert.deepEqual(en.skipped, [
     '2773 The Mithril Kid is a Blacksmithing quest: you make or gather its items, the route does not plan that; it plans the hand-in once the quest is complete',

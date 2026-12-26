@@ -737,6 +737,19 @@ function Route.WorkElsewhere(q, here)
   return not (Route.InDungeon(here) and here.zone == by.name)
 end
 
+-- Is quest q handed in only inside an instance (QuestHelp.HandInInside) the
+-- character (here) is not in, or one never planned (a raid, a battleground)?
+-- { name (the instance's), never }, or nil; and the instance's name when it
+-- is handed in inside one at all.
+function Route.HandInElsewhere(q, here)
+  local QH = ns.QuestHelp
+  if not (QH and QH.HandInInside) then return nil end
+  local ok, kind, name = pcall(QH.HandInInside, q)
+  if not (ok and kind) then return nil end
+  if kind == "dungeon" and type(here) == "table" and here.zone == name and Route.InDungeon(here) then return nil, name end
+  return { name = name, never = kind ~= "dungeon" or nil }, name
+end
+
 -- Yards between two places: in the world when both have world positions,
 -- else estimated from the same map (a zone map is a few thousand yards
 -- across: "map"), else a rough guess by zone ("rough"), which orders the
@@ -1794,6 +1807,9 @@ function Route:Build(yield)
   local repLeft, offerLeft, skipLeft = {}, {}, {}
   -- Quests in the log whose items the player makes or buys: { { q, title, items = names } }.
   local madeLeft = {}
+  -- Complete quests with no hand-in in the plan ({ { q, title, name, never } },
+  -- Route.HandLeftReason), and the quests that wait for a place ({ [q] = title }).
+  local handLeft, placeWait = {}, {}
   local function professionOut(id, title, need)
     if #professionSkipped < Route.PROFESSION_KEPT then
       professionSkipped[#professionSkipped + 1] = { q = id, title = title, name = need.name, rank = need.rank, have = need.have, by = need.by,
@@ -1839,6 +1855,7 @@ function Route:Build(yield)
     if out.notEasy then notEasy[id], easyNeeds[id] = out.rel, out.notEasy end
     if out.why == "rep" then repLeft[id] = out.gate end
     if out.why == "profession" then professionOut(id, q.title, out.prof) end
+    if out.handLeft then handLeft[#handLeft + 1] = { q = id, title = q.title, name = out.handLeft.name, never = out.handLeft.never } end
     if out.why then exclude(out.why, id, q.level) end
     yield()
   end
@@ -1913,6 +1930,11 @@ function Route:Build(yield)
       if out.noSource then
         exclude("noSource", id)
         madeLeft[#madeLeft + 1] = { q = id, title = log[id].title, items = out.made }
+      end
+      if out.noPlace then
+        exclude("noPlace", id)
+        placeWait[id] = log[id].title or ("#" .. id)
+        if log[id].complete then handLeft[#handLeft + 1] = { q = id, title = log[id].title } end
       end
       if out.conflict then env.conflicts[#env.conflicts + 1] = out.conflict end
     end
@@ -2120,6 +2142,7 @@ function Route:Build(yield)
     level = level, greenBelow = greenBelow, easyElites = opts.easyElites and true or nil, outlookRaw = raw, needs = needs, follow = follow, poolStats = poolStats, notEasy = notEasy, easyNeeds = easyNeeds,
     repLeft = repLeft, offerLeft = offerLeft, skipLeft = skipLeft, gateLeft = Route.GateLeftList(gated, log),
     madeLeft = #madeLeft > 0 and madeLeft or nil,
+    handLeft = #handLeft > 0 and handLeft or nil, placeWait = next(placeWait) and placeWait or nil,
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil, rareLeft = rareLeft, itemLeft = itemLeft, hardRel = hardRel,
@@ -2168,8 +2191,8 @@ end
 -- length (2026-12-15): "anytime between 45 minutes and 3 hours. The real
 -- goal is a solid plan that results in good xp gain and time well spent."
 -- The first PLAN_MIN_MINUTES take the best there is, whatever its worth,
--- hubs and cheap insertions only (Route.BATCH_QUESTS: not lone quests far
--- away, unless nothing else is left); past them a choice must be worth
+-- hubs and cheap insertions first (Route.BATCH_QUESTS), then, when no hub
+-- is left that can be taken, the best lone quests far away; past them a choice must be worth
 -- FILL_SHARE of the plan's own experience per minute, PLAN_MAX_MINUTES at
 -- most. A quest is never left out, nor a plan cut short, because killing
 -- creatures would earn more (the owner, 2026-12-24: "we always want a quest
@@ -2232,9 +2255,12 @@ Route.PREFIX_MAX = 8          -- quests of one area weighed together at most
 -- (Route.LocalOrder works area by area). Under PLAN_MIN_MINUTES a batch
 -- (BATCH_QUESTS quests with work, or BATCH_WORK minutes of work, in one
 -- zone) or a cheap insertion (CHEAP_MIN minutes of travel added at most)
--- has no bar at all, and a lone quest far away doesn't go in: it never
--- fills the minimum. When nothing qualifies the plan is short, and says
--- why (Route.ShortText).
+-- has no bar at all, and a lone quest far away waits. When no hub that can
+-- be taken is left (none there, or each refused: across the sea without
+-- enough to do there, no room) and the plan is still under its minimum, the
+-- best lone quests far away go in after all, while they are worth
+-- FILL_SHARE of the plan's experience per minute (Route.Select's loneFar).
+-- When nothing qualifies the plan is short, and says why (Route.ShortText).
 Route.BATCH_MAX = 6           -- quests of one zone weighed together at most (each zone batch: 5 more choices to weigh, at most)
 Route.BATCH_ZONES = 12        -- zones weighed as batches at most for one choice: those whose best quest is worth the most
 Route.BATCH_QUESTS = 2        -- a batch: this many quests with work in one zone at least...
@@ -4530,14 +4556,19 @@ end
 -- easy) or grey with the option off; "rep" (a reputation its giver or ender
 -- needs that the character has lost: QuestHelp.RepGate, not planned nor
 -- handed in); "profession" (Route:ProfessionBlock, unless it is complete; a
--- complete one whose hand-in neither the game nor QuestieDB places); "hard"
--- (above the level limit by more than LATER_LEVELS). A complete quest is
--- handed in whatever its kind and colour. e: Route:LogEnv. Returns { why,
+-- complete one whose hand-in neither the game nor QuestieDB places);
+-- "handInside" (complete, handed in only inside an instance the character
+-- is not in, or a raid: Route.HandInElsewhere, whatever point the game
+-- gives, its entrance); "hard"
+-- (above the level limit by more than LATER_LEVELS). A complete quest handed
+-- in anywhere else is, whatever its kind and colour. e: Route:LogEnv. Returns { why,
 -- way (only on the way: "elite", "dungeon", "above"), kind, rel (levels
 -- above the character), logXp (the game's number), notEasy (an elite or
 -- group quest left out as not easy), gate (rep's), prof (the profession
 -- need), turnAt (a complete quest's hand-in place), turnGame (the game's
--- point for it when that was not taken: Route.CheckHandIn) }.
+-- point for it when that was not taken: Route.CheckHandIn), handLeft
+-- (handInside's, Route.HandInElsewhere), inside (the instance it is handed
+-- in inside, the character in it) }.
 function Route:LogQuestOut(q, e)
   local id, level = q.id, e.level
   local QH = ns.QuestHelp
@@ -4559,8 +4590,19 @@ function Route:LogQuestOut(q, e)
   end
   -- (A complete profession quest: handed in only where the game or
   -- QuestieDB places its hand-in; its log header, "Blacksmithing", is no place.)
-  if q.complete then out.turnAt, out.turnGame = turninPlace(q, e.onMap, e.finishers) end
-  if not out.why and q.complete and not placed(out.turnAt) and self:Option("professions") and QH and QH.ProfessionNeed then
+  if q.complete then
+    local handLeft, inside = Route.HandInElsewhere(id, e.here)
+    if handLeft then
+      if not out.why then out.why, out.handLeft = "handInside", handLeft end
+    elseif inside then
+      -- (No map places who takes it back: right where the character is, as far as anyone knows.)
+      out.inside = inside
+      out.turnAt = placed(e.here) and placeOnly(e.here) or { zone = inside, cont = e.here.cont, contName = e.here.contName }
+    else
+      out.turnAt, out.turnGame = turninPlace(q, e.onMap, e.finishers)
+    end
+  end
+  if not out.why and not out.inside and q.complete and not placed(out.turnAt) and self:Option("professions") and QH and QH.ProfessionNeed then
     local okNeed, need = pcall(QH.ProfessionNeed, id, { header = q.header })
     if okNeed and type(need) == "table" then
       need.name, need.noPlace = need.name or "?", true
@@ -4676,7 +4718,12 @@ end
 -- on the way ("rare", Route.Select's on-the-way pass); no target known, its
 -- work by the log's own counts (Route.LogWork). With e.speedRaw (a quest
 -- picked up after the plan), each stop's minutes, kill experience and work
--- factor (Route.SetMinutes at e.work). out: its Route:LogQuestOut, when
+-- factor (Route.SetMinutes at e.work). A stop needs a place, or at least a
+-- zone of the game's (then its travel is a guess): with neither (a log
+-- header such as a dungeon's or a profession's is no zone), a quest's work
+-- or a complete one's hand-in is no stop, so it counts for nothing in the
+-- plan ("noPlace"), until the game gives a place (Route:PlaceFromGame).
+-- out: its Route:LogQuestOut, when
 -- the caller has it. Returns the stops (none when it is left out), why it
 -- is left out, and out, with noSource (its stops went for it), made and
 -- conflict (Route.ConflictText, when the game's place was not used, for
@@ -4716,6 +4763,8 @@ function Route:LogQuestStops(q, n, e, out)
     t.onWay, t.questKind = way, kind
     -- (Not complete yet: only worth a stop when its objective is in the route, Route.Select.)
     if q.complete then t.complete = true else t.afterObjective = true end
+    -- (Inside the instance the character is in, which is no map's zone: handed in first, Route.LocalOrder.)
+    if out.inside then t.zone, t.inside = out.inside, true end
     list[#list + 1] = t
     -- (The game's point not taken for it: listed, as an objective's is.)
     if q.complete and out.turnGame and placed(t) then out.conflict, out.conflictId = Route.ConflictText(t, out.turnGame, "hand-in"), t.id end
@@ -4734,6 +4783,12 @@ function Route:LogQuestStops(q, n, e, out)
         if t and not t.complete then t.onWay = "rare" end
       end
     end
+  end
+  -- (One only on the way needs no such rule: it never goes in without a place.)
+  local main = o or t
+  if #list > 0 and main and not main.onWay and not placed(main) and not main.zone then
+    out.noPlace = true
+    return {}, "noPlace", out
   end
   if o and not (type(n) == "table" and #n.t > 0) then o.logWork = logWork(counts) end
   -- Started (an objective with progress): such a quest never waits (Route.Select).
@@ -4853,8 +4908,8 @@ end
 --     (the travel from its end, flights counted), each stop where it costs
 --     the least; while one passes the bar (FILL_SHARE of the plan's
 --     experience per minute; under minMinutes, none for a batch or a cheap
---     insertion, Route.ChoiceShape; a lone quest far away waits for a plan past
---     minMinutes), up to the horizon (PLAN_MAX_MINUTES, or the steer's play
+--     insertion, Route.ChoiceShape; a lone quest far away waits until no hub
+--     can be taken), up to the horizon (PLAN_MAX_MINUTES, or the steer's play
 --     time). Areas and zone batches weighed whole carry a crossing to a hub
 --     across the sea, which only CROSS_MIN_QUESTS quests with work there
 --     may add; so does one trip over several zones there (Route.SeaTrips,
@@ -4864,9 +4919,9 @@ end
 --     within LEVEL_PREFER of the best, the lowest level goes first (content
 --     about to lose value). A predicted follow-up comes after the hand-in
 --     that opens it, and only with it. When nothing passes short of
---     minMinutes with nothing with work in the plan yet, the lone quests
---     far away go in after all (loneFar: no hub left), so the route still
---     leaves and a plan is never empty while one is there.
+--     minMinutes, whatever the plan holds, no hub left can be taken: the
+--     lone quests far away go in after all, by the bar (loneFar), so the
+--     route still leaves and is not short while one worth it is there.
 --   - The last plan (opts.prev): its quests still to do go in first, in its
 --     order of areas (those in the character's zone first only when the
 --     character left the plan's way: opts.prev.onWay), up to the horizon,
@@ -6019,7 +6074,9 @@ end
 -- } for every quest only on the way, reordered (the moves Route.OrOpt
 -- made), xp and killXp (the plan's experience, its kills', rested
 -- included), seeds = { { block, at } }: each area's place, loneFar (true:
--- no hub was left, the lone quests far away went in): see above, leftWhy =
+-- no hub was left that could be taken, the lone quests far away could go
+-- in), loneTaken (how many choices of them did) and loneHubs = { [zone] =
+-- why }: the hubs refused then (a verdict's why): see above, leftWhy =
 -- { lone, sea, bar, time }: how many quests were left out for each (for the
 -- note on a short plan, Route.ShortText), and groupLeft = { [q] = { group, title,
 -- xp, minutes, ratio, bar, extra (read only for the work it shares: not
@@ -6236,15 +6293,15 @@ function Route.Select(stops, here, opts)
   -- a batch or a cheap insertion (Route.ChoiceShape: BATCH_QUESTS quests
   -- with work or BATCH_WORK minutes of work in one zone, or CHEAP_MIN
   -- minutes of travel at most): the best there is goes in. A lone quest far
-  -- away never fills the minimum (none passes), and hand-ins far away need
-  -- FILL_SHARE of the plan's rate then too. Nothing passes: the plan ends
-  -- there; with no hub left and nothing with work in it yet, the lone quests
-  -- far away go in by that same bar (loneFar, fill below). A choice with
+  -- away waits (none passes), and hand-ins far away need
+  -- FILL_SHARE of the plan's rate then too. Once nothing passes, no hub left
+  -- can be taken: the lone quests
+  -- far away go in by that same bar (loneFar, the fill below). A choice with
   -- BATCH_WORK minutes or more of grind (items that seldom drop) has the
   -- plan's bar then too: hours of killing go in when they are worth it, not
   -- to fill the minimum. Each returns the
   -- bar and which one it is ("share", "last", "kept", "lone").
-  local loneFar = false
+  local loneFar, loneTaken, loneHubs = false, 0, {}
   local function barNow(c)
     if route.minutes < minMinutes - 1e-9 then
       if c.detour == nil then Route.ChoiceShape(c) end
@@ -6587,31 +6644,27 @@ function Route.Select(stops, here, opts)
     end
   end
   -- Then the best experience per minute while one passes the bar, up to the
-  -- horizon. When nothing passes, no hub is left and the
-  -- plan holds no quest with work yet (nothing at all, or only hand-ins and
-  -- deliveries), the lone quests far away are what remains: they go in, the
-  -- best first, while they are worth FILL_SHARE of the plan's rate
-  -- (loneFar), and the fill goes on (the owner: the route must still leave,
-  -- or the player never reaches a new hub). A plan with a batch or any quest
-  -- with work in it never does this.
+  -- horizon. When nothing passes and the plan is still under minMinutes, no
+  -- hub is left that can be taken (none there, or each refused: the sea
+  -- rule, no room, its bar), and the lone quests far away are what remains:
+  -- they go in, the best first, while they are worth FILL_SHARE of the
+  -- plan's rate (loneFar), and the fill goes on (the owner: "we always want
+  -- a quest route"). Not before the groups refused whole were tried quest by
+  -- quest (split below): one of theirs may still be a hub.
   -- (Last chance and worth doing now, but not taken: { [q] = { ratio, bar,
   -- xp, title, zone, why, round } }, the best choice each was weighed in at
   -- the last round of the fill that weighed it; those the plan took in the
   -- end are taken out below. Worth doing now: LAST_CHANCE_SHARE of the
   -- plan's rate, wherever it is.)
-  local expire, round = {}, 0
-  local function hasWork()
-    for _, s in ipairs(route.seq) do
-      if s.kind == "objective" or (s.kind == "pickup" and num(s.guess)) then return true end
-    end
-    return false
-  end
+  -- (lone: the units of the choices that waited as lone and far away in the
+  -- fill's last round.)
+  local expire, round, lone = {}, 0, {}
   local function fill()
     local fits = within(horizon)
     while true do
-      local far = false
       round = round + 1
-      verdicts = {}
+      verdicts, lone = {}, {}
+      if not loneFar then loneHubs = {} end
       local function weigh(c)
         if fits(c) then return true end
         noteVerdict(c)
@@ -6628,7 +6681,13 @@ function Route.Select(stops, here, opts)
             end
           end
         end
-        if stopsFit(c) and route.minutes + c.added <= horizon + 1e-9 and crossPays(c) and barFor(c) == math.huge then far = true end
+        if route.minutes < minMinutes - 1e-9 and not loneFar then
+          if c.detour == nil then Route.ChoiceShape(c) end
+          if c.batch then loneHubs[c.zone or "?"] = (verdictOf(c))
+          elseif barFor(c) == math.huge then
+            for _, u in ipairs(c.units) do lone[u] = true end
+          end
+        end
         return false
       end
       local c = best(choices(ctx, route, units, yield, weigh, allowedNow()), zoneChanges(route.seq, here), here, lc and lastFirst or nil)
@@ -6636,54 +6695,66 @@ function Route.Select(stops, here, opts)
         -- (A quest of a group in it that does not pass by itself left the
         -- group: the choices are weighed again, the group and it apart.)
         if sharesPass(c, (barFor(c)), Route.FILL_SHARE) then
+          if loneFar and route.minutes < minMinutes - 1e-9 and not c.batch and not c.handIns and c.detour > Route.CHEAP_MIN + 1e-9 then loneTaken = loneTaken + 1 end
           apply(ctx, route, c)
           markLast(c)
         end
       else
-        if not far or loneFar or hasWork() then break end
-        loneFar = true
+        break
       end
     end
   end
-  fill()
   -- A group that did not fit whole (MAX_STOPS, the horizon): its quests one
   -- by one, so a cap never leaves out the group's own quests in the log.
-  local split = 0
-  for _, u in ipairs(units) do
-    if u.group and not u.chosen and not u.blocked and (u.nq or 0) > 1 then
-      u.blocked = true
-      local byQ, order = {}, {}
-      for _, s in ipairs(u.stops) do
-        if not byQ[s.q] then byQ[s.q] = {}; order[#order + 1] = s.q end
-        table.insert(byQ[s.q], s)
-      end
-      table.sort(order, function(x, y) return tostring(x) < tostring(y) end)
-      for _, q in ipairs(order) do
-        local first = u.qs[q]
-        local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
-          levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0 }
-        v.level = v.levels[1]
-        v.lastPlan = rank and rank[q] and true or nil
-        for _, s in ipairs(v.stops) do
-          if s.kind == "objective" then
-            v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
-            if cont and s.cont and s.cont ~= cont then v.across = 1 end
-          end
-          if s.guess then v.extraMinutes = (v.extraMinutes or 0) + s.guess end
-          if s.afterTurnin then v.after = s.afterTurnin end
-          if s.kind == "pickup" and type(s.split) == "table" then v.split = s.split end
-          if not v.home and placed(s) then v.home = s end
-          unitOfStop[s] = v
+  -- (Not one that waits as lone and far away: weighed whole first.) Returns how many.
+  local function splitGroups()
+    local split = 0
+    for _, u in ipairs(units) do
+      if u.group and not u.chosen and not u.blocked and (u.nq or 0) > 1 and not lone[u] then
+        u.blocked = true
+        local byQ, order = {}, {}
+        for _, s in ipairs(u.stops) do
+          if not byQ[s.q] then byQ[s.q] = {}; order[#order + 1] = s.q end
+          table.insert(byQ[s.q], s)
         end
-        v.home = v.home or v.stops[1]
-        -- (In its area's list: a zone batch that takes the area takes it too, apply.)
-        if v.area and v.area.units then v.area.units[#v.area.units + 1] = v end
-        units[#units + 1] = v
-        split = split + 1
+        table.sort(order, function(x, y) return tostring(x) < tostring(y) end)
+        for _, q in ipairs(order) do
+          local first = u.qs[q]
+          local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
+            levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0 }
+          v.level = v.levels[1]
+          v.lastPlan = rank and rank[q] and true or nil
+          for _, s in ipairs(v.stops) do
+            if s.kind == "objective" then
+              v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
+              if cont and s.cont and s.cont ~= cont then v.across = 1 end
+            end
+            if s.guess then v.extraMinutes = (v.extraMinutes or 0) + s.guess end
+            if s.afterTurnin then v.after = s.afterTurnin end
+            if s.kind == "pickup" and type(s.split) == "table" then v.split = s.split end
+            if not v.home and placed(s) then v.home = s end
+            unitOfStop[s] = v
+          end
+          v.home = v.home or v.stops[1]
+          -- (In its area's list: a zone batch that takes the area takes it too, apply.)
+          if v.area and v.area.units then v.area.units[#v.area.units + 1] = v end
+          units[#units + 1] = v
+          split = split + 1
+        end
       end
     end
+    return split
   end
-  if split > 0 then fill() end
+  fill()
+  if splitGroups() > 0 then fill() end
+  -- Still short: no hub left can be taken, the lone quests' turn.
+  if route.minutes < minMinutes - 1e-9 then
+    loneFar = true
+    if next(lone) then
+      fill()
+      if splitGroups() > 0 then fill() end
+    end
+  end
   -- A quest the fill's last round never weighed because it goes in nowhere
   -- (choices: tryUnits gave nothing): does it go in with CROSS_MAX out of
   -- the way? Then the crossings kept it out, "both" when its own stops lie
@@ -6883,11 +6954,9 @@ function Route.Select(stops, here, opts)
           else
             local fromYou = e.here ~= nil and e.here <= Route.NEAR_PICKUP
             for q in pairs(e.u.qs) do
-              -- (A lone quest far away while the plan is short of its least: none passes.)
               local bar, kind = barFor(c)
-              nearLeft[q] = { ratio = round1(c.ratio), rate = bar < math.huge and round1(bar) or nil,
-                share = kind == "last" and Route.LAST_CHANCE_SHARE or kind == "kept" and keepShare or nil, lone = bar == math.huge or nil,
-                travel = round1(c.detour), d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
+              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(bar),
+                share = kind == "last" and Route.LAST_CHANCE_SHARE or kind == "kept" and keepShare or nil, d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
             end
           end
         end
@@ -7169,7 +7238,7 @@ function Route.Select(stops, here, opts)
   for _, u in ipairs(nearOnly) do
     local e
     for q in pairs(u.qs) do e = e or nearLeft[q] end
-    leftOut(u, e and { why = e.lone and "lone" or "bar", kind = "close", ratio = e.ratio, bar = e.rate } or { why = "near" })
+    leftOut(u, e and { why = "bar", kind = "close", ratio = e.ratio, bar = e.rate } or { why = "near" })
   end
   for q, s in pairs(otherQ) do leftOut({ qs = { [q] = s } }, { why = "away" }) end
   -- (Read only for the work a group shares, and it left the group: never weighed alone.)
@@ -7216,7 +7285,7 @@ function Route.Select(stops, here, opts)
   end
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
     green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft, reordered = reordered, xp = route.xp, killXp = route.kill,
-    seeds = seeds, loneFar = loneFar or nil, leftWhy = leftWhy,
+    seeds = seeds, loneFar = loneFar or nil, loneTaken = loneTaken, loneHubs = loneHubs, leftWhy = leftWhy,
     groupLeft = next(groupLeft) and groupLeft or nil, lastChance = lastInfo, verdicts = verdictInfo }
 end
 
@@ -7759,7 +7828,9 @@ end
 -- (its pickup, then its objective, already in the route) the fewest
 -- minutes away by the time model (Route.LegMinutes: the ground through the
 -- crossings, a flight when it is quicker, ZONE_CHANGE_MIN into another
--- zone); a turn-in first when two are as near. Stops without a place go
+-- zone); a turn-in first when two are as near. A hand-in inside the
+-- instance the character is in (s.inside) comes before everything: it is
+-- done before they leave. Other stops without a place go
 -- last; a stop with no block (none of the plan's areas: one added since,
 -- with no stop of its zone left) after every block. MAX_STEPS at most,
 -- whole quests (as stepsFor). Returns the steps. opts: { hearth
@@ -7808,7 +7879,8 @@ function Route.LocalOrder(stops, start, flights, opts)
       if s.block and eligible(s) and (not block or s.block < block) then block = s.block end
     end
     local best, bestI, bestD
-    for i, s in ipairs(left) do
+    for i, s in ipairs(left) do if s.inside and not best then best, bestI = s, i end end
+    for i, s in ipairs(best and {} or left) do
       if allDone(prereq(s), done) and eligible(s) and (not block or s.block == block) then
         local d = away(s)
         -- A quest 2 or more levels above goes late in its block (the
@@ -7932,7 +8004,8 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
 end
 
 -- Puts the quest steps whose stop has no place after the last quest step
--- that has one, keeping the rest of the order (for the AI's order: the
+-- that has one, keeping the rest of the order, and a hand-in inside the
+-- instance the character is in (s.inside) first (for the AI's order: the
 -- local order does the same by itself). Returns the steps and how many moved.
 function Route.RepairUnplaced(steps, stops)
   local last = 0
@@ -7943,7 +8016,16 @@ function Route.RepairUnplaced(steps, stops)
   local out, tail, moved = {}, {}, 0
   for i, st in ipairs(steps) do
     local s = st.stop and stops[st.stop]
-    if s and not placed(s) and i < last then
+    if s and s.inside then
+      out[#out + 1] = st
+      if i > #out then moved = moved + 1 end
+    end
+  end
+  for i, st in ipairs(steps) do
+    local s = st.stop and stops[st.stop]
+    if s and s.inside then
+      if i == last then for _, t in ipairs(tail) do out[#out + 1] = t end end
+    elseif s and not placed(s) and i < last then
       tail[#tail + 1] = st
       moved = moved + 1
     else
@@ -9089,7 +9171,7 @@ function Route:NewPlan(built, yield, opts)
     cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, easyNeeds = built.easyNeeds or {}, repLeft = built.repLeft or {},
     offerLeft = built.offerLeft or {}, skipLeft = built.skipLeft or {}, noWork = noWork, nearLeft = info.nearLeft or {},
-    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, madeLeft = built.madeLeft or {}, outOfReach = reachLeft or {},
+    splitLeft = splitLeft, rareLeft = built.rareLeft or {}, itemLeft = built.itemLeft or {}, madeLeft = built.madeLeft or {}, handLeft = built.handLeft or {}, outOfReach = reachLeft or {},
     groupLeft = info.groupLeft or {} }
   for _, s in ipairs(kept) do lb.kept[s.id] = true end
   for _, s in ipairs(offered) do lb.offered[s.id] = true end
@@ -9112,6 +9194,8 @@ function Route:NewPlan(built, yield, opts)
     professionSkipped = built.professionSkipped,
     -- The quests in the log whose items the player makes or buys: { { q, title, items } } (Route.MadeLeftText).
     madeLeft = built.madeLeft,
+    -- The complete quests it has no hand-in for (Route.HandLeftReason), and the quests that join once the game places them (Route:PlaceFromGame).
+    handLeft = built.handLeft, placeWait = built.placeWait and {} or nil,
     chainLeftOut = #chainLeft > 0 and chainLeft or nil,
     workLeftOut = #workLeft > 0 and workLeft or nil,
     -- (horizon: the plan's length, set below; horizonMax: what it could
@@ -9128,6 +9212,7 @@ function Route:NewPlan(built, yield, opts)
     notes = notes, steer = steer, zoneNames = notes and zoneNameList() or nil,
     steerApplied = steer and { pool = #steerOut } or nil,
   }
+  for id, title in pairs(built.placeWait or {}) do r.placeWait[id] = title end
   -- The quest log as it was for this plan (r.quests grows as quests are
   -- picked up): what the next plan calls "picked up by you".
   r.planLog = {}
@@ -9140,9 +9225,10 @@ function Route:NewPlan(built, yield, opts)
   r.minutes, r.xp, r.killXp = floor(minutes + 0.5), floor(xp + 0.5), floor((kills or 0) + 0.5)
   r.horizon = math.min(horizon, math.max(1, math.ceil(minutes - 1e-9)))
   r.xpPerHour = Route.XpPerHour(r.steps, r, ctx, r.horizon)
-  -- No hub was left: the lone quests far away went in (Route.Select's
-  -- loneFar; Route.PlanBar does the same for this plan).
+  -- No hub was left that could be taken: the lone quests far away could go
+  -- in (Route.Select's loneFar; Route.PlanBar does the same for this plan).
   r.loneFar = info.loneFar and true or nil
+  if r.loneFar then r.loneTaken, r.loneHubs = info.loneTaken, next(info.loneHubs or {}) and info.loneHubs or nil end
   -- Last chance (Route.Select's info.lastChance): { level, taken = { { q, why } }, left = { { q, why, ratio, bar, xp, title, zone } } },
   -- for the view's left-out line, /ia datos and the looks on the way (Route.PlanBar).
   r.lastChance = info.lastChance
@@ -9646,6 +9732,10 @@ function Route:RouteReason(r, id, rel)
     for _, e in ipairs(lb.madeLeft or {}) do if e.q == id then items = e.items end end
     return Route.MadeReason(items, en)
   end
+  if why == "handInside" or why == "noPlace" then
+    for _, e in ipairs(lb.handLeft or {}) do if e.q == id then return Route.HandLeftReason(e, en) end end
+    return "no place known for its work"
+  end
   if why then return why .. " (option off)" end
   -- A stop of it the ground can't reach now (Route.OutOfReach), by the gates as read for the plan.
   local reach = lb.outOfReach and lb.outOfReach[id]
@@ -9719,11 +9809,6 @@ function Route:RouteReason(r, id, rel)
   if s.cont and at.cont and s.cont ~= at.cont then return "other continent (" .. tostring(s.contName or "?") .. ")" end
   -- A giver close by whose quest was not worth the time (Route.Select's close-by pass).
   local nl = lb.nearLeft and lb.nearLeft[id]
-  if nl and nl.lone then
-    return string.format("giver %d yd %s, but its work is a lone quest %s min of travel away: a plan under %d minutes goes that far only for a hub (%d quests in one zone)",
-      num(nl.d) or 0, nl.fromYou and "away" or "from a stop of the plan", tostring(num(nl.travel) or 0), num(r.minMinutes) or Route.PLAN_MIN_MINUTES,
-      Route.BATCH_QUESTS)
-  end
   if nl then
     return string.format("giver %d yd %s, but its work isn't worth the time: %d xp/min against the bar of %d (%d%% of the plan's)", num(nl.d) or 0,
       nl.fromYou and "away" or "from a stop of the plan", floor((num(nl.ratio) or 0) + 0.5), floor((num(nl.rate) or 0) + 0.5),
@@ -9737,8 +9822,8 @@ function Route:RouteReason(r, id, rel)
       most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX) .. Route.DropWhy(r, id)
   end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
-  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, %d%% of the plan's; a lone quest far away only past %d minutes (or past %d stops)",
-    most, floor(Route.FILL_SHARE * 100 + 0.5), num(r.minMinutes) or Route.PLAN_MIN_MINUTES, Route.MAX_STOPS) .. Route.DropWhy(r, id)
+  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, %d%% of the plan's (or past %d stops)",
+    most, floor(Route.FILL_SHARE * 100 + 0.5), Route.MAX_STOPS) .. Route.DropWhy(r, id)
 end
 
 -- Why a quest QuestHelp:Nearby finds available near the character never
@@ -10863,7 +10948,9 @@ function Route.HandInsLeft(r)
         end
       end
       if not todo then
-        why = over and ("its step is " .. over) or (type(r.handInsOut) == "table" and r.handInsOut[id])
+        local handLeft = not over and Route.HandInElsewhere(id, Route.Here())
+        why = over and ("its step is " .. over) or (handLeft and Route.HandLeftReason(handLeft, ns.Locales and ns.Locales.en or L))
+          or (type(r.handInsOut) == "table" and r.handInsOut[id])
           or (ai["t" .. id] and ("left out by the AI: " .. ai["t" .. id])) or (type(r.logLeft) == "table" and r.logLeft[id])
           or (type(r.planLog) == "table" and not r.planLog[id] and "picked up after the plan and not joined") or "no place for its hand-in"
       end
@@ -11025,7 +11112,9 @@ function Route:AddTurnIns(r, log)
   for id, q in pairs(log) do
     local o = q.complete and r.stops["o" .. id]
     if o and not r.stops["t" .. id] then
-      local p = turninPlace(q, {}, nil)
+      -- (Handed in only inside an instance: only a plan made there takes it, Route:LogQuestOut.)
+      local _, inside = Route.HandInElsewhere(id, nil)
+      local p = not inside and turninPlace(q, {}, nil) or nil
       -- (A hand-in the plan's steering leaves out, by its place or its quest's title: not in this route.)
       if p and r.steer and Route.SteerWhy(r.steer, { zone = p.zone, kind = "turnin", title = q.title }, id) then p = nil end
       if p then
@@ -11651,6 +11740,7 @@ local function markStale(r, why, detail, reason, qlevel, info)
     local pr = type(info.prof) == "table" and info.prof
     if pr then r.stale.prof = { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } end
     if type(info.made) == "table" then r.stale.made = info.made end
+    if type(info.handLeft) == "table" then r.stale.handLeft = info.handLeft end
     if type(info.drop) == "table" then r.stale.drop = info.drop end
     r.stale.rel = num(info.rel)
   end
@@ -11988,7 +12078,7 @@ end
 -- The bar a quest joining a plan passes (as Route.Select's): FILL_SHARE of
 -- the plan's experience per minute; for a plan shorter than its least, none
 -- (0), and math.huge (none passes) for a lone quest far away then, or that
--- share on a plan made with no hub left (r.loneFar). c, when known: {
+-- share on a plan made with no hub left to take (r.loneFar). c, when known: {
 -- detour (minutes of travel it adds), batch, grind } as Route.ChoiceShape gives
 -- them; lone and far is no batch and more than CHEAP_MIN minutes of travel.
 -- c.last: the quest is last chance (Route:LookedLast) and its trip is paid
@@ -12814,8 +12904,9 @@ end
 --     that place, so each of its stops takes the block of its own place
 --     (Route.BlockQuest), like those of a quest added after the plan;
 --   - a quest picked up that could not join the route for want of a place
---     (Route:AddQuest's "none", noted in r.placeWait) joins it, under
---     AddQuest's rules, once the game gives one.
+--     (Route:AddQuest's "none", noted in r.placeWait), or one the plan had
+--     no stop for because nothing placed it (Route:LogQuestStops'
+--     "noPlace"), joins it, under AddQuest's rules, once the game gives one.
 -- Then the route is re-sorted ("placed"). With nothing in the log to place, nothing is read.
 Route.PLACE_EVERY = 5         -- seconds between those checks
 Route.PLACED_KEPT = 5         -- stops placed this way, kept for the diagnostics
@@ -12845,7 +12936,8 @@ function Route:PlaceFromGame(r, log)
   local check = {}
   for _, st in ipairs(r.steps) do
     local s = not st.state and st.stop and r.stops[st.stop]
-    if s and (s.kind == "objective" or s.kind == "turnin") and r.quests and r.quests[s.q] then check[#check + 1] = s end
+    -- (One inside the instance the character is in: the game's point is at most its entrance.)
+    if s and (s.kind == "objective" or s.kind == "turnin") and not s.inside and r.quests and r.quests[s.q] then check[#check + 1] = s end
   end
   if #check == 0 and not (r.placeWait and next(r.placeWait)) then return false end
   log = log or Route.Log()
@@ -12901,6 +12993,13 @@ function Route:PlaceFromGame(r, log)
     elseif placed(gamePlace(q.complete and "turnin" or "objective", q, onMap)) then
       local joined, why = self:AddQuest(r, q)
       if joined or why ~= "none" then r.placeWait[id] = nil end
+      -- (Placed now, and off the route: only a new plan takes it.)
+      if not joined and why ~= "none" and type(r.logLeft) == "table" and r.logLeft[id] then
+        r.logLeft[id] = "placed by the game since the plan, not joined: " .. tostring(why)
+        for i = #(r.handLeft or {}), 1, -1 do if r.handLeft[i].q == id then table.remove(r.handLeft, i) end end
+        r.notAdded = r.notAdded or {}
+        r.notAdded[#r.notAdded + 1] = title
+      end
       if joined then
         changed = true
         r.added = r.added or {}
@@ -12914,7 +13013,7 @@ function Route:PlaceFromGame(r, log)
           -- (Another quest picked up off the route still waits: out of date for that one.)
           local other
           for oid in pairs(r.placeWait) do
-            if log[oid] and not r.stops["p" .. oid] and (not other or oid < other) then other = oid end
+            if log[oid] and not r.stops["p" .. oid] and not (r.planLog and r.planLog[oid]) and (not other or oid < other) then other = oid end
           end
           if other then markStale(r, "accepted", r.placeWait[other], "none", log[other].level) end
         end
@@ -13952,9 +14051,10 @@ local EXCLUDED_TEXT = { group = "ROUTE_EX_GROUP", elite = "ROUTE_EX_ELITE", dung
   failed = "ROUTE_EX_FAILED", hard = "ROUTE_EX_HARD",
   profession = "ROUTE_EX_PROFESSION", green = "ROUTE_EX_GREEN", notes = "ROUTE_EX_NOTES", noPlace = "ROUTE_EX_NO_PLACE",
   escort = "ROUTE_EX_ESCORT", rare = "ROUTE_EX_RARE", split = "ROUTE_EX_SPLIT", needsItem = "ROUTE_EX_NEEDS_ITEM", noSource = "ROUTE_EX_NO_SOURCE",
-  outOfReach = "ROUTE_EX_OUT_OF_REACH" }
+  outOfReach = "ROUTE_EX_OUT_OF_REACH", handInside = "ROUTE_EX_HAND_INSIDE" }
 local EXCLUDED_ORDER = { "notes", "skipped", "hard", "profession", "rep", "notOffered", "outOfReach", "group", "elite", "dungeon", "raid", "pvp",
-  "repeatable", "repeat", "daily", "weekly", "green", "grey", "failed", "noPlace", "escort", "rare", "split", "needsItem", "noSource" }
+  "repeatable", "repeat", "daily", "weekly", "green", "grey", "failed", "noPlace", "escort", "rare", "split", "needsItem", "noSource",
+  "handInside" }
 
 -- Why a quest is out of reach on the ground (Route.OutOfReach), in `texts`
 -- (L; ns.Locales.en for the diagnostics): e = { zone, gates }
@@ -14040,6 +14140,32 @@ function Route.MadeLeftText(r)
   end
   if #list > #parts then parts[#parts + 1] = string.format(L.ROUTE_AND_MORE, #list - #parts) end
   return string.format(L.ROUTE_MADE_LEFT, table.concat(parts, "; "))
+end
+
+-- Why complete quest e ({ name, never }: Route.HandInElsewhere's; neither:
+-- nothing places its hand-in) has no hand-in in the route, in `texts` (L by default).
+function Route.HandLeftReason(e, texts)
+  texts = texts or L
+  if not e.name then return texts.ROUTE_WHY_HAND_IN_NO_PLACE end
+  return string.format(e.never and texts.ROUTE_WHY_HAND_IN_NEVER or texts.ROUTE_WHY_HAND_IN_INSIDE, tostring(e.name))
+end
+
+-- "Complete, hand-in not planned: Operative Bijou (handed in inside
+-- Blackrock Spire, only taken when you are in it)." (PROFESSION_KEPT
+-- quests named; one with a hand-in since, aside), or nil.
+function Route.HandLeftText(r)
+  local parts, n = {}, 0
+  for _, e in ipairs(type(r) == "table" and type(r.handLeft) == "table" and r.handLeft or {}) do
+    if not r.stops["t" .. e.q] and (type(r.quests) ~= "table" or r.quests[e.q]) then
+      n = n + 1
+      if n <= Route.PROFESSION_KEPT then
+        parts[n] = string.format("%s (%s)", tostring(e.title or ("#" .. tostring(e.q))), Route.HandLeftReason(e))
+      end
+    end
+  end
+  if n == 0 then return nil end
+  if n > #parts then parts[#parts + 1] = string.format(L.ROUTE_AND_MORE, n - #parts) end
+  return string.format(L.ROUTE_HAND_LEFT, table.concat(parts, "; "))
 end
 
 -- "Left out, professions: ..." or nil.
@@ -14216,6 +14342,7 @@ function Route:StaleText(r)
     elseif reason == "outOfReach" then why = Route.OutOfReachReason(s.reach)
     elseif reason == "profession" then why = string.format(L.ROUTE_WHY_PROFESSION_LEFT, tostring(type(s.prof) == "table" and s.prof.name or "?"))
     elseif reason == "noSource" then why = Route.MadeReason(s.made)
+    elseif reason == "handInside" then why = Route.HandLeftReason(s.handLeft or {})
     elseif reason == "rare" then why = L.ROUTE_WHY_RARE end
     if why then return string.format(L.ROUTE_STALE_ACCEPTED_WHY, title, why) end
     return string.format(L.ROUTE_STALE_ACCEPTED, title)
@@ -15742,7 +15869,14 @@ function Route:Diagnostics()
       d.floor = string.format("%d xp/min (killing creatures where you stand, for comparison only: the plan does not use it)", floor(rate + 0.5))
     end
     if type(r.short) == "table" then d.short = Route.ShortText(r, ns.Locales and ns.Locales.en or L) end
-    if r.loneFar then d.loneFar = "no hub left: lone quests far away planned" end
+    if r.loneFar then
+      local hubs = {}
+      for z, why in pairs(type(r.loneHubs) == "table" and r.loneHubs or {}) do hubs[#hubs + 1] = tostring(z) .. ": " .. tostring(why) end
+      table.sort(hubs)
+      d.loneFar = string.format("%s: lone quests far away may fill the %d minutes, %d taken",
+        #hubs > 0 and "no hub left can be taken (" .. table.concat(hubs, ", ") .. ")" or "no hub left",
+        num(r.minMinutes) or Route.PLAN_MIN_MINUTES, num(r.loneTaken) or 0)
+    end
   end
   if r.frames then d.planFrames = r.frames end
   if num(r.planSeconds) then d.planSeconds = r.planSeconds end
