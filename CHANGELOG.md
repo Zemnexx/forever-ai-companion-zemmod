@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.36.0 (addon 1.40.0)
+
+### Changed: the quest route takes what is beside you first, and low-level plans don't end on a slow trip
+
+A level 5 plan sent the character past a quest giver 30 yards away, to come back for the quest much later, and ended with a 16-minute zeppelin ride to another starting area.
+
+- **A planned quest beside you is picked up first,** and a finished one handed in: when its giver is within 150 yards of you, or of a stop on the way, and taking it now adds at most 100 yards over taking it later. No quest is added for it. It works in new plans, re-sorts, the AI's order, and when you come near such a giver.
+- **Below level 20, a long trip must not slow the plan down.** Once a plan has its 45 minutes, a sea crossing or 10 minutes or more of travel to a new zone is added only when it gives at least the plan's own experience a minute, the ride included. Otherwise the plan ends there, and you plan again at a higher level. The diagnostics say so for each quest left out.
+- On a stand-in with real quest data the owner's plan ends in Durotar: 108 minutes at 6,744 XP an hour, before 179 at 6,366. No low-level case tested got slower. Plans can be much shorter: one at level 12 went from 171 minutes to 67.
+- From level 20 on only the first rule applies.
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.39.0)
 
 ### Changed: low-level routes use real quest experience and the level you will have

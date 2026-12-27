@@ -330,6 +330,7 @@ test('stops added after the plan take the block of the nearest stop of their zon
       p.id, p.kind, p.q, p.title, p.lvl, p.xp, p.minutes, p.complete, p.block = id, "turnin", tonumber(id:sub(2)), id, 25, 900, 0.5, true, block
       return p
     end
+    ns.Route.BESIDE_YARDS = 0 -- (what is done on passing: route-beside.test.js)
     local order = ns.Route.LocalOrder({ s("t1", 51, nil), s("t2", 70, 1), s("t3", 72, 1) }, P(1440, 50, 50), {}, {})
     local ids = {}
     for _, st in ipairs(order) do if st.stop then ids[#ids + 1] = st.stop end end

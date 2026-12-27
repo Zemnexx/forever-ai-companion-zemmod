@@ -1214,7 +1214,8 @@ test('experience per minute decides what fits under the caps and the horizon; an
     ns.Route.MAX_STOPS = 60
     local all, _, info = ns.Route.Select(stops, here)
     local short = ns.Route.Select(stops, here, { horizon = 40 })
-    -- In the order: the +2 quest goes late, though it is nearest.
+    -- In the order: the +2 quest goes late, though it is nearest (its pick-up on passing: route-beside.test.js).
+    ns.Route.BESIDE_YARDS = 0
     local order = {}
     for _, st in ipairs(ns.Route.LocalOrder({ s("p7", 51, 50, 1000, 2), s("p8", 58, 50, 1000, 0), s("p9", 60, 52, 1000, 0) }, here, {})) do order[#order + 1] = st.stop end
     RESULT = ns.Json.Encode({ capped = ids(kept), blocks = blocks, all = ids(all), short = ids(short), minutes = info.minutes, order = order })`);
