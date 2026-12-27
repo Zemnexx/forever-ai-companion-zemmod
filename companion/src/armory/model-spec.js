@@ -159,6 +159,9 @@ CONDITION = an object; every key in it must hold:
   "swingTimerAbove": 1.0,                           // seconds until the next main-hand auto attack
   "any": [ CONDITION ], "not": CONDITION`;
 
+// The parts of the format an item's effect is written with (effects.js).
+export const EFFECT_SPEC = MODEL_SPEC.split('\n\n').filter((part) => /^(BUFF|MODIFIER|PROC) = /.test(part)).join('\n\n');
+
 // Stats the engine can move one at a time to get stat weights (see
 // sim/engine.js statWeights). Primary stats go through "statConversions".
 // The "...Dps" ones are one point of a weapon's own damage per second, as an

@@ -21,7 +21,7 @@ export const MAX_LOOKUP = 12;
 export const LOOKUP_BEFORE_MS = 12 * 60000;
 export const RETRY_BEFORE_MS = 15 * 60000;
 
-const validId = (v) => {
+export const validId = (v) => {
   const id = num(v);
   return id !== null && Number.isInteger(id) && id > 0 && id < 10000000 ? id : null;
 };

@@ -217,6 +217,8 @@ SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
     for _, line in ipairs(ok and type(lines) == "table" and lines or {}) do Util.chat(tostring(line)) end
     local scanned, scan = pcall(ns.AuctionScan.Diagnose)
     Util.chat(scanned and scan or ("auction scan: " .. tostring(scan)))
+    local counted, effects = pcall(ns.Items.EffectsDiagnosis)
+    Util.chat(counted and effects or ("item effects: " .. tostring(effects)))
     if Core.lastError then Util.chat("last error: " .. Core.lastError) end
     if ns.UI and ns.UI.lastError then Util.chat("window error: " .. ns.UI.lastError) end
   elseif word == "export" then

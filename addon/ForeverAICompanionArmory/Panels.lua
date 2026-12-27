@@ -469,8 +469,13 @@ local function wornRow(blocks, slot, weights)
   local worn = ns.Items.Equipped(slot)
   if worn then
     local score = weights and ns.Items.Score(worn, weights, slot)
-    local effects = weights and (ns.Items.Stats(worn) or {}).uncounted
-    local sub = effects and #effects > 0 and (L.WEARING .. " · " .. string.format(L.WORN_NOT_COUNTED, table.concat(effects, " "))) or L.WEARING
+    local sub = L.WEARING
+    if weights then
+      local _, tag = ns.Items.EffectText(worn)
+      if score and tag then sub = sub .. " · " .. tag end
+      local left = ns.Items.Uncounted(worn, weights)
+      if #left > 0 then sub = sub .. " · " .. string.format(L.WORN_NOT_COUNTED, table.concat(left, " ")) end
+    end
     add(blocks, { t = "row", link = worn, title = Util.clean(worn) or "?", sub = sub, right = score and Util.fmt(score, 1) or nil, rightColor = "muted", dim = true })
   else
     add(blocks, { t = "p", text = L.SLOT_EMPTY, color = "muted" })
@@ -600,6 +605,12 @@ function Panels.Gear()
     local unit = ns.Items.Unit(weights)
     add(blocks, { t = "p", text = unit and string.format(L.SCORE_UNIT, unit, unit) or L.SCORE_NO_UNIT, color = "muted" })
     if data.unmeasured then add(blocks, { t = "p", text = L.WEIGHTS_UNMEASURED, color = "warn" }) end
+    -- Why no item effect has a value.
+    if data.effectsOff == "noModel" and ns.Items.WearsUncounted() then
+      add(blocks, { t = "p", text = L.EFFECTS_NO_MODEL, color = "muted" })
+    elseif data.effectsOff == "noUnit" then
+      add(blocks, { t = "p", text = L.EFFECTS_NO_UNIT, color = "muted" })
+    end
     local speed = speedText(data.speed)
     if speed then add(blocks, { t = "p", text = speed, color = "muted" }) end
   end

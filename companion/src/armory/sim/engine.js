@@ -1412,6 +1412,49 @@ function raised(m, stat, delta) {
   return c;
 }
 
+// What a run gains over the base run per iteration, both on the same random
+// numbers: the mean of the paired differences, or 0 when it is within the noise.
+function pairedGain(run, base) {
+  const n = run.values.length;
+  const diffs = run.values.map((v, i) => v - base.values[i]);
+  const mean = diffs.reduce((x, y) => x + y, 0) / n;
+  const sd = n > 1 ? Math.sqrt(diffs.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : 0;
+  const noise = RULES.NOISE_SIGMAS * sd / Math.sqrt(n);
+  return Math.abs(mean) <= Math.max(noise, 1e-9 * Math.max(1, base.result.value)) ? 0 : mean;
+}
+
+/**
+ * Measures changed copies of a model against it, running the model itself
+ * only once: { model: normalized, base: its value, gainOf(changed) }, or null
+ * when it cannot run. Both run their first rotation. gainOf returns the
+ * metric gained per second (0 within the noise), or null when the changed
+ * model has a problem the model itself does not: part of the change would be
+ * dropped, and the rest measured as if it were the whole.
+ */
+export function gainMeter(model, opts = {}) {
+  try {
+    const { model: m, problems, fatal } = normalizeModel(model);
+    if (fatal) return null;
+    const { iterations, seed, metric } = readOpts(opts);
+    const base = runRotation(compile(m, metric), 0, iterations, seed);
+    if (!(base.result.value > 0)) return null;
+    const known = new Set(problems);
+    const gainOf = (changed) => {
+      try {
+        const c = normalizeModel(changed);
+        if (c.fatal || c.problems.some((p) => !known.has(p))) return null;
+        const gain = pairedGain(runRotation(compile(c.model, metric), 0, iterations, seed), base);
+        return Number.isFinite(gain) ? gain : null;
+      } catch {
+        return null;
+      }
+    };
+    return { model: m, base: base.result.value, gainOf };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Value of one point of each stat for one rotation, from paired runs with
  * common random numbers. Weights inside the noise are reported as 0;
@@ -1442,12 +1485,7 @@ export function statWeights(model, opts = {}) {
         delta = RULES.PRIMARY_DELTA;
       } else if (!rel[stat]) continue;
       const run = runRotation(compile(raised(m, stat, delta), rank), ri, iterations, seed);
-      const n = iterations;
-      const diffs = run.values.map((v, i) => v - base.values[i]);
-      const mean = diffs.reduce((x, y) => x + y, 0) / n;
-      const sd = n > 1 ? Math.sqrt(diffs.reduce((x, y) => x + (y - mean) ** 2, 0) / (n - 1)) : 0;
-      const noise = RULES.NOISE_SIGMAS * sd / Math.sqrt(n);
-      perPoint[stat] = Math.abs(mean) <= Math.max(noise, 1e-9 * Math.max(1, base.result.value)) ? 0 : mean / delta;
+      perPoint[stat] = pairedGain(run, base) / delta;
     }
     const order = metric === 'hps' ? ['healingPower']
       : m.player.autoAttack === 'ranged' ? ['rangedAttackPower', 'attackPower', 'spellPower']

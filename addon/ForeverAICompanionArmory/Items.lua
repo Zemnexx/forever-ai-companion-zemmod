@@ -6,7 +6,10 @@
 --             name). Anything else is shown as plain text, never as a link.
 --   Score     sum of weight x stat over the item's stats as the game reports
 --             them. The weights come from the gear plan; the numbers are the
---             game's, so a score is never the AI's claim about an item.
+--             game's, so a score is never the AI's claim about an item. An
+--             effect no stat weight can count ("Chance on hit: ...") adds the
+--             value the app measured for it with the gear plan, when there is
+--             one (Items.Effect).
 --   See       loot, vendors, quest rewards and auction listings are remembered
 --             with where they were seen, and sent along with gear requests:
 --             WoW Forever's items are newer than the AI's training.
@@ -191,6 +194,58 @@ function Items.Stats(link)
   return cached or nil
 end
 
+-- What the app measured an item's effects to be worth, with the gear plan of
+-- the profile in use: { value (in the score's unit), partial, left (the
+-- effects still not in it), assumed (what the AI took for granted) }, or nil.
+-- By item id: an item with random stats has the effects of its base item.
+-- weights: those a score is made with. A value is in the unit of its own
+-- plan, so it goes with that plan's weights only (a search still running when
+-- a new plan arrives keeps the old ones and gets none); nil means the plan in use.
+-- The list is read anew whenever the plan in use is another one (a new
+-- answer, a switch of profile), so nothing has to be cleared.
+local valued = {}
+function Items.EffectValue(itemId, weights)
+  if weights ~= nil and weights ~= ns.Store:Weights() then return nil end
+  local list = ns.Store:Effects()
+  if not list or not num(itemId) then return nil end
+  if valued.list ~= list then
+    valued = { list = list, byId = {} }
+    for _, e in ipairs(list) do
+      local id, value = type(e) == "table" and num(e.itemId), type(e) == "table" and num(e.value)
+      if id and value and value >= 0 and value < math.huge and not valued.byId[id] then
+        valued.byId[id] = { value = value, partial = e.partial == true, left = Util.plain(e.left, 200), assumed = Util.plain(e.assumed, 200) }
+      end
+    end
+  end
+  return valued.byId[itemId]
+end
+
+local function idOf(link)
+  return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
+end
+
+-- The value to use for an item (Items.EffectValue), or nil. Only for one on
+-- which the addon itself sees an effect no stat weight counts: a line the app
+-- valued that the game already gives as a stat would count twice. An item the
+-- game has not loaded has none.
+function Items.Effect(link, weights)
+  local item = Items.Stats(link)
+  if not item or #item.uncounted == 0 then return nil end
+  return Items.EffectValue(idOf(link), weights)
+end
+
+-- The lines of an item its score leaves out: none when its effects have a
+-- value; when that value covers only some of them, what the app says is left
+-- (or every line, when it does not say).
+function Items.Uncounted(link, weights)
+  local item = Items.Stats(link)
+  if not item then return {} end
+  local effect = Items.Effect(link, weights)
+  if not effect then return item.uncounted end
+  if not effect.partial then return {} end
+  return effect.left and { effect.left } or item.uncounted
+end
+
 local RANGED_KINDS = { INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
 
 -- What one point of a stat is worth on an item in this slot. Only a weapon's
@@ -218,8 +273,9 @@ local function ownSlot(equipLoc)
 end
 
 -- weights: { STRENGTH = 2.2, ... }; slot: where it is or would be worn (a
--- one-hand weapon is worth less in the off hand). Returns the score, or nil
--- when the item has nothing the weights count; and its number of uncounted effects.
+-- one-hand weapon is worth less in the off hand). The value of its effects is
+-- added when the plan has one. Returns the score, or nil when the item has
+-- nothing that counts; and its number of uncounted effects.
 function Items.Score(link, weights, slot)
   local item = Items.Stats(link)
   if not item or type(weights) ~= "table" then return nil end
@@ -232,7 +288,9 @@ function Items.Score(link, weights, slot)
       any = true
     end
   end
-  return any and score or nil, item.effects
+  local effect = Items.Effect(link, weights)
+  if effect then score, any = score + effect.value, true end
+  return any and score or nil, #Items.Uncounted(link, weights)
 end
 
 -- What a score is counted in: the stat whose weight is 1, by name, or nil
@@ -360,7 +418,8 @@ function Items.Compare(link, weights, equipLoc)
       local stats = Items.Stats(worn)
       if not stats then wait = true return end
       wornScore = wornScore + (Items.Score(worn, weights, where) or 0)
-      if #stats.uncounted > 0 then effects[#effects + 1] = { name = nameOf(worn), lines = stats.uncounted } end
+      local lines = Items.Uncounted(worn, weights)
+      if #lines > 0 then effects[#effects + 1] = { name = nameOf(worn), lines = lines } end
     end
     against(slot)
     if equipLoc == "INVTYPE_2HWEAPON" then against("offHand") end
@@ -414,7 +473,8 @@ end
 -- upgrade ("good"), a loss ("warn"), or neither ("text" when the worn item has
 -- effects the score leaves out, "muted" when the item cannot be worn now), and
 -- the notes that say why, long for the tooltip and short for a row (levelSaid:
--- the row has the item's level already).
+-- the row has the item's level already). With a score, also what of it is for
+-- the item's effects.
 function Items.Notes(link, cmp, levelSaid)
   local tone = cmp and num(cmp.delta) and (cmp.delta > 0 and "good" or "warn") or "text"
   local long, short = {}, {}
@@ -427,6 +487,10 @@ function Items.Notes(link, cmp, levelSaid)
   local lighter = ns.AuctionScan and safe(ns.AuctionScan.LighterType, link)
   if lighter then note(string.format(L.LIGHTER_ARMOR, lighter)) end
   if cmp and cmp.noRanged then note(L.RANGED_NOT_SCORED) end
+  if cmp then
+    local text, tag = Items.EffectText(link)
+    if text then note(text, tag) end
+  end
   if cmp and num(cmp.delta) then
     for _, worn in ipairs(cmp.wornEffects or {}) do
       if tone == "good" then tone = "text" end
@@ -436,11 +500,81 @@ function Items.Notes(link, cmp, levelSaid)
   return tone, long, short
 end
 
--- "+ 1 effect not counted": the item's own effects the score leaves out, or nil.
+-- What of an item's score is for its effects: a sentence for the tooltip and
+-- a tag for a row ("effect +31.2"), or nil without a value.
+function Items.EffectText(link)
+  local effect = Items.Effect(link)
+  if not effect then return nil end
+  local value = Util.fmt(effect.value, 1)
+  local text = string.format(effect.partial and L.EFFECT_VALUE_PART or L.EFFECT_VALUE, value)
+  if effect.assumed then text = text .. ": " .. effect.assumed end
+  return text, string.format(L.EFFECT_VALUE_SHORT, value)
+end
+
+-- "+ 1 effect not counted": the item's own effects the score leaves out, or
+-- nil. How many are left of effects valued in part is not known.
 function Items.OwnEffects(link)
-  local n = (Items.Stats(link) or {}).effects or 0
+  local n = #Items.Uncounted(link)
   if n == 0 then return nil end
+  if Items.Effect(link) then return L.TOOLTIP_EFFECTS_PART end
   return n == 1 and L.TOOLTIP_EFFECT or string.format(L.TOOLTIP_EFFECTS, n)
+end
+
+-- Whether anything worn has effects its score leaves out.
+function Items.WearsUncounted()
+  for _, slot in ipairs(Items.SLOT_ORDER) do
+    if #Items.Uncounted(Items.Equipped(slot)) > 0 then return true end
+  end
+  return false
+end
+
+-- The items whose effects the app should measure with the next gear plan
+-- (armory_effect_items): what is worn, then the auction finds sent with the
+-- same request (finds: AuctionScan.Finds). All their lines no stat weight
+-- counts go along, also those that have a value now: it is measured anew with
+-- every plan. An item the game has not loaded is left out. nil when there are none.
+local EFFECT_ITEMS, EFFECT_LINES, EFFECT_CHARS = 12, 4, 200
+function Items.EffectItems(finds)
+  local out, seen = {}, {}
+  local function add(link, slot, worn, name)
+    local id = not Util.secret(link) and idOf(link)
+    if not id or seen[id] or #out >= EFFECT_ITEMS then return end
+    local item = Items.Stats(link)
+    local lines = {}
+    for _, text in ipairs(item and item.uncounted or {}) do
+      if #lines < EFFECT_LINES then lines[#lines + 1] = Util.plain(text, EFFECT_CHARS) end
+    end
+    if #lines == 0 then return end
+    seen[id] = true
+    out[#out + 1] = { itemId = id, name = (name or nameOf(link)):sub(1, 80), slot = slot, worn = worn, lines = lines }
+  end
+  for _, slot in ipairs(Items.SLOT_ORDER) do add(Items.Equipped(slot), slot, true) end
+  for _, group in ipairs(type(finds) == "table" and finds or {}) do
+    for _, pick in ipairs(group.picks) do
+      if num(pick.itemId) then add("item:" .. pick.itemId, group.slot, nil, pick.name) end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
+-- One line for /armory debug: the effect items sent with this profile's last
+-- gear request, and the values its plan came with.
+function Items.EffectsDiagnosis()
+  local char, gear = ns.Store:Char(), ns.Store:Result("gear")
+  local sent = char and num(char.effectsSent)
+  local list = ns.Store:Effects()
+  local good, partial = 0, 0
+  Items.EffectValue(0)
+  for _, e in pairs(list and valued.byId or {}) do
+    good = good + 1
+    if e.partial then partial = partial + 1 end
+  end
+  local line = string.format("item effects: %s sent with the last gear request; the plan has %d values (%d of them partial)",
+    sent and tostring(sent) or "not known how many", good, partial)
+  if list and #list > good then line = line .. string.format(", %d unusable", #list - good) end
+  local off = gear and type(gear.data) == "table" and gear.data.effectsOff
+  if off then line = line .. "; not measured: " .. tostring(off) end
+  return line
 end
 
 -- Something was equipped or learned: scores are read again.

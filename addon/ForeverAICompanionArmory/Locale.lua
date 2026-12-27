@@ -142,6 +142,12 @@ local L = {
   WORN_EFFECTS = "your %s has effects this score does not count: %s",
   WORN_EFFECTS_SHORT = "your %s has effects this score does not count",
   WORN_NOT_COUNTED = "not in its score: %s",
+  -- Effects the app measured with the gear plan. What the AI took for granted follows the first two.
+  EFFECT_VALUE = "includes %s for its effects (simulated, an estimate)",
+  EFFECT_VALUE_PART = "includes %s for some of its effects (simulated, an estimate)",
+  EFFECT_VALUE_SHORT = "effect +%s",
+  EFFECTS_NO_MODEL = "Item effects such as \"Chance on hit\" are not in the scores yet: they can be given a value after a rotation analysis. Analyze the rotation, then the gear again.",
+  EFFECTS_NO_UNIT = "Item effects such as \"Chance on hit\" are not in the scores: this plan's weights have no power stat to count them in.",
   -- What the numbers are. %s: attack power or spell power.
   SCORE_UNIT = "The scores are in %s: +10 means as good as 10 more %s for this build.",
   SCORE_NO_UNIT = "The scores only rank items against each other: this plan's weights are not in attack power or spell power.",
@@ -200,6 +206,7 @@ local L = {
   AHS_FROM = "mostly from %s",
   AHS_AND = "%s and %s",
   AHS_LOSES = "but %s less %s",
+  AHS_EFFECTS = "effect value",
   AHS_STEP = "%s more than %s for +%s",
   AHS_GOLD_MORE = "more than you have",
   AHS_GOLD_LITTLE = "a small part of your gold",
@@ -282,6 +289,7 @@ local L = {
   TOOLTIP_TWO_HAND = "(not worn with a two-hander)",
   TOOLTIP_EFFECTS = "+ %d effects not counted",
   TOOLTIP_EFFECT = "+ 1 effect not counted",
+  TOOLTIP_EFFECTS_PART = "+ some effects not counted",
 
   -- Rotation
   AOE = "Several enemies at once",

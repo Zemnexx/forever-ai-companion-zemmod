@@ -8,7 +8,9 @@
 //             game's rules so only legal points reach the player.
 //   gear      the AI researches upgrades and where they come from; item-ids.js
 //             checks their ids with Wowhead and looks up missing ones, and
-//             the addon checks every id against the game.
+//             the addon checks every id against the game. With a combat
+//             model of the same build kept, the AI also writes item effects
+//             (procs) as changes to it, and effects.js measures their worth.
 //   rotation  the AI writes a combat model; tooltips.js checks it against
 //             the character's tooltips and corrects what disagrees, and
 //             sim/engine.js simulates the candidate rotations and measures
@@ -30,6 +32,7 @@ import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
 import { armorName, auctionFinds, equippable, leftOut, markLighter, shapeGear } from './gear.js';
 import { baselineOf, currentKept, fitRotation, keepFromRun, runModel, shapeRotation } from './rotation.js';
+import { effectItems, fitEffects, hasUnits, matchEffects, measureEffects, modelAbilities } from './effects.js';
 import { shapeIdeas } from './discover.js';
 import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
 import { fillIds } from './item-ids.js';
@@ -219,12 +222,17 @@ const handlers = {
     }, { kind: 'talents', log })).result;
   },
 
-  async gear({ ctx, profile, system, ai, kept, ids, log }) {
+  async gear({ ctx, profile, system, ai, kept, ids, iterations, log }) {
     // The Armory's own auction house searches: items on sale now, already scored.
     const finds = auctionFinds(ctx.armory_auction_finds);
     // Measured by a simulation of this build only: another specialization's
     // or role's numbers would rank the items for that one.
     const weights = (forBuild(kept, profile) && kept.weights) || undefined;
+    // Item effects are measured on the last analysis's model of this build:
+    // without one the AI is not asked about them.
+    const items = effectItems(ctx.armory_effect_items);
+    const last = lastAnalysis(kept, profile);
+    const measuring = !!last && hasUnits(last);
     const data = {
       request: profile,
       ...pick(ctx, [...BASE, 'gear', 'emptySlots', 'professions', 'reputations', 'lockouts', 'auctionPrices', 'armory_seen']),
@@ -233,12 +241,15 @@ const handlers = {
       talents: takenTalents(ctx.armory_talents) || undefined,
       armory_weights: weights,
       armory_auction_finds: finds,
+      armory_effect_items: measuring ? items : undefined,
+      armory_model_abilities: measuring ? modelAbilities(last) : undefined,
     };
-    const plan = (await converse(ai, system('gear'), data, (raw) => {
+    const { result: plan, effects } = await converse(ai, system('gear', { hasModel: measuring }), data, (raw) => {
       const result = shapeGear(raw, { without: profile.without, finds });
       const picks = result.slots.reduce((n, s) => n + s.picks.length, 0);
-      return { result: picks || result.summary ? result : null, score: picks, retry: picks ? null : ['"slots" has no usable picks'] };
-    }, { kind: 'gear', log })).result;
+      return { result: picks || result.summary ? result : null, score: picks, effects: raw.effects, retry: picks ? null : ['"slots" has no usable picks'] };
+    }, { kind: 'gear', log });
+    const matched = measuring ? matchEffects(effects, plan, items) : [];
     // Ids checked and filled in afterwards; whatever goes wrong there, the plan stands.
     try {
       await ids(plan);
@@ -251,6 +262,9 @@ const handlers = {
     if (!weights) plan.unmeasured = true;
     // What the simulation said about weapon speed, which no weight carries.
     if (weights?.speed) plan.speed = weights.speed;
+    const measured = measuring ? measureEffects(matched, { kept: last, weights: plan.weights, iterations, log }) : { effects: [], off: last ? 'noUnit' : 'noModel' };
+    if (measured.effects.length) plan.effects = measured.effects;
+    if (items && measured.off) plan.effectsOff = measured.off;
     return plan;
   },
 
@@ -420,6 +434,7 @@ export function createArmory({ store = null, askImpl = ask, fetchImpl = globalTh
       if (kind === 'gear' && profile.without) data.asked.without = profile.without;
       if (kind === 'rotation' && profile.aoe) data.asked.aoe = true;
       if (kind === 'rotation') fitRotation(data, MAX_DATA_BYTES);
+      if (kind === 'gear') fitEffects(data, MAX_DATA_BYTES);
       if (JSON.stringify(data).length > MAX_DATA_BYTES) throw err('armoryTooBig');
       return { text: summarize(kind, data), data, model, usage };
     },

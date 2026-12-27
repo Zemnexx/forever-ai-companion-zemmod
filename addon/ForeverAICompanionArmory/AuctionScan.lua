@@ -635,6 +635,9 @@ function Scan:Score(quick)
   run.phase = quick and run.phase or "scored"
 end
 
+-- Stands for the value of an item's effects among the stats that carry a gain.
+local EFFECTS = "EFFECTS"
+
 -- Which weighted stats carry an item's gain over what is worn where it
 -- would go: the one or two that add most ({ stat, difference }), and the
 -- one it loses most when that takes away a fifth of the gain or more.
@@ -643,10 +646,15 @@ local function carriers(link, cmp, equipLoc, weights)
   if not item or not cmp.slot then return nil end
   -- What each stat of the worn items comes to, and what it is worth there: a
   -- weapon's damage counts by the hand that holds it (Items.Weight).
-  local worn, worth = {}, {}
+  local worn, worth, wornEffects = {}, {}, 0
+  local function effects(of)
+    local e = ns.Items.Effect(of, weights)
+    return e and e.value or 0
+  end
   local function add(slot)
     local wornLink = ns.Items.Equipped(slot)
     local s = wornLink and ns.Items.Stats(wornLink)
+    wornEffects = wornEffects + effects(wornLink)
     for k, v in pairs(s and s.stats or {}) do
       if type(v) == "number" then
         worn[k] = (worn[k] or 0) + v
@@ -668,6 +676,8 @@ local function carriers(link, cmp, equipLoc, weights)
       if d ~= 0 then parts[#parts + 1] = { k, d, w * has - (worth[k] or 0) } end
     end
   end
+  local d = effects(link) - wornEffects
+  if d ~= 0 then parts[#parts + 1] = { EFFECTS, d, d } end
   table.sort(parts, function(a, b)
     if a[3] ~= b[3] then return a[3] > b[3] end
     return a[1] < b[1]
@@ -845,6 +855,7 @@ end
 -- Sentences ------------------------------------------------------------------------
 
 local function statLabel(k)
+  if k == EFFECTS then return L.AHS_EFFECTS end
   if ns.Panels and ns.Panels.StatLabel then return ns.Panels.StatLabel(k) end
   return tostring(k)
 end

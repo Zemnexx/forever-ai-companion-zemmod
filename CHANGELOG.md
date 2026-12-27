@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.33.0 (addon 1.37.7)
+
+### Added: item effects get a value in the Armory's score (Armory 0.15.0)
+
+The owner asked for procs to be given a value in the item score. Until now an effect that is no plain stat (a weapon's "Chance on hit", an "Equip:" proc) counted for 0, and a comparison with such an item only said so.
+
+- **The simulator measures the value.** With a gear analysis, the AI writes each item's effect as a change to the combat model kept from the last rotation analysis (trigger, numbers, rate), and the app simulates the model with and without it on the same random numbers. The gain is put in the score's own unit and added to that item's score. The AI never gives a worth.
+- **Which items:** what is worn, the auction finds sent with the gear analysis, and the plan's own picks, 12 at most. Any other item still says its effects are not counted.
+- **What the game shows:** a valued item scores stats plus value, the "effects not counted" notes and the neutral color go away, the tooltip says "includes 31.2 for its effects (simulated, an estimate)" with what was assumed, and rows carry "effect +31.2". An item valued only in part keeps a note naming what is left.
+- **Checks in code:** an effect only counts for an item sent or picked; its ids cannot replace anything in the kept model; an effect the simulator would drop part of, or one worth more than 20% of the build's damage, is thrown away; a value is used only on an item where the addon itself sees a line the score leaves out.
+- **It needs a rotation analysis** kept for the same specialization and role. Without one nothing is asked or measured and the Gear tab says so.
+- Limits: the value is an estimate, since a proc rate no tooltip gives is the AI's; it is measured on top of the kept model, which may already hold the worn item's own proc; "Use:" effects are not valued; a weapon's effect counts the same in the off hand; values change only when the gear is analyzed again.
+- On the owner's rebuilt Retribution model, Doombringer's shadow bolt at one proc a minute measures 1.9% of damage, about 40 attack power.
+- Tested against the stand-in with scripted AI answers. No real AI has answered the new request and nothing was tried in the game.
+
 ## 2.32.0 (addon 1.37.7)
 
 ### Changed: how the Armory rates items (Armory 0.14.0)

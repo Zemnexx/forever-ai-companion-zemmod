@@ -7,7 +7,7 @@
 // what arrives from the game is only data.
 import { GAME, guideSection, playerLang } from '../prompt.js';
 import { freshnessSection, selectTopics } from '../guide.js';
-import { MODEL_SPEC } from './model-spec.js';
+import { EFFECT_SPEC, MODEL_SPEC } from './model-spec.js';
 
 const ROLE = `You are the build analyst behind the Armory, the character-build part of Forever AI Companion (an addon for World of Warcraft: Forever). The player pressed a button in the Armory's window: this is not a chat. A program reads your reply and the addon shows it in its own panels, so reply with ONE JSON object in the format given below and nothing else: no text before or after it, no markdown fences, no comments inside it.`;
 
@@ -62,6 +62,19 @@ You can search the internet. Use it to check an idea, not to find one: whether t
 const NO_SEARCH = `## No internet
 You cannot search the internet. Work from the data and the guide below, and mark as unconfirmed whatever depends on Forever content that is in neither.`;
 
+// Gear, with a combat model of this character kept: item effects as changes
+// to that model, for the simulator to measure (effects.js).
+const EFFECTS_TASK = `- "effects": the addon scores an item by its plain stats, so an effect ("Chance on hit: ...", an "Equip:" proc or a passive that is no plain stat) counts for nothing there. Describe such effects as changes to this character's combat model, and the simulator measures what each is worth: never give a worth yourself. One entry per item for every item in "armory_effect_items" (worn items and auction house finds, with "lines": the effect lines of their tooltips the score leaves out; "worn": true on what the character wears), and for any of your own picks with such an effect.
+  - "itemId" and "name": the item's, as in "armory_effect_items" or in your pick.
+  - "sim": what the effect adds to the model, as { "procs": [ PROC ], "buffs": [ BUFF ], "modifiers": [ MODIFIER ], "stats": { } }, only the parts it needs, in the format below. "modifiers" are always on; "stats" are amounts added to the character sheet's numbers (attackPower, rangedAttackPower, spellPower, healingPower, critPct, rangedCritPct, spellCritPct, hitPct, spellHitPct, hastePct). A buff needs a proc that starts it, or "initial": true. "apCoef" and "spCoef" add that share of attack power or spell power to a proc's damage: 0 for a fixed number. Nothing else is read: no abilities and no rotation.
+  - Take the numbers from the item's lines. A chance the tooltip does not give is an estimate from what is known of the original game (for a weapon's "Chance on hit", procs per minute: "ppm"); name it in "assumed", e.g. "1 proc per minute".
+  - Do not repeat a plain stat the item already lists: it is in the score. Give a worn item's effect like any other, even when the character's numbers or the model may already include it.
+  - A "Use:" effect is not measured: name it in "left", like any other effect of the item that "sim" does not carry (a stun, a defensive effect). An item with nothing for "sim" is left out of "effects".
+  - "armory_model_abilities": the model's abilities, for the "abilities" of a proc or a modifier and for "resetCooldown". A healer's model counts healing only, and takes a proc's "damage" as healing: there, a proc that deals damage goes in "left", not in "sim".
+  - Leave an item out rather than guess wildly: a gain too big for one item is thrown away.
+
+${EFFECT_SPEC}`;
+
 const TASKS = {
   talents: `## Task: the talent build
 Recommend the complete talent build for the specialization and goal in "request", as the exact order in which to spend every point.
@@ -81,7 +94,7 @@ Recommend the complete talent build for the specialization and goal in "request"
 }
 "keyTalents": up to 6, the talents that define the build. "notes": up to 5.`,
 
-  gear: `## Task: the gear plan
+  gear: (hasModel) => `## Task: the gear plan
 Recommend, slot by slot, the gear this character should go for next, for the specialization and goal in "request".
 - Start from what they wear ("gear") and own ("inventory", "bank"): an upgrade may already be in their bags.
 - Level-relevant: only items they can equip now or within the next 5 levels (give the level when it is not now), from sources they can reach: dungeons in their level range, quests, vendors, reputations, crafting (their own "professions" first), zone and world drops, the auction house. Raids only when the character is at the level cap and the raid is open on today's date. Before the cap, prefer upgrades they can realistically get soon over a far-away best in slot; at the cap, give the target for each slot.
@@ -96,7 +109,8 @@ Recommend, slot by slot, the gear this character should go for next, for the spe
 - Weapon damage in "weights": "DAMAGE_PER_SECOND" is the main hand's (and a two-hander's). When "armory_weights" has "mainHandDps", that is its measured worth: divide it by the worth of the stat you set to 1, like the others, and do not estimate it. The addon counts an off-hand weapon's damage at half of it and a ranged weapon's (bow, gun, thrown, wand) at 0, unless you give "OFF_HAND_DAMAGE_PER_SECOND" or "RANGED_DAMAGE_PER_SECOND": give them when "offHandDps" or "rangedDps" was measured, and the ranged one for any build that does real damage by shooting. Weapon speed has no weight: when "armory_weights" has "speed", mention it in the "why" of a weapon it matters for.
 - Set the weights so that one point of the build's main power stat (attack power, or spell power for a caster) is exactly 1.
 - Tanks ("role": "tank"): weigh survival first (stamina, armor, defense, dodge, parry, block) and threat second. When "armory_weights" carries "survival", use it for the defensive stats and its "perPoint" (threat) for the rest, and give "weights" that rank them that way.
-- "confidence" per pick: "high" = the item is in the character data or you read it in a Forever source; "medium" = from a Forever guide's summary or a search snippet; "low" = from your memory of WoW Classic, not confirmed for Forever.
+- "confidence" per pick: "high" = the item is in the character data or you read it in a Forever source; "medium" = from a Forever guide's summary or a search snippet; "low" = from your memory of WoW Classic, not confirmed for Forever.${hasModel ? `
+${EFFECTS_TASK}` : ''}
 
 ## Answer format
 {
@@ -111,7 +125,10 @@ Recommend, slot by slot, the gear this character should go for next, for the spe
     ] }
   ],
   "next": [ "the 3 to 5 upgrades to go for first, one short sentence each with where to get it" ],
-  "notes": [ "anything else worth knowing: an enchant, a set to keep, a reputation to start" ]
+  "notes": [ "anything else worth knowing: an enchant, a set to keep, a reputation to start" ]${hasModel ? `,
+  "effects": [ { "itemId": 12345, "name": "item name", "sim": { "procs": [ ] },
+                 "left": "optional: an effect of the item that is not in sim",
+                 "assumed": "optional, short: what was assumed that no tooltip says" } ]` : ''}
 }
 "slot" is one of: head, neck, shoulder, back, chest, wrist, hands, waist, legs, feet, finger1, finger2, trinket1, trinket2, mainHand, offHand, ranged. "notes": up to 4.`,
 
@@ -186,8 +203,8 @@ function topicQuestion(kind, context, profile) {
 
 // kind: "talents" | "gear" | "rotation" | "discover".
 // profile: the request's input (spec, goal, role, notes); hasModel: a combat
-// model of this character is in the data (discover, and rotation when it is
-// the last analysis of the same build).
+// model of this character is in the data (discover; rotation and gear when it
+// is the last analysis of the same build: gear then asks for item effects).
 export function buildArmorySystem(kind, {
   canSearch = false, guide = null, topics = null, knowledge = '', context = null, client = null, lang = null, profile = null,
   hasModel = false, now,

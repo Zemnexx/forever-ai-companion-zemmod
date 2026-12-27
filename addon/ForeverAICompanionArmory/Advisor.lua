@@ -5,7 +5,9 @@
 -- request code, picks the channel and brings the answer back. Each kind of
 -- analysis sends the parts of the character it needs:
 --   talents   the talent trees with descriptions
---   gear      what is worn and owned, the talents taken, items seen in the game
+--   gear      what is worn and owned, the talents taken, items seen in the
+--             game, what the auction searches found, and the items whose
+--             effects the app should measure
 --   rotation  the spellbook with tooltips (and their numbers as read here),
 --             combat numbers, talents, gear effects, the buffs seen on the
 --             character with their spell ids, and the game client's build
@@ -175,6 +177,13 @@ function Advisor.Finds()
   return ok and type(section) == "table" and section or nil
 end
 
+-- The worn items and finds with effects no stat weight counts, for the app to
+-- measure (Items.EffectItems), or nil; a failure there never stops a request.
+function Advisor.EffectItems(finds)
+  local ok, section = pcall(ns.Items.EffectItems, finds)
+  return ok and type(section) == "table" and section or nil
+end
+
 -- sections(e): e is what Build.Effective says of the profile that asks. The
 -- talent build itself is asked with the talents as they are.
 local REQUESTS = {
@@ -186,7 +195,10 @@ local REQUESTS = {
   gear = {
     only = with("gear", "emptySlots", "inventory", "bank", "professions", "reputations", "lockouts", "auctionPrices"), timeout = WAIT,
     -- The character's gold is in the main addon's "character" section already.
-    sections = function(e) return { talents = Advisor.Talents(e), seen = ns.Scan.Seen(), auction_finds = Advisor.Finds() } end,
+    sections = function(e)
+      local finds = Advisor.Finds()
+      return { talents = Advisor.Talents(e), seen = ns.Scan.Seen(), auction_finds = finds, effect_items = Advisor.EffectItems(finds) }
+    end,
   },
   rotation = {
     only = with("gear", "buffs", "pet"), timeout = WAIT,
@@ -313,6 +325,7 @@ function Advisor:Ask(kind)
   end
   local asking = ns.Store:Asking(kind, slot)
   if asking and asking.t == started then asking.id = id end
+  if kind == "gear" then ns.Store:Char(slot).effectsSent = #(sections.effect_items or {}) end
   refresh()
   return true
 end

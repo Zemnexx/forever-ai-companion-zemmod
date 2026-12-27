@@ -44,11 +44,12 @@ end
 -- what is being asked, the rotation's kind of fight, the gear sources left
 -- out, the buffs seen (Auras.lua), calibration (Calibrate.lua), the auction
 -- house's slot searches (AuctionScan.lua: scored with this profile's stat
--- weights), whether those show lighter armor too (lightArmor) and the
--- talents last seen in this spec (fp, Spec.lua).
+-- weights), whether those show lighter armor too (lightArmor), how many
+-- items' effects went with the last gear request (effectsSent, for /armory
+-- debug) and the talents last seen in this spec (fp, Spec.lua).
 Store.PROFILE_KEYS = {
   profile = true, results = true, asking = true, aoe = true, gearWithout = true,
-  auras = true, calib = true, ahScan = true, ahLast = true, lightArmor = true, fp = true,
+  auras = true, calib = true, ahScan = true, ahLast = true, lightArmor = true, effectsSent = true, fp = true,
 }
 -- What is kept per character besides the profiles: which one is in use
 -- (active, manual: chosen by hand), the game's spec when last read (game),
@@ -323,6 +324,14 @@ function Store:Weights()
   local gear = self:Result("gear")
   local w = gear and gear.data and gear.data.weights
   return type(w) == "table" and next(w) ~= nil and w or nil
+end
+
+-- What the app measured items' effects to be worth, from the same gear plan
+-- (a list, read by Items.EffectValue), or nil.
+function Store:Effects()
+  local gear = self:Result("gear")
+  local list = gear and gear.data and gear.data.effects
+  return type(list) == "table" and list or nil
 end
 
 -- What is being asked now, per kind and profile: { id, t, state, message }.
