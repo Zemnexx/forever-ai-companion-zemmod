@@ -16,6 +16,17 @@ At 58 in Undercity, with 11,860 rested experience, the owner's plan was empty: "
 - **To expect:** where every zone around has only a thin hub of two quests, plans run longer than before (in the stand-in, up to 165 minutes over six zones where the old rule stopped at 47), because each addition is measured against an average that sinks as the plan grows.
 - Tested against the stand-in only; fixed cases were planned before and after, and the plans of the four older cases did not change.
 
+### Changed (Armory 0.13.0): auction searches show only your heaviest armor
+
+The owner, a Paladin, got many "upgrades" from the Armory's slot searches that were not plate: a search kept everything the class can use, cloth to plate, and the gear plan's stat weights give armor little or nothing.
+
+- **In the eight armor slots a search now keeps only the heaviest armor type you can wear** (the heaviest among what you wear, what the search returned as usable, and what earlier searches found usable). Cloaks, rings, necks and trinkets are not affected.
+- **"Only my heaviest armor (Plate)"**, a checkbox on the Gear tab, on by default and kept per profile, turns it off.
+- The line under a search says what was left out ("12 lighter items left out (Cloth, Leather, Mail)"), and searches kept from before hide their lighter items at once.
+- A heavier type is not shown before you can wear it: at 39 a search shows mail, also for the next two levels.
+- Not changed: the item tooltip still shows a lighter piece's score without naming its armor type, and the gear plan's AI is not told to prefer the heaviest type.
+- Tested against the stand-in only.
+
 ### Fixed (addon 1.37.7, from the owner's plan at 59): a hand-in inside a dungeon, and a short plan with quests unused
 
 The owner's plan was 30 minutes and 23,253 XP. Half of that was the hand-in of "Operative Bijou", a quest with no objectives (so complete in the log) that is handed in inside Blackrock Spire, on the other continent: the route had no place for it and counted it at a flat 5 minutes. Four single quests were left out "while the plan is under its 45 minutes", though no hub could fill that time.

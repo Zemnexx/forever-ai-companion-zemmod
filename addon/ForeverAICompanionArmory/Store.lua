@@ -44,10 +44,11 @@ end
 -- what is being asked, the rotation's kind of fight, the gear sources left
 -- out, the buffs seen (Auras.lua), calibration (Calibrate.lua), the auction
 -- house's slot searches (AuctionScan.lua: scored with this profile's stat
--- weights) and the talents last seen in this spec (fp, Spec.lua).
+-- weights), whether those show lighter armor too (lightArmor) and the
+-- talents last seen in this spec (fp, Spec.lua).
 Store.PROFILE_KEYS = {
   profile = true, results = true, asking = true, aoe = true, gearWithout = true,
-  auras = true, calib = true, ahScan = true, ahLast = true, fp = true,
+  auras = true, calib = true, ahScan = true, ahLast = true, lightArmor = true, fp = true,
 }
 -- What is kept per character besides the profiles: which one is in use
 -- (active, manual: chosen by hand), the game's spec when last read (game),
@@ -277,6 +278,19 @@ end
 function Store:SetAoe(on)
   local c = self:Char()
   if c then c.aoe = on and true or nil end
+end
+
+-- Whether this profile's auction house searches keep to the heaviest armor
+-- the character can wear. Kept as the choice against it, so it is on for a
+-- profile that never chose.
+function Store:HeaviestArmor()
+  local c = self:Char()
+  return not (c and c.lightArmor == true)
+end
+
+function Store:SetHeaviestArmor(on)
+  local c = self:Char()
+  if c then c.lightArmor = not on and true or nil end
 end
 
 -- A result: { data, at, model, tokens, text, profile, weapon, talents }.

@@ -9,7 +9,9 @@
 --      the character's up to its own, with the game's "usable only" filter),
 --      then its further pages, up to a cap;
 --   2. the same for the next two levels, without that filter (see below);
---   3. the items found are loaded, linked and scored;
+--   3. the items found are loaded, linked and scored; in the slots with an
+--      armor type, only the heaviest type the character can wear, unless the
+--      player turned that off (see "Only the heaviest armor");
 --   4. the few items with random stats ("of the Bear") worth showing are
 --      looked up one by one, for a real listing's link and price.
 -- Every send waits until the game's throttle lets it through.
@@ -216,6 +218,71 @@ local function itemInfo(v)
   return out
 end
 
+-- Only the heaviest armor -----------------------------------------------------------
+-- A paladin can use cloth, leather, mail and plate, and the stat weights give
+-- armor little or nothing, so a slot's search came back with all four. By
+-- default (Store:HeaviestArmor) the slots with an armor type show only the
+-- heaviest one the character can wear now. Which one that is comes from the
+-- game, not from the class: what the "usable only" part of a search returned,
+-- and what the character wears.
+local ARMOR_GROUPS = { chest = true }
+for group in pairs(SIMPLE) do ARMOR_GROUPS[group] = true end
+
+-- Whether a slot's items have an armor type that matters. Not cloaks (cloth
+-- for everyone), shields, jewelry or relics.
+function Scan.IsArmor(slot)
+  return ARMOR_GROUPS[Scan.Group(slot)] == true
+end
+
+-- 1 cloth, 2 leather, 3 mail, 4 plate; nil for anything else.
+local function armorType(info)
+  local sub = info.classID == ARMOR and info.subClassID
+  return sub and sub >= CLOTH_TO_PLATE[1] and sub <= CLOTH_TO_PLATE[#CLOTH_TO_PLATE] and sub or nil
+end
+
+-- The armor type's name as the game writes it.
+function Scan.ArmorName(armor)
+  local name = safe((C_Item and C_Item.GetItemSubClassInfo) or GetItemSubClassInfo, ARMOR, armor)
+  if type(name) == "string" and name ~= "" then return name end
+  return L["ARMOR_TYPE_" .. tostring(armor)]
+end
+
+-- The heaviest armor type known to be wearable: worn now in any armor slot,
+-- or found usable by a search this profile keeps. nil when neither says.
+function Scan.KnownArmor(profile)
+  local best
+  for group in pairs(ARMOR_GROUPS) do
+    local id = ns.Items.EquippedId(group)
+    local worn = id and armorType(itemInfo(id))
+    if worn and (not best or worn > best) then best = worn end
+  end
+  local char = ns.Store:Char(profile)
+  for _, kept in pairs(char and type(char.ahScan) == "table" and char.ahScan or {}) do
+    local found = type(kept) == "table" and num(kept.armor)
+    if found and (not best or found > best) then best = found end
+  end
+  return best
+end
+
+-- The same for a search, with what its first part returned as usable.
+local function heaviestFor(run)
+  if not Scan.IsArmor(run.group) then return nil end
+  local best = Scan.KnownArmor(run.profile)
+  for _, e in ipairs(run.order) do
+    if e.part == "now" then
+      local info = itemInfo(e.id)
+      local found = info.equipLoc and run.plan.kinds[info.equipLoc] and armorType(info)
+      if found and (not best or found > best) then best = found end
+    end
+  end
+  return best
+end
+
+local function isLighter(info, heaviest)
+  local armor = armorType(info)
+  return heaviest ~= nil and armor ~= nil and armor < heaviest
+end
+
 local function keyText(key)
   return string.format("%d:%d:%d", num(key.itemID) or 0, num(key.itemSuffix) or 0, num(key.itemLevel) or 0)
 end
@@ -282,6 +349,7 @@ function Scan:Start(slot)
     profile = ns.Store:Active(), slot = slot, group = plan.group, plan = plan, parts = parts, part = 1, level = level, weights = weights,
     started = now(), at = time(), pages = { 0, 0 }, pagesRead = 0, sent = { browse = 0, more = 0, search = 0 },
     entries = {}, order = {}, throttleWaits = 0, cut = {},
+    limit = Scan.IsArmor(plan.group) and ns.Store:HeaviestArmor(),
   }
   self:SendPart()
   redraw()
@@ -428,11 +496,16 @@ end
 function Scan:Collect()
   local run = self.run
   run.phase, run.token = "load", nil
+  -- Lighter armor that will be left out is not loaded either: the items
+  -- that can be shown get the loads.
+  local heaviest = run.limit and heaviestFor(run) or nil
+  local function wanted(info)
+    return (not info.equipLoc or run.plan.kinds[info.equipLoc]) and not isLighter(info, heaviest)
+  end
   local asked = 0
   for _, e in ipairs(run.order) do
     local info = itemInfo(e.id)
-    local fits = not info.equipLoc or run.plan.kinds[info.equipLoc]
-    if fits and not info.loaded and asked < MAX_LOAD and RequestLoad then
+    if wanted(info) and not info.loaded and asked < MAX_LOAD and RequestLoad then
       pcall(RequestLoad, e.id)
       asked = asked + 1
     end
@@ -443,7 +516,7 @@ function Scan:Collect()
     local waiting = false
     for _, e in ipairs(run.order) do
       local info = itemInfo(e.id)
-      if (not info.equipLoc or run.plan.kinds[info.equipLoc]) and not info.loaded then waiting = true break end
+      if wanted(info) and not info.loaded then waiting = true break end
     end
     tries = tries + 1
     if waiting and tries <= LOAD_TRIES then return later(RETRY, check) end
@@ -474,7 +547,7 @@ local function linkFor(e)
 end
 
 local function blankStats()
-  return { dropped = {}, notScored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
+  return { dropped = {}, lighter = {}, notScored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
 end
 
 -- Scores every item read that fits the slot and the level. quick: the scan
@@ -508,6 +581,13 @@ function Scan:Score(quick)
     local info = id and itemInfo(id)
     if info and info.classID and info.subClassID then usable[info.classID .. ":" .. info.subClassID] = true end
   end
+  -- The heaviest armor type: the only one kept when the player wants that,
+  -- in both parts. It counts as a usable kind for the next levels even when
+  -- only another slot showed it can be worn. A type the character cannot wear
+  -- yet (plate at 39) stays out of the next levels, as above.
+  run.armor = heaviestFor(run)
+  local heaviest = run.limit and run.armor or nil
+  if heaviest then usable[ARMOR .. ":" .. heaviest] = true end
   local results = {}
   for _, e in ipairs(fit) do
     local info = e.info
@@ -517,6 +597,10 @@ function Scan:Score(quick)
       -- Outside what was asked for: the game's level filter may not be on
       -- the required level on this client.
       count(stats.dropped, "level")
+    elseif isLighter(info, heaviest) then
+      e.lighter = true
+      count(stats.dropped, "lighter")
+      count(stats.lighter, armorType(info))
     elseif e.part == "soon" and not (kind and usable[kind]) then
       count(stats.dropped, "kind")
     else
@@ -837,11 +921,60 @@ function Scan.SoonSentence(r, biggest, money)
 end
 
 -- One line when nothing found beats what is worn.
-function Scan.NothingText(list)
+-- armor: the armor type searched for, when lighter items were left out.
+function Scan.NothingText(list, armor)
   if list.behind then
     return string.format(L.AHS_NOTHING_BETTER, list.found, tostring(list.behind.name or "?"), Util.fmt(math.abs(list.behind.gain), 1))
   end
+  if armor then return string.format(L.AHS_NOTHING_FOUND_ARMOR, Scan.ArmorName(armor)) end
   return L.AHS_NOTHING_FOUND
+end
+
+-- What a kept search shows under the player's choice now, and how many of
+-- its items that hides: a search made with every armor type (or before the
+-- choice existed) is held to the same rule when it is shown. exclude: item
+-- ids not counted as hidden (the AI's own picks, shown on their own rows).
+function Scan.Shown(kept, slot, exclude)
+  local results = type(kept) == "table" and type(kept.results) == "table" and kept.results or {}
+  local heaviest = Scan.IsArmor(slot) and ns.Store:HeaviestArmor() and Scan.KnownArmor() or nil
+  if not heaviest then return results, 0 end
+  local out, hidden = {}, 0
+  for _, r in ipairs(results) do
+    if not isLighter(itemInfo(r.id), heaviest) then
+      out[#out + 1] = r
+    elseif not (exclude and exclude[r.id]) then
+      hidden = hidden + 1
+    end
+  end
+  return out, hidden
+end
+
+-- How many lighter items a kept search left out, and their types by name.
+local function leftOut(kept)
+  local n, names = 0, {}
+  local lighter = type(kept.lighter) == "table" and kept.lighter or {}
+  for _, armor in ipairs(CLOTH_TO_PLATE) do
+    local some = num(lighter[armor]) or 0
+    if some > 0 then n, names[#names + 1] = n + some, Scan.ArmorName(armor) end
+  end
+  return n, table.concat(names, ", ")
+end
+
+-- The line that says lighter armor is missing from what a kept search shows,
+-- or nil. hidden: from Scan.Shown.
+function Scan.ArmorNote(kept, hidden)
+  if hidden > 0 then
+    return string.format(hidden == 1 and L.AHS_LIGHTER_HIDDEN_ONE or L.AHS_LIGHTER_HIDDEN, hidden, Scan.ArmorName(Scan.KnownArmor()))
+  end
+  local n, names = leftOut(kept)
+  if n == 0 then return nil end
+  local key = ns.Store:HeaviestArmor() and "AHS_LIGHTER_LEFT" or "AHS_LIGHTER_WAS"
+  return string.format(L[key .. (n == 1 and "_ONE" or "")], n, names)
+end
+
+-- The armor type to name when a kept search found nothing, or nil.
+function Scan.SearchedArmor(kept)
+  return leftOut(kept) > 0 and num(kept.armor) or nil
 end
 
 -- The items with random stats worth a look of their own: those with a guessed
@@ -962,6 +1095,7 @@ function Scan:Finish(reason)
     sent = run.sent, pages = run.pages, caps = { PAGES_NOW, PAGES_SOON }, cut = run.cut, read = #run.order,
     forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, suffix = stats.suffix,
     scored = run.results and #run.results or 0, throttleWaits = run.throttleWaits, noPaging = run.noPaging,
+    armor = run.armor, limit = run.limit or nil,
     levels = {},
   }
   for i, part in ipairs(run.parts) do record.levels[i] = { part.minLevel, part.maxLevel } end
@@ -1012,10 +1146,15 @@ function Scan:Save(run, record)
   for _, r in ipairs(run.results) do
     if picks[r.id] and r.price and (not prices[r.id] or r.price < prices[r.id]) then prices[r.id] = r.price end
   end
+  -- An AI pick of a lighter type is not among the results, but was read.
+  for _, e in ipairs(run.order) do
+    if e.lighter and picks[e.id] and e.price and (not prices[e.id] or e.price < prices[e.id]) then prices[e.id] = e.price end
+  end
   record.worth, record.picks, record.soonPicks = list.worth, #list.picks, #list.soon
   char.ahScan = char.ahScan or {}
   char.ahScan[run.group] = { at = run.at, level = run.level, results = keep, prices = prices, scored = #run.results,
-    found = list.found, cut = next(run.cut) and true or nil, ended = run.ended ~= "done" and run.ended or nil }
+    found = list.found, cut = next(run.cut) and true or nil, ended = run.ended ~= "done" and run.ended or nil,
+    armor = run.armor, lighter = next(run.stats.lighter) and run.stats.lighter or nil }
   return #keep
 end
 
@@ -1052,8 +1191,9 @@ end
 -- What the slot searches found, for the next gear analysis
 -- (armory_auction_finds): per slot group searched within the last day, when
 -- (hours ago), the character's level then, and the picks as the tab shows
--- them, with their roles. The AI's own picks of the last plan are not left
--- out here as they are in the tab: the next plan may not have them.
+-- them (lighter armor left out by the same choice), with their roles. The
+-- AI's own picks of the last plan are not left out here as they are in the
+-- tab: the next plan may not have them.
 -- Bounds: 15 groups (all there are), 7 budget picks and 2 for the next
 -- levels each, names cut to 80 characters: about 135 items at most.
 local ROLE_NAMES = { cheapest = "cheapest", value = "value", biggest = "biggest" }
@@ -1069,7 +1209,7 @@ function Scan.Finds()
     local kept = all[group]
     local age = type(kept) == "table" and (time() - (tonumber(kept.at) or 0)) / 3600
     if age and age >= 0 and age * 3600 <= OLD then
-      local list = Scan.Picks(kept.results)
+      local list = Scan.Picks((Scan.Shown(kept, group)))
       local picks = {}
       local function item(r, role)
         return { itemId = r.id, name = type(r.name) == "string" and r.name:sub(1, 80) or nil, reqLevel = num(r.req), price = num(r.price),
@@ -1162,7 +1302,8 @@ Scan.EVENTS = { "AUCTION_HOUSE_CLOSED", "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", 
 
 local NOT_SCORED = { notLoaded = "not loaded by the game", noStats = "no stats from the game", noWeights = "nothing the weights count",
   twoHand = "off hand while a two-hander is worn" }
-local DROPPED = { slot = "other slot", unknown = "kind unreadable", quality = "below uncommon", level = "level outside the range", kind = "kind not usable" }
+local DROPPED = { slot = "other slot", unknown = "kind unreadable", quality = "below uncommon", level = "level outside the range", kind = "kind not usable",
+  lighter = "lighter armor" }
 
 local function counts(t, names)
   local parts = {}
@@ -1202,6 +1343,9 @@ function Scan.Diagnose()
     r.scored or 0, total(r.notScored), counts(r.notScored, NOT_SCORED),
     s.total or 0, s.sample or 0, s.built or 0, s.confirmed or 0, s.differ or 0, s.unconfirmed or 0,
     r.throttleWaits or 0, r.worth or 0, r.picks or 0, r.soonPicks or 0, r.kept and tostring(r.kept) or "nothing (the results before stay)")
+  if r.armor then
+    line = line .. string.format("; heaviest armor %s (%s)", tostring(Scan.ArmorName(r.armor)), r.limit and "only that kept" or "every type kept")
+  end
   if r.noPaging then line = line .. "; this client gives one page only (no HasFullBrowseResults or RequestMoreBrowseResults)" end
   return line
 end

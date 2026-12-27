@@ -388,7 +388,10 @@ local function scanBlocks(blocks, slot, weights)
       end
     end
   end
-  local list = Scan.Picks(kept.results, exclude)
+  local results, hidden = Scan.Shown(kept, slot, exclude)
+  local note = Scan.ArmorNote(kept, hidden)
+  if note then add(blocks, { t = "p", text = note, color = "muted" }) end
+  local list = Scan.Picks(results, exclude)
   list.found = kept.found or list.found
   local money = Util.num(Util.safe(GetMoney))
   local below
@@ -400,9 +403,10 @@ local function scanBlocks(blocks, slot, weights)
     add(blocks, scanRow(p.r, label, Scan.Sentence(p.r, below, money)))
     below = p.r
   end
-  if #list.picks == 0 then
+  -- With every upgrade hidden, the line above says it: nothing was looked for in vain.
+  if #list.picks == 0 and (hidden == 0 or list.behind) then
     -- The kept results hold the best item found when none beats what is worn.
-    add(blocks, { t = "p", text = Scan.NothingText(list), color = "muted" })
+    add(blocks, { t = "p", text = Scan.NothingText(list, Scan.SearchedArmor(kept)), color = "muted" })
   end
   local biggest = list.picks[#list.picks] and list.picks[#list.picks].r
   for _, r in ipairs(list.soon) do

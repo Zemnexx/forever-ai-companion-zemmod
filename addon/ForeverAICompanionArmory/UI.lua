@@ -468,6 +468,30 @@ function UI:Build()
   sources:Hide()
   self.sources = sources
 
+  -- Under it, the choice for the auction house's slot searches. Its label
+  -- names the armor type, which is only known once the game is read (Refresh).
+  local armorRow = CreateFrame("Frame", nil, page)
+  armorRow:SetPoint("TOPLEFT", PAD, -88)
+  armorRow:SetSize(bw, 24)
+  local at = text(armorRow, "GameFontHighlightSmall")
+  at:SetPoint("LEFT", 0, 0)
+  at:SetJustifyV("MIDDLE")
+  at:SetText(L.AHS_ARMOR_ROW)
+  color(at, "muted")
+  local armor = CreateFrame("CheckButton", nil, armorRow, "UICheckButtonTemplate")
+  armor:SetSize(24, 24)
+  armor:SetPoint("LEFT", (at:GetStringWidth() or 80) + 8, 0)
+  armor.label = text(armor, "GameFontHighlightSmall")
+  armor.label:SetPoint("LEFT", armor, "RIGHT", 1, 0)
+  armor.label:SetJustifyV("MIDDLE")
+  armor:SetScript("OnClick", function(self)
+    ns.Store:SetHeaviestArmor(self:GetChecked() and true or false)
+    UI:Refresh()
+  end)
+  hint(armor, L.AHS_ARMOR, L.AHS_ARMOR_TIP)
+  armorRow:Hide()
+  self.armorRow, self.armorCheck = armorRow, armor
+
   -- The rotation tab's own row, in the same place: one enemy or several.
   local aoeRow = CreateFrame("Frame", nil, page)
   aoeRow:SetPoint("TOPLEFT", PAD, -64)
@@ -595,6 +619,16 @@ function UI:OnSizeChanged()
   if not self.sizing then self:Layout() end
 end
 
+-- The auction house row's box: ticked or not, and the armor type by name.
+function UI:RefreshArmor()
+  local c = self.armorCheck
+  c:SetChecked(ns.Store:HeaviestArmor())
+  local ok, armor = pcall(ns.AuctionScan.KnownArmor)
+  c.label:SetText(ok and armor and string.format(L.AHS_ARMOR_NAMED, ns.AuctionScan.ArmorName(armor)) or L.AHS_ARMOR)
+  -- The name is part of the checkbox: a click on it ticks it too.
+  if c.SetHitRectInsets then c:SetHitRectInsets(0, -(c.label:GetStringWidth() or 160), 0, 0) end
+end
+
 -- Everything whose width comes from the window's, and the open tab drawn
 -- again at that width.
 function UI:Layout()
@@ -605,6 +639,7 @@ function UI:Layout()
   self.bodyWidth = bw
   self.status:SetWidth(bw - 150)
   self.sources:SetWidth(bw)
+  self.armorRow:SetWidth(bw)
   self.aoeRow:SetWidth(bw)
   self.body:SetWidth(bw)
   self.profileChild:SetWidth(bw)
@@ -1261,21 +1296,26 @@ function UI:Refresh()
     self.analyze:Hide()
     self.scroll:Hide()
     self.sources:Hide()
+    self.armorRow:Hide()
     self.aoeRow:Hide()
     self.profile:Show()
     self:RefreshProfile()
   else
     self.profile:Hide()
-    -- The gear tab has its row of sources between the status and the plan,
-    -- the rotation tab its choice of one enemy or several.
+    -- The gear tab has its row of sources and the one for the auction house
+    -- between the status and the plan, the rotation tab its choice of one
+    -- enemy or several.
     local gear, rotation = tab == "gear", tab == "rotation"
-    self.scroll:SetPoint("TOPLEFT", PAD, (gear or rotation) and -94 or -64)
+    self.scroll:SetPoint("TOPLEFT", PAD, gear and -118 or rotation and -94 or -64)
     if gear then
       local on = ns.Store:GearSources()
       for source, c in pairs(self.sourceChecks) do c:SetChecked(on[source] and true or false) end
       self.sources:Show()
+      self:RefreshArmor()
+      self.armorRow:Show()
     else
       self.sources:Hide()
+      self.armorRow:Hide()
     end
     if rotation then
       self.aoeCheck:SetChecked(ns.Store:Aoe())
