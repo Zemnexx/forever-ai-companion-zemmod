@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.33.1 (addon 1.37.7)
+
+### Fixed: a gear plan names the item needed first (Armory 0.15.1)
+
+The owner's plan recommended Soulforge pieces and never said that each comes from handing in the matching Lightforge piece, three of which were cheap at the auction house. The quest that takes Lightforge Bracers was in the quest log, which a gear request did not send.
+
+- **The AI is told to name the first step.** A pick that comes from handing in, upgrading or exchanging another item says which item is needed and how to get it, and that it may be on the auction house when it can be traded. When that item beats what is worn, it is a pick of its own.
+- **Quest rewards go with a gear request:** the quests in the log that reward something to wear, with their objectives and progress, so the plan knows which upgrades are already under way and what is still missing. Not sent when quests are left out of the plan.
+- A gear request grows by about 11 to 12 KB with a full quest log; in the largest case measured on the stand-in it stays about 15 KB under the limit. Over the limit, the bank is dropped before the quest rewards.
+- Not covered: the Armory's auction searches still rank by score and do not flag an item needed for a hand-in.
+- Tested on the stand-in with scripted answers; no real AI has answered the new request.
+
 ## 2.33.0 (addon 1.37.7)
 
 ### Added: item effects get a value in the Armory's score (Armory 0.15.0)

@@ -6,8 +6,9 @@
 -- analysis sends the parts of the character it needs:
 --   talents   the talent trees with descriptions
 --   gear      what is worn and owned, the talents taken, items seen in the
---             game, what the auction searches found, and the items whose
---             effects the app should measure
+--             game, what the auction searches found, the items whose effects
+--             the app should measure, and the quest log (the app keeps the
+--             quests that give something to wear)
 --   rotation  the spellbook with tooltips (and their numbers as read here),
 --             combat numbers, talents, gear effects, the buffs seen on the
 --             character with their spell ids, and the game client's build
@@ -193,7 +194,7 @@ local REQUESTS = {
     needs = "talents",
   },
   gear = {
-    only = with("gear", "emptySlots", "inventory", "bank", "professions", "reputations", "lockouts", "auctionPrices"), timeout = WAIT,
+    only = with("gear", "emptySlots", "inventory", "bank", "professions", "reputations", "lockouts", "auctionPrices", "quests"), timeout = WAIT,
     -- The character's gold is in the main addon's "character" section already.
     sections = function(e)
       local finds = Advisor.Finds()

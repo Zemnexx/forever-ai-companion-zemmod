@@ -30,7 +30,7 @@ import { playerLang } from '../prompt.js';
 import { buildArmoryMessage, buildArmorySystem, repairMessage } from './prompts.js';
 import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
-import { armorName, auctionFinds, equippable, leftOut, markLighter, shapeGear } from './gear.js';
+import { armorName, auctionFinds, equippable, leftOut, markLighter, questGear, questRewards, shapeGear } from './gear.js';
 import { baselineOf, currentKept, fitRotation, keepFromRun, runModel, shapeRotation } from './rotation.js';
 import { effectItems, fitEffects, hasUnits, matchEffects, measureEffects, modelAbilities } from './effects.js';
 import { shapeIdeas } from './discover.js';
@@ -239,6 +239,7 @@ const handlers = {
       inventory: equippable(ctx.inventory),
       bank: ctx.bank?.items ? { seenAt: ctx.bank.seenAt, items: equippable(ctx.bank.items) } : undefined,
       talents: takenTalents(ctx.armory_talents) || undefined,
+      quest_rewards: profile.without?.includes('quest') ? undefined : questGear(ctx.quests),
       armory_weights: weights,
       armory_auction_finds: finds,
       armory_effect_items: measuring ? items : undefined,
@@ -257,7 +258,7 @@ const handlers = {
       // Picks keep whatever ids they had.
     }
     // With the ids in: the game's own type of an item it described counts first.
-    markLighter(plan, { armor: profile.armor, items: [ctx.gear, ctx.inventory, ctx.bank?.items, ctx.armory_seen].flatMap(list) });
+    markLighter(plan, { armor: profile.armor, items: [ctx.gear, ctx.inventory, ctx.bank?.items, ctx.armory_seen, questRewards(ctx.quests)].flatMap(list) });
     // No simulation of this build: the tab says the weights are the AI's own.
     if (!weights) plan.unmeasured = true;
     // What the simulation said about weapon speed, which no weight carries.

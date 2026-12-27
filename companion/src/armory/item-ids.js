@@ -9,6 +9,7 @@
 // check that gets no answer keeps the id (the game checks every id again),
 // and a lookup that fails only leaves picks without an id.
 import { extractJson, list, num } from './json.js';
+import { questRewards } from './gear.js';
 import { buildIdLookupMessage, buildIdLookupSystem } from './prompts.js';
 
 const TOOLTIP_URL = 'https://nether.wowhead.com/forever/tooltip/item/';
@@ -95,6 +96,7 @@ function knownIds(ctx) {
   add(ctx?.inventory);
   add(ctx?.bank?.items);
   add(ctx?.armory_seen);
+  add(questRewards(ctx?.quests));
   // Items the Armory found at the auction house: their ids came from the game.
   for (const g of list(ctx?.armory_auction_finds)) add(g?.picks);
   return known;

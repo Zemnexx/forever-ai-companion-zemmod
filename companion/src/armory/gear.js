@@ -2,7 +2,7 @@
 // module keeps only what the addon can show and check. Items go back with
 // their id when the AI is sure of one, and the addon verifies every id
 // against the game before it shows a link or scores the item.
-import { num, str, text, texts, list } from './json.js';
+import { num, str, strings, text, texts, list } from './json.js';
 
 export const SLOTS = [
   'head', 'neck', 'shoulder', 'back', 'chest', 'wrist', 'hands', 'waist', 'legs', 'feet',
@@ -114,6 +114,60 @@ export function auctionFinds(raw) {
     }
     if (picks.length) out.push({ slot, ageHours: Math.round(age * 10) / 10, level: findCount(g.level, 100), picks });
     if (out.length >= MAX_FIND_GROUPS) break;
+  }
+  return out.length ? out : undefined;
+}
+
+// Every reward of the quests in the character's log, as the game gave them.
+export function questRewards(quests) {
+  return list(quests).flatMap((q) => [...list(q?.rewardItems), ...list(q?.rewardChoices)]);
+}
+
+// The quests in the log that give something to wear (the main addon's
+// "quests" section), checked and bounded like any input. Bags, shirts and
+// the like have an equipSlot too, but no place in a gear plan.
+const NOT_GEAR = /^INVTYPE_(BAG|QUIVER|AMMO|BODY|TABARD|NON_EQUIP.*)$/;
+const MAX_QUESTS = 12;
+const MAX_REWARDS = 6;
+const MAX_STATS = 16;
+function cleanStats(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const stats = Object.entries(raw).filter(([k, v]) => k.length <= 60 && num(v) !== null).slice(0, MAX_STATS);
+  return stats.length ? Object.fromEntries(stats.map(([k, v]) => [k, num(v)])) : undefined;
+}
+function cleanReward(raw) {
+  const name = str(raw?.name, 100);
+  const equipSlot = str(raw?.equipSlot, 40);
+  if (!name || !equipSlot || NOT_GEAR.test(equipSlot)) return null;
+  const id = num(raw.itemId);
+  const effects = strings(raw.effects, { max: 4, len: 200 });
+  return {
+    itemId: Number.isInteger(id) && id > 0 && id < 10000000 ? id : undefined,
+    name, equipSlot, type: str(raw.type, 40) || undefined, itemLevel: findCount(raw.itemLevel, 1000),
+    stats: cleanStats(raw.stats), effects: effects.length ? effects : undefined,
+  };
+}
+export function questGear(quests) {
+  const out = [];
+  for (const q of list(quests)) {
+    const title = str(q?.title, 100);
+    if (!title) continue;
+    const given = list(q.rewardItems).map(cleanReward).filter(Boolean);
+    const choices = list(q.rewardChoices).map(cleanReward).filter(Boolean);
+    if (!given.length && !choices.length) continue;
+    // Next to a choice, what the quest gives in any case is marked.
+    if (choices.length) for (const it of given) it.always = true;
+    const id = num(q.id);
+    const objectives = strings(q.objectives, { max: 6, len: 120 });
+    out.push({
+      id: Number.isInteger(id) && id > 0 ? id : undefined,
+      title, level: findCount(q.level, 100), tag: str(q.tag, 40) || undefined,
+      complete: q.complete === true || undefined,
+      objectives: objectives.length ? objectives : undefined,
+      rewards: [...given, ...choices].slice(0, MAX_REWARDS),
+      choice: choices.length > 0 || undefined,
+    });
+    if (out.length >= MAX_QUESTS) break;
   }
   return out.length ? out : undefined;
 }
