@@ -83,14 +83,14 @@ test('what a quest asks for: escorts left out and counted; a place to explore pl
   // A place to explore: its specialFlags 2 let through; placed there, about EXPLORE_MIN of work,
   // valued at half the level's estimate (exploration's first guess): 1,895 x 0.5.
   assert.deepEqual(en.explore, [true, true, true]);
-  assert.deepEqual(en.place, [56, 50, 2, 950, true]);
+  assert.deepEqual(en.place, [56, 50, 2, 1225, true]);
   assert.deepEqual(en.event, [false], 'an event with no place: left out by its flags');
   assert.deepEqual(en.spot, [true, true, true]);
   assert.deepEqual(en.spotAt, [54, 52]);
   // The 1.31.0 regression: an empty objectives table is a delivery too (pick-up and hand-in),
   // valued at a fifth of the estimate (deliveries' first guess): 1,895 x 0.2.
   assert.deepEqual(en.report, [true, false, true]);
-  assert.deepEqual(en.hand, [true, 'Runner', 58, 50, 380]);
+  assert.deepEqual(en.hand, [true, 'Runner', 58, 50, 490]);
   assert.deepEqual(en.word, [true, true], 'objectives missing: a delivery, as before');
   assert.deepEqual(en.back, [false], 'handed back to its giver with nothing to do: no place for its work');
   assert.equal(en.noPlace, 1);
@@ -154,7 +154,7 @@ test('real experience: learned at the turn-in, in the quest window and from the 
   assert.deepEqual(out.log, [1900, 30, 30, 'kill']);
   assert.deepEqual(out.p4002, [2222, false, 'learned']);
   assert.deepEqual(out.rescaled, [1333, 'rescaled']);
-  assert.deepEqual(out.none, [1895, 'estimate'], 'never seen: the level\'s estimate (a kill quest: x1 to start)');
+  assert.deepEqual(out.none, [2450, 'estimate'], 'never seen: the level\'s estimate (a kill quest: x1 to start)');
   assert.deepEqual(out.other, [[2222, 30, 30, 'kill'], true]);
   assert.equal(out.otherP, 2222);
   assert.equal(out.zero, false);
@@ -172,7 +172,7 @@ test('quests never seen: a factor per kind (deliveries 0.2, exploration 0.5, oth
     a.two = value(4006)
     -- A third: the median, 0.5, for every kill quest never seen.
     QH.NoteXp(4003, 1000, 30)
-    a.three = { value(4006), math.abs(R.XpFactors().kill.factor - 950 / 1895) < 1e-9 }
+    a.three = { value(4006), math.abs(R.XpFactors().kill.factor - 950 / 2450) < 1e-9 }
     a.text = R.QuestXpText()
     -- Ten times the estimate: within XP_FACTOR_MAX.
     for id = 4001, 4003 do QH.NoteXp(id, 30000, 30) end
@@ -184,13 +184,13 @@ test('quests never seen: a factor per kind (deliveries 0.2, exploration 0.5, oth
     -- In /ia datos.
     a.diag = ns.Route:Diagnostics().questXp
     RESULT = ns.Json.Encode(a)`, {}, CAMP + XP);
-  assert.equal(out.start.delivery, 380, 'a delivery: 1,895 x 0.2');
-  assert.equal(out.start.kill, 1895);
+  assert.equal(out.start.delivery, 490, 'a delivery: 2,450 x 0.2');
+  assert.equal(out.start.kill, 2450);
   assert.equal(out.start.text, '0 learned (account); factors: delivery 0.20 (start), explore 0.50 (start), kill 1.00 (start), collect 1.00 (start), use 1.00 (start), forever 1.00 (start), escort 1.00 (start)');
-  assert.equal(out.two, 1895);
+  assert.equal(out.two, 2450);
   assert.equal(out.three[0], 950);
-  assert.equal(out.three[1], true, 'the median of 950, 950 and 1,000 over 1,895');
-  assert.match(out.text, /^3 learned \(account\); factors: delivery 0\.20 \(start\), explore 0\.50 \(start\), kill 0\.50 \(from 3\),/);
+  assert.equal(out.three[1], true, 'the median of 950, 950 and 1,000 over 2,450');
+  assert.match(out.text, /^3 learned \(account\); factors: delivery 0\.20 \(start\), explore 0\.50 \(start\), kill 0\.39 \(from 3\),/);
   assert.equal(out.high, 2);
   assert.deepEqual(out.kept, [false, true, true, true]);
   assert.match(out.diag, /^3 learned \(account\); factors: /);
@@ -225,7 +225,7 @@ test('quest experience records: the one seen nearest full experience is kept (th
   assert.deepEqual(out.alt, [false, [2000, 30, '71427']]);
   assert.deepEqual(out.full, [true, [2100, 33, '71427']]);
   assert.deepEqual(out.one, [false, [2100, 33, '71427']]);
-  assert.deepEqual(out.far, [1895, 'estimate']);
+  assert.deepEqual(out.far, [2450, 'estimate']);
   assert.deepEqual(out.near, [2000, 'rescaled'], '1,200 at 60% (2 past), 2,000 in full');
   // 4001 (2,100), 4003 (1,200 at 40: 2 past), 4004 to 4006 (950): 4002 (3 past) left out.
   assert.equal(out.factors.n, 5);

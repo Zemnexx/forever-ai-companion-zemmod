@@ -1254,6 +1254,7 @@ The stops are already chosen: the quests worth the most experience per minute fr
 - Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon". A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it.
 - "elite": true: an elite or group quest ${ELITE_PLAIN_BELOW} or more levels below the character, planned like any other by the player's option. It can be done alone, but its creatures may hit harder and take longer: never call it easy or quick.
 - A stop with "lastChance": true is a quest that loses its value at the character's next level (it turns green or grey, or the game stops offering it): keep it in the order, before the character levels.
+- A pick-up with "xpNeededBefore" goes only after stops that give at least that much experience ("xp" handed in, "killXp"), or leave its quest out whole.
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.
 - For a long leg, prefer a flight between two known flight points: a "fly" step with their ids. Only flight points in "flights".

@@ -1079,7 +1079,12 @@ end
 -- number for yet: XP_BASE x (20 x level + 2 x level^2). On the owner's client
 -- (/ia datos, GetQuestLogRewardXP) eleven ordinary quests of levels 43 to 50
 -- at full experience gave 0.78 to 0.79 of 20 x level + 2 x level^2 (43:
--- 3,600; 45: 3,900; 48: 4,400; 50: 4,700).
+-- 3,600; 45: 3,900; 48: 4,400; 50: 4,700). QuestieDB's numbers follow that
+-- from level 40 to 60, but give far more below: the lower the level, the
+-- more (four times as much at level 3). XP_LOW: what an ordinary quest of
+-- each level under 40 gives, read from them (the number most quests of a
+-- level give in full; deliveries and short errands are its lesser ones, the
+-- factor of their kind: XP_KIND_START).
 -- Reduced by how many levels below the character it is past the game's
 -- trivial range (QuestHelp.TrivialRange), not by grey: at level 48 with a
 -- range of 5, level 42 (1 past) gave 80% (2,750), 40, 39 and 38 (3 to 5
@@ -1087,6 +1092,8 @@ end
 -- past 60% (between the two), 3 or more 50%. Nothing is known about quests
 -- more than 10 levels below.
 Route.XP_BASE = 0.79
+Route.XP_LOW = { 40, 170, 250, 355, 450, 540, 630, 700, 780, 840, 880, 910, 940, 980, 1050, 1150, 1250, 1350, 1450, 1550, 1650, 1750, 1850,
+  1950, 2000, 2100, 2200, 2300, 2350, 2450, 2500, 2550, 2650, 2700, 2750, 2800, 2850, 2900, 3000 }
 Route.XP_PAST_TRIVIAL = { 0.8, 0.6, 0.5 }
 
 -- The share of a quest's experience the game gives a character of level
@@ -1105,7 +1112,7 @@ function Route.EstimateXp(questLevel, playerLevel)
   local l = num(questLevel)
   if not l or l < 1 then return nil end
   local p = num(playerLevel) or num(safe(UnitLevel, "player")) or l
-  local xp = (20 * l + 2 * l * l) * Route.XP_BASE * xpShare(l, p)
+  local xp = (Route.XP_LOW[floor(l)] or (20 * l + 2 * l * l) * Route.XP_BASE) * xpShare(l, p)
   return floor(xp / 5 + 0.5) * 5
 end
 
@@ -1189,8 +1196,9 @@ end
 
 -- What quest id of level qlevel is worth to a character of plevel: the
 -- experience, and how it was found ("learned": the game's own number for
--- this level; "rescaled": seen at another level; "estimate": the level's,
--- times its kind's factor). factors: Route.XpFactors() (worked out once by
+-- this level; "rescaled": seen at another level; "questiedb": QuestieDB's
+-- number (QuestHelp.QuestieXp), reduced for the character's level by the same
+-- shares; "estimate": the level's, times its kind's factor). factors: Route.XpFactors() (worked out once by
 -- the caller). nil when nothing is known.
 function Route.QuestXp(id, qlevel, plevel, factors)
   local QH = ns.QuestHelp
@@ -1201,6 +1209,12 @@ function Route.QuestXp(id, qlevel, plevel, factors)
     local ql = num(rec.qlevel) or num(qlevel)
     local xp = Route.RescaleXp(rec.xp, ql, rec.level, plevel)
     return xp, xp == rec.xp and rec.level == plevel and "learned" or "rescaled"
+  end
+  local qdb, qdbLevel
+  if QH and QH.QuestieXp then qdb, qdbLevel = QH.QuestieXp(id) end
+  if qdb then
+    local ql = num(qlevel)
+    return floor(qdb * xpShare(ql and ql > 0 and ql or qdbLevel, plevel or qdbLevel) + 0.5), "questiedb"
   end
   local est = Route.EstimateXp(qlevel, plevel)
   if not est then return nil end
@@ -1233,7 +1247,8 @@ function Route.QuestXpText(factors)
       parts[#parts + 1] = string.format("%s %.2f (start%s)", kind, Route.XpFactor(kind), known > 0 and string.format(", %d known", known) or "")
     end
   end
-  return string.format("%d learned (account); factors: %s", n, table.concat(parts, ", "))
+  local known = QH and QH.QuestieXpKnown and QH.QuestieXpKnown() or 0
+  return string.format("%d learned (account); factors: %s", n, table.concat(parts, ", ")) .. (known > 0 and "; QuestieDB has " .. known or "")
 end
 
 -- "40 from the game (account), 3 elite or group; left out of this plan:
@@ -1347,6 +1362,147 @@ local function continentZoneNames(cont)
 end
 
 Route.ZoneNames = continentZoneNames
+
+-- The level limit on a low-level plan --------------------------------------------------
+-- Levels come in minutes at the start, so below LEVEL_GATE_BELOW the limit is
+-- judged at the level the character will have when the plan reaches the
+-- quest giver, not at the level the plan is made at; and so is the level a
+-- quest requires. A quest to pick up above the limit now (s.limitLevel: the
+-- level it is within it at, its own less the limit), or that requires a
+-- level the character doesn't have yet (s.reqLevel: LEVEL_GATE_AHEAD above at
+-- most), and never one red now (QuestHelp's rules, as for any other), is a
+-- candidate with s.atLevel, the higher of the two, on all its stops: its difficulty and its kills are worked out for that
+-- level. Its pick-up only ever comes after enough experience: that of the
+-- steps before it (the creatures an objective kills, doubled as far as the
+-- rested pool goes, and a quest's reward at its hand-in, as the plan counts
+-- them: Route.Earned) on top of what the character has. Every order keeps
+-- to it: the fill (insertUnit), its reordering, the last plan's order kept,
+-- the local order (a re-sort's too), and any order given as stops, the AI's
+-- (Route.GateOrder, in stepsFor and Route.CheckAnswer). One that can't be
+-- kept to goes, whole. Only quests of no kind (an elite or dungeon quest has
+-- its own rule), never one in the log, and nothing with no limit set.
+-- While the plan is played (s.held: a kept plan's) GATE_SLACK of a level's
+-- experience may be missing for the limit, the player's wish, so a few kills
+-- less than reckoned change nothing. For the required level, the game's
+-- rule, nothing may: it is planned with REQ_MARGIN of a level's experience
+-- to spare, and the level itself has to be there. A kept plan's quest that
+-- only waits for that, with nothing left in the route that gives it, stays
+-- as its last work (s.waitLevel) rather than go: the character levels on
+-- the way.
+Route.LEVEL_GATE_BELOW = 20
+Route.LEVEL_GATE_AHEAD = 4
+Route.GATE_SLACK = 0.1
+Route.REQ_MARGIN = 0.1
+-- The experience each level takes (level 1: 400, level 3: 1,400 on this
+-- client; the rest classic's own table). The current level's is the game's.
+Route.LEVEL_XP = { 400, 900, 1400, 2100, 2800, 3600, 4500, 5400, 6500, 7600, 8800, 10100, 11400, 12900, 14400, 16000, 17700, 19400, 21300,
+  23200, 25200, 27300, 29400 }
+
+-- The level a quest of level qlevel above the limit (cap) is planned for, by
+-- a character of `level`, or nil: it is within the limit, or left out.
+function Route.LevelGate(qlevel, level, cap, kind)
+  if kind or not (num(qlevel) and num(level) and num(cap)) or cap <= 0 or level >= Route.LEVEL_GATE_BELOW then return nil end
+  if qlevel - level <= cap then return nil end
+  return qlevel - cap
+end
+
+-- The highest required level read for a plan of a character of `level`, or nil.
+function Route.ReqTo(level)
+  return num(level) and level < Route.LEVEL_GATE_BELOW and level + Route.LEVEL_GATE_AHEAD or nil
+end
+
+-- Sets on stop st (a quest to pick up: its level, its required level and
+-- kind) the levels it is planned for (s.atLevel, above) and its levels
+-- above the character then (s.rel).
+function Route.SetGate(st, qlevel, minLevel, level, cap, kind)
+  st.limitLevel = Route.LevelGate(qlevel, level, cap, kind)
+  st.reqLevel = not kind and Route.ReqTo(level) and num(minLevel) and minLevel > level and minLevel or nil
+  st.atLevel = (st.limitLevel or st.reqLevel) and math.max(st.limitLevel or 0, st.reqLevel or 0) or nil
+  st.rel = num(qlevel) and qlevel - (st.atLevel or level) or 0
+end
+
+-- The experience still missing for level `at`, from the character's now, and
+-- `spare` of the level before it more (less, below 0); 0 when it is reached.
+function Route.XpToLevel(at, spare)
+  local level = num(safe(UnitLevel, "player"))
+  if not at or not level or level >= at then return 0 end
+  local need = (num(safe(UnitXPMax, "player")) or 0)
+  if need <= 0 then need = Route.LEVEL_XP[level] or 0 end
+  need = need - (num(safe(UnitXP, "player")) or 0)
+  for l = level + 1, at - 1 do need = need + (Route.LEVEL_XP[l] or math.huge) end
+  return math.max(0, need + spare * (Route.LEVEL_XP[at - 1] or 0))
+end
+
+-- The experience still missing for stop s: for the level limit (s.limitLevel),
+-- and for that and the level it requires (s.reqLevel) together; 0 when it
+-- has none, or they are reached.
+function Route.LimitNeed(s) return Route.XpToLevel(s.limitLevel, s.held and -Route.GATE_SLACK or 0) end
+function Route.GateNeed(s)
+  if not s.atLevel then return 0 end
+  return math.max(Route.LimitNeed(s), Route.XpToLevel(s.reqLevel, s.held and 0 or Route.REQ_MARGIN))
+end
+
+-- May pick-up s of a plan being played wait for its required level at the
+-- end of the route, `earned` being what the stops before it give?
+function Route.GateWaits(s, earned)
+  return s.held and s.kind == "pickup" and s.reqLevel ~= nil and Route.LimitNeed(s) <= earned
+end
+
+-- The experience the stops `seq` give before each of them (and, one past the
+-- last, in all): a list.
+function Route.Earned(seq)
+  local last, before, xp, rest = {}, {}, 0, Route.Rested()
+  for i, s in ipairs(seq) do last[s.q] = i end
+  for i, s in ipairs(seq) do
+    before[i] = xp
+    if s.kind == "objective" then
+      local k = num(s.killXp) or 0
+      local bonus = math.min(k, rest)
+      rest, xp = rest - bonus, xp + k + bonus
+    elseif s.kind == "turnin" and last[s.q] == i then
+      xp = xp + (num(s.xp) or 0)
+    end
+  end
+  before[#seq + 1] = xp
+  return before
+end
+
+-- The first place in `seq` stop s may be put at (1 to #seq + 1), or nil: its
+-- experience is never reached there.
+function Route.GateAt(seq, s)
+  local need = s.kind == "pickup" and Route.GateNeed(s) or 0
+  if need <= 0 then return 1 end
+  for i, xp in ipairs(Route.Earned(seq)) do if xp >= need then return i end end
+  return nil
+end
+
+-- Is pick-up i of `seq` one that waits for its level (s.waitLevel) with
+-- nothing after it but its own work, and that of others that wait?
+function Route.GateLast(seq, i)
+  if not seq[i].waitLevel then return false end
+  local waits = {}
+  for k = i, #seq do
+    local s = seq[k]
+    if s.kind == "pickup" and (s.waitLevel or (s.afterTurnin and waits[s.afterTurnin])) then waits["t" .. s.q], waits[s.q] = true, true end
+    if not waits[s.q] then return false end
+  end
+  return true
+end
+
+-- The first pick-up of `seq` that comes before its experience, or nil.
+function Route.GateBroken(seq)
+  local before
+  for i, s in ipairs(seq) do
+    if s.atLevel and s.kind == "pickup" then
+      local need = Route.GateNeed(s)
+      if need > 0 then
+        before = before or Route.Earned(seq)
+        if before[i] < need and not Route.GateLast(seq, i) then return s end
+      end
+    end
+  end
+  return nil
+end
 
 -- What a quest needs ------------------------------------------------------------------
 -- QuestHelp:Needs reads it from QuestieDB; the plan keeps it short: { t =
@@ -1869,8 +2025,9 @@ function Route:Build(yield)
         local need = self:ProfessionBlock(row.id)
         if need then why = "profession"; professionOut(row.id, row.name, need) end
       end
-      -- Above the level limit: never picked up (the level limit always applies).
-      if not why and tooHard(row.level) then why = "hard" end
+      -- Above the level limit: never picked up (the level limit always
+      -- applies; a low-level character's at the level it will have: Route.LevelGate).
+      if not why and tooHard(row.level) and (way or not Route.LevelGate(row.level, level, cap, row.kind)) then why = "hard" end
       if why then
         exclude(why, row.id, row.level)
       elseif not log[row.id] and not completed(row.id) then
@@ -1880,7 +2037,7 @@ function Route:Build(yield)
         -- QuestieDB has no experience: what the game gave before, else
         -- estimated from the level and its kind, and marked so (Route.QuestXp).
         valueStop(s, row.level, level, factors)
-        s.rel = row.level and row.level - level or 0
+        Route.SetGate(s, row.level, row.minLevel, level, cap, row.kind)
         markWay(s, way, row.kind, row.level)
         -- The current zone's quests, read where the character stands: only
         -- for the quest givers close by (NEAR_PICKUP, with their work); the
@@ -1951,7 +2108,7 @@ function Route:Build(yield)
     local cont = here.cont or (here.map and continentOf(here.map))
     local share = shareFilter(stops, needs, here)
     raw = questHelpCall(yield, function()
-      return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(cont), { cap = cap, later = Route.LATER_LEVELS, grey = opts.grey,
+      return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(cont), { cap = cap, later = Route.LATER_LEVELS, reqTo = Route.ReqTo(level), grey = opts.grey,
         easyBelow = Route.EliteNeeds(opts.easyElites), easyElites = opts.easyElites, share = share, max = Route.POOL_MAX })
     end)
     poolStats = ns.QuestHelp.lastPool
@@ -1967,7 +2124,7 @@ function Route:Build(yield)
     table.sort(others)
     for _, oc in ipairs(others) do
       local more = questHelpCall(yield, function()
-        return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(oc), { cap = cap, later = Route.LATER_LEVELS, grey = opts.grey,
+        return ns.QuestHelp:ZoneOutlook(yield, continentZoneNames(oc), { cap = cap, later = Route.LATER_LEVELS, reqTo = Route.ReqTo(level), grey = opts.grey,
           easyBelow = Route.EliteNeeds(opts.easyElites), easyElites = opts.easyElites, share = share, max = Route.POOL_MAX_OTHER })
       end)
       if type(more) == "table" then
@@ -1989,7 +2146,7 @@ function Route:Build(yield)
       for _, row in ipairs(z.rows or {}) do rows[#rows + 1] = row end
       for _, row in ipairs(z.extra or {}) do row.extra = true; rows[#rows + 1] = row end
       for _, row in ipairs(rows) do
-        if row.above and not log[row.id] and not completed(row.id) and not excludedIds[row.id] then
+        if row.above and not Route.LevelGate(row.level, level, cap, row.kind) and not log[row.id] and not completed(row.id) and not excludedIds[row.id] then
           -- Above the level limit (read to be counted): never picked up.
           exclude("hard", row.id, row.level)
         elseif not log[row.id] and not completed(row.id) and not seen["p" .. row.id] and not excludedIds[row.id] then
@@ -2007,7 +2164,7 @@ function Route:Build(yield)
             p.giver, p.giverKey, p.spots = row.giver, row.giverKey, row.spots
             local st = stop("pickup", row.id, row.name, row.level, p)
             valueStop(st, row.level, level, factors)
-            st.rel = row.level and row.level - level or 0
+            Route.SetGate(st, row.level, row.minLevel, level, cap, row.kind)
             markWay(st, way, row.kind, row.level)
             st.pool = true
             -- Fetched only for the work it may share: offered only if it does (Route:NewPlan).
@@ -2078,7 +2235,7 @@ function Route:Build(yield)
     local assumed = {}
     for depth = 1, Route.CHAIN_DEPTH do
       if #frontier == 0 then break end
-      local found = questHelpCall(yield, function() return ns.QuestHelp:Opens(frontier, assumed, yield) end)
+      local found = questHelpCall(yield, function() return ns.QuestHelp:Opens(frontier, assumed, yield, Route.ReqTo(level)) end)
       for _, id in ipairs(frontier) do assumed[id] = true end
       local nextF = {}
       for _, e in ipairs(found or {}) do
@@ -2086,16 +2243,17 @@ function Route:Build(yield)
         if type(row) == "table" and num(row.id) and not seen["p" .. row.id] and not log[row.id] and not completed(row.id) then
           local why, way = leftOutWhy(row.kind, row.grey, opts, row.level, level)
           if not why and self:ProfessionBlock(row.id) then why = "profession" end
-          if not why and tooHard(row.level) then
+          if not why and tooHard(row.level) and (way or not Route.LevelGate(row.level, level, cap, row.kind)) then
             why = "hard"
             chainHard[row.id] = row.level - level
           end
+          if not why and row.kind and (num(row.minLevel) or 0) > level then why = "required level " .. row.minLevel end
           local p = not why and namedPlace(row.at)
           if p and placed(p) then
             p.giver, p.giverKey, p.spots = row.giver, row.giverKey, row.spots
             local st = stop("pickup", row.id, row.name, row.level, p)
             valueStop(st, row.level, level, factors)
-            st.rel = row.level and row.level - level or 0
+            Route.SetGate(st, row.level, row.minLevel, level, cap, row.kind)
             st.predicted, st.afterTurnin, st.opener, st.depth = true, "t" .. e.from, e.from, depth
             markWay(st, way, row.kind, row.level)
             add(st)
@@ -3623,6 +3781,9 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
   if s.kind == "turnin" then return Route.TURNIN_MIN + Route.NpcAccess(s.giverKey), 0 end
   if s.kind ~= "objective" then return 0, 0 end
   factor = num(factor) or Route.Calibration().work
+  -- (One planned for a level still to come: its creatures at that level.)
+  if num(s.atLevel) then plevel = math.max(num(plevel) or num(safe(UnitLevel, "player")) or 1, s.atLevel) end
+  local low = (num(plevel) or num(safe(UnitLevel, "player")) or Route.LEVEL_GATE_BELOW) < Route.LEVEL_GATE_BELOW
   local m, any, kills, grind = 0, false, 0, 0
   local plain = Route.IsElite(s.questKind) and not s.onWay
   local function killed(n, lvl, elite)
@@ -3641,8 +3802,13 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
     local kpi = Route.KillsPerItem(t)
     local w = n * (perTarget(kind) + (kpi and (kpi - Route.KILLS_PER_ITEM) * Route.KILL_MIN or 0))
     -- (The respawn floor only with a count known: DEFAULT_COUNTS is a guess.)
+    -- (At a low level, only for what those standing there don't give: the
+    -- starting areas' named creatures and lone objects are there or back soon,
+    -- and a whole respawn for each would hide the quests next to the character.)
     local spawns = num(t.spawns)
-    if known and spawns and spawns > 0 and (kind == "kill" or kind == "collect") then w = math.max(w, n * (kpi or 1) / spawns * Route.RESPAWN_MIN) end
+    local waits = known and n * (kpi or 1) or 0
+    if low and spawns then waits = math.max(0, waits - spawns) end
+    if known and spawns and spawns > 0 and (kind == "kill" or kind == "collect") then w = math.max(w, waits / spawns * Route.RESPAWN_MIN) end
     m = m + w
     -- (What the drop rate adds to the time of an item with none known.)
     if kpi then
@@ -4225,7 +4391,8 @@ function Route.FindGroups(stops, needs, here, opts)
   for i = 1, #all do
     for j = i + 1, #all do
       local a, b = all[i], all[j]
-      local sh = Route.Shares(needs[a.q], needs[b.q], a.q, b.q)
+      -- (Quests planned for different levels, s.atLevel, are not picked up together.)
+      local sh = a.stop.atLevel == b.stop.atLevel and Route.Shares(needs[a.q], needs[b.q], a.q, b.q) or nil
       if sh then
         local unlinked = a.unlinked and (a.q .. " " .. a.unlinked) or b.unlinked and (b.q .. " " .. b.unlinked) or nil
         found[#found + 1] = { a = a.q, b = b.q, what = shareWhat(sh), d = sh.d and floor(sh.d + 0.5) or nil, unlinked = unlinked }
@@ -4424,11 +4591,13 @@ function Route.ApplyGroups(stops, groups, needs, share)
       local place = placeOnly(nearestArea(n, g.area, g.zone)) or { zone = g.zone }
       local o = stop("objective", s.q, s.title, s.lvl, place)
       o.xp, o.xpEst, o.rel, o.group, o.forPickup, o.questKind = s.xp, s.xpEst, s.rel, g.id, true, s.questKind
+      o.atLevel, o.limitLevel, o.reqLevel = s.atLevel, s.limitLevel, s.reqLevel
       out[#out + 1] = o
       local f = n and handInOf(s, n)
       if f then
         local t = stop("turnin", s.q, s.title, s.lvl, f)
         t.xp, t.xpEst, t.rel, t.afterObjective, t.forPickup, t.questKind = s.xp, s.xpEst, s.rel, true, true, s.questKind
+        t.atLevel, t.limitLevel, t.reqLevel = s.atLevel, s.limitLevel, s.reqLevel
         out[#out + 1] = t
       end
     end
@@ -4508,6 +4677,7 @@ function Route.PlanWork(stops, needs)
   local function like(s, x)
     if s.predicted then x.predicted = true end
     x.onWay, x.questKind = s.onWay, s.questKind
+    x.atLevel, x.limitLevel, x.reqLevel = s.atLevel, s.limitLevel, s.reqLevel
     if s.outsidePool then x.outsidePool = true end
   end
   for _, s in ipairs(stops) do
@@ -5027,6 +5197,8 @@ local function makeUnits(stops, cont, level, reach)
       if s.kind == "objective" and cont and s.cont and s.cont ~= cont then workThere[s.q] = true end
       if s.kind == "objective" then workAny[s.q] = true end
       if s.afterTurnin then u.after = s.afterTurnin end
+      -- (Planned for a level still to come: an area of its own, so it can come after the work that gets there.)
+      if s.kind == "pickup" and s.atLevel and Route.GateNeed(s) > 0 then u.gate = math.max(u.gate or 0, s.atLevel) end
       if s.predicted then u.predicted = true end
       if s.onWay then u.onWay = s.onWay end
       -- (Work spread over several zones: the zones each of its targets
@@ -5095,7 +5267,7 @@ local function makeUnits(stops, cont, level, reach)
   end)
   for _, u in ipairs(ordered) do
     local home
-    if u.after then
+    if u.after and not u.gate then
       -- A follow-up goes with the quest that opens it (on the same
       -- continent: one across the sea is an area of its own there).
       for _, v in ipairs(units) do
@@ -5108,18 +5280,18 @@ local function makeUnits(stops, cont, level, reach)
     end
     if not home and placed(u.home) then
       for _, a in ipairs(areas) do
-        if not a.unplaced and a.zone == u.home.zone and placed(a.seed) and dist(a.seed, u.home) <= Route.CLUSTER_YARDS then home = a break end
+        if not a.unplaced and a.gate == u.gate and a.zone == u.home.zone and placed(a.seed) and dist(a.seed, u.home) <= Route.CLUSTER_YARDS then home = a break end
       end
     end
     -- (Known only by its zone: one area with the others of that zone, so
     -- they are weighed together, a crossing to them shared.)
     if not home and u.home and not placed(u.home) and u.home.zone then
       for _, a in ipairs(areas) do
-        if a.unplaced and a.zone == u.home.zone then home = a break end
+        if a.unplaced and a.gate == u.gate and a.zone == u.home.zone then home = a break end
       end
     end
     if not home then
-      home = { seed = u.home, zone = u.home and u.home.zone, units = {}, unplaced = not placed(u.home), id = #areas + 1 }
+      home = { seed = u.home, zone = u.home and u.home.zone, units = {}, unplaced = not placed(u.home), id = #areas + 1, gate = u.gate }
       areas[#areas + 1] = home
     end
     u.area = home
@@ -5157,6 +5329,12 @@ local function insertUnit(ctx, seq, u, lo, hi, here, anyCross)
       if o.q == s.q and KIND_RANK[o.kind] < KIND_RANK[s.kind] then low = math.max(low, i + 1) end
       if u.group and s.kind == "objective" and o.kind == "pickup" and o.group == u.group then low = math.max(low, i + 1) end
       if s.afterTurnin and o.id == s.afterTurnin then low = math.max(low, i + 1); found = true end
+    end
+    -- (Its level reached by then: Route.GateNeed.)
+    if s.atLevel and s.kind == "pickup" then
+      local at = Route.GateAt(t, s)
+      if not at then return nil end
+      low = math.max(low, at)
     end
     if not found or low > hi then return nil end
     -- CROSS_MAX: the continent before and after each position, and the
@@ -6193,7 +6371,7 @@ function Route.Select(stops, here, opts)
   local function areaFor(v)
     local home, found = v.home, nil
     for _, a in ipairs(areas) do
-      if not found and home and a.zone and a.zone == home.zone then
+      if not found and home and a.zone and a.zone == home.zone and a.gate == v.gate then
         if placed(home) then
           if not a.unplaced and placed(a.seed) and dist(a.seed, home) <= Route.CLUSTER_YARDS then found = a end
         elseif a.unplaced then
@@ -6206,7 +6384,7 @@ function Route.Select(stops, here, opts)
       return found
     end
     route.areaIds = route.areaIds + 1
-    found = { seed = home, zone = home and home.zone, units = {}, unplaced = not placed(home), id = route.areaIds, n = 0 }
+    found = { seed = home, zone = home and home.zone, units = {}, unplaced = not placed(home), id = route.areaIds, n = 0, gate = v.gate }
     areas[#areas + 1] = found
     return found
   end
@@ -6425,6 +6603,25 @@ function Route.Select(stops, here, opts)
     local zones = zonesOf(route.seq)
     return function(u) return not u.split or coveredBy(u, zones) end
   end
+  -- Quests planned for a level still to come (s.atLevel) whose experience
+  -- before them went with a quest taken out: put in again where it is reached,
+  -- else left out.
+  local function settleGates()
+    for _ = 1, #units do
+      local s = Route.GateBroken(route.seq)
+      local u = s and unitOfStop[s]
+      if not (u and u.chosen and u.area) then return end
+      remove(ctx, route, u)
+      local c = tryUnits(ctx, route, { u })
+      if c and stopsFit(c) and route.minutes + c.added <= horizon + 1e-9 then
+        c.ratio = ratioOf(XP.gain(route, u.xp, u.kill), c.added)
+        apply(ctx, route, c)
+      else
+        u.blocked = true
+        for q in pairs(u.qs) do verdictOff[q] = { why = "level" } end
+      end
+    end
+  end
   -- Forced first: a complete quest handed in close to the character.
   local forced = {}
   for _, u in ipairs(units) do
@@ -6539,6 +6736,7 @@ function Route.Select(stops, here, opts)
         verdictOff[q] = { why = "bar", kind = "kept", ratio = worstR, bar = bar }
       end
     end
+    settleGates()
   end
   -- A new quest replaces some of the last plan's only when it is worth
   -- KEEP_MARGIN more per minute than each it pushes out, and only when the
@@ -6650,6 +6848,7 @@ function Route.Select(stops, here, opts)
       end
     end
   end
+  settleGates()
   -- Then the best experience per minute while one passes the bar, up to the
   -- horizon. When nothing passes and the plan is still under minMinutes, no
   -- hub is left that can be taken (none there, or each refused: the sea
@@ -6778,7 +6977,11 @@ function Route.Select(stops, here, opts)
       for q in pairs(u.qs) do if verdicts[q] or verdictOff[q] then never = false end end
       if never then
         local e = { why = "order" }
-        if tryUnits(ctx, route, { u }, nil, nil, true) then
+        local gated = false
+        for _, s in ipairs(u.gate and u.stops or {}) do if not Route.GateAt(route.seq, s) then gated = true end end
+        if gated then
+          e = { why = "level" }
+        elseif tryUnits(ctx, route, { u }, nil, nil, true) then
           local first, both
           for _, s in ipairs(u.stops) do
             local side = sideOf(s)
@@ -6999,7 +7202,7 @@ function Route.Select(stops, here, opts)
       for i, s in ipairs(seq) do
         for _, o in ipairs(need[s]) do if pos[o] > i then return false end end
       end
-      return true
+      return not Route.GateBroken(seq)
     end
     local function areaOf(s)
       local u = unitOfStop[s]
@@ -7213,7 +7416,8 @@ function Route.Select(stops, here, opts)
   while #view > Route.ZONE_OUTLOOK do table.remove(view) end
   -- The candidates left out, each with its verdict (above): one never
   -- weighed in the fill's last round, with what kept it from it.
-  local left, listed, inSeqNow, dropOf = {}, {}, {}, {}
+  -- (levelLeft: those planned for a level the plan doesn't reach, { [q] = its stop }.)
+  local left, listed, inSeqNow, dropOf, levelLeft = {}, {}, {}, {}, {}
   -- (What makes a quest long: an item that drops seldom.)
   for _, s in ipairs(stops) do if s.drops then dropOf[s.q] = Route.DropLow(s.drops) end end
   for _, s in ipairs(route.seq) do inSeqNow[s.id] = true end
@@ -7231,6 +7435,7 @@ function Route.Select(stops, here, opts)
           elseif u.after and not inSeqNow[u.after] then e = { why = "opener" }
           else e = noPlace[q] or { why = "order" } end
         end
+        if e.why == "level" then levelLeft[q] = s end
         left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar),
           n = e.n, quests = e.quests, trip = e.trip and table.concat(e.trip, " + ") or nil, group = g and g.group or nil,
           horizon = e.kind == "time" and horizon or nil, least = e.why == "lone" and minMinutes or nil, drop = dropOf[q] }
@@ -7293,6 +7498,7 @@ function Route.Select(stops, here, opts)
   return kept, beyond, { outlook = view, minutes = route.minutes, swaps = swaps, kept = keptQ, worth = worth, low = lowValue,
     green = green, onWay = wayOf, nearLeft = nearLeft, splitLeft = splitLeft, reordered = reordered, xp = route.xp, killXp = route.kill,
     seeds = seeds, loneFar = loneFar or nil, loneTaken = loneTaken, loneHubs = loneHubs, leftWhy = leftWhy,
+    levelLeft = levelLeft,
     groupLeft = next(groupLeft) and groupLeft or nil, lastChance = lastInfo, verdicts = verdictInfo }
 end
 
@@ -7335,6 +7541,10 @@ function Route.VerdictsCut(info, whole, stops)
     if not stops[id] and not seen[s.q] then
       seen[s.q] = true
       cut[#cut + 1] = { q = s.q, title = s.title, zone = s.zone, why = "room", kind = "stops", ratio = num(s.value) }
+      -- (The order the plan is walked in did not reach its level.)
+      if s.atLevel and Route.GateNeed(s) > 0 and info.levelLeft then
+        cut[#cut].why, cut[#cut].kind, info.levelLeft[s.q] = "level", nil, s
+      end
     end
   end
   if #cut == 0 then return end
@@ -7776,6 +7986,73 @@ local function allDone(list, done)
   return true
 end
 
+-- The stops `seq` in their order, but each pick-up planned for a level still
+-- to come (s.atLevel) after the experience it needs, and what needs it after
+-- it; a quest whose experience the rest never gives goes whole. Returns the
+-- list, how many stops moved, and the quests gone ({ [q] = true }) or nil.
+-- The same list when none comes too early.
+function Route.GateOrder(seq)
+  if not Route.GateBroken(seq) then return seq, 0, nil end
+  for _, s in ipairs(seq) do s.waitLevel = nil end
+  local gone
+  while true do
+    local from, ids, prereq = {}, {}, nil
+    for _, s in ipairs(seq) do
+      if not (gone and gone[s.q]) then from[#from + 1] = s; ids[s.id] = true end
+    end
+    prereq = prerequisites(from, true)
+    local out, done, waiting = {}, {}, {}
+    local function ready(s)
+      for _, id in ipairs(prereq(s)) do if ids[id] and not done[id] then return false end end
+      return Route.GateAt(out, s) ~= nil
+    end
+    local function take(s) out[#out + 1] = s; done[s.id] = true end
+    -- The first of those waiting that may wait for its required level at the end.
+    local function last()
+      local earned = Route.Earned(out)
+      for i, w in ipairs(waiting) do
+        if Route.GateWaits(w, earned[#earned]) then
+          local ok = true
+          for _, id in ipairs(prereq(w)) do if ids[id] and not done[id] then ok = false end end
+          if ok then
+            w.waitLevel = true
+            take(table.remove(waiting, i))
+            return true
+          end
+        end
+      end
+      return false
+    end
+    -- (Those waiting, as soon as they can.)
+    local function flush()
+      local again = #waiting > 0
+      while again do
+        again = false
+        for i, w in ipairs(waiting) do
+          if ready(w) then
+            take(table.remove(waiting, i))
+            again = true
+            break
+          end
+        end
+      end
+    end
+    for _, s in ipairs(from) do
+      if ready(s) then take(s) else waiting[#waiting + 1] = s end
+      flush()
+    end
+    while #waiting > 0 and last() do flush() end
+    if #waiting == 0 then
+      local moved = 0
+      for i, s in ipairs(out) do if s ~= from[i] then moved = moved + 1 end end
+      return out, moved, gone
+    end
+    -- (Their experience may be another's: worked out again without them.)
+    gone = gone or {}
+    for _, s in ipairs(waiting) do gone[s.q] = true end
+  end
+end
+
 local PRIORITY = { turnin = 1, pickup = 2, objective = 3 }
 
 -- The steps for stops in this order from `start`: the way to each (flights,
@@ -7783,7 +8060,10 @@ local PRIORITY = { turnin = 1, pickup = 2, objective = 3 }
 -- quests: a quest any of whose stops would not fit goes whole (never a
 -- pick-up without its work, nor an objective without its hand-in), and the
 -- way is worked out again without it.
+-- A quest planned for a level still to come never comes before its
+-- experience: moved after it, or gone whole (Route.GateOrder).
 local function stepsFor(seq, start, flights, ctx, hearthUsed)
+  seq = Route.GateOrder(seq)
   local function build(list)
     local steps, state, cur = {}, { hearthUsed = hearthUsed or false }, start
     for i, s in ipairs(list) do
@@ -7801,7 +8081,7 @@ local function stepsFor(seq, start, flights, ctx, hearthUsed)
     local out, kept = {}, {}
     for i = cutAt, #seq do out[seq[i].q] = true end
     for _, s in ipairs(seq) do if not out[s.q] then kept[#kept + 1] = s end end
-    seq = kept
+    seq = Route.GateOrder(kept)
     steps, cutAt = build(seq)
   end
   return steps
@@ -7852,6 +8132,12 @@ function Route.LocalOrder(stops, start, flights, opts)
   local left, done, steps, seq = {}, {}, {}, {}
   for i, s in ipairs(stops) do left[i] = s end
   local cur = start
+  -- Can stop s be done next: what it needs done, and the level it is
+  -- planned for reached by the stops before it (Route.GateNeed)?
+  for _, s in ipairs(stops) do s.waitLevel = nil end
+  local function ready(s)
+    return allDone(prereq(s), done) and (not s.atLevel or Route.GateAt(seq, s) ~= nil)
+  end
   -- A quest 2 or more levels above goes LATE_YARDS later: the minutes to
   -- walk that much farther (x ROAD_FACTOR) at the character's speed.
   local late = Route.LATE_YARDS * Route.ROAD_FACTOR / ctx.speed / 60
@@ -7877,7 +8163,7 @@ function Route.LocalOrder(stops, start, flights, opts)
     -- player would have nowhere to go, and the waypoint nothing to show).
     local readyPlaced = false
     for _, s in ipairs(left) do
-      if placed(s) and allDone(prereq(s), done) then readyPlaced = true break end
+      if placed(s) and ready(s) then readyPlaced = true break end
     end
     local function eligible(s) return placed(s) or not readyPlaced end
     -- Zone blocks (Route.Select): the lowest block's stops first.
@@ -7888,7 +8174,7 @@ function Route.LocalOrder(stops, start, flights, opts)
     local best, bestI, bestD
     for i, s in ipairs(left) do if s.inside and not best then best, bestI = s, i end end
     for i, s in ipairs(best and {} or left) do
-      if allDone(prereq(s), done) and eligible(s) and (not block or s.block == block) then
+      if ready(s) and eligible(s) and (not block or s.block == block) then
         local d = away(s)
         -- A quest 2 or more levels above goes late in its block (the
         -- character may have levelled by then); handing in a complete one,
@@ -7908,10 +8194,18 @@ function Route.LocalOrder(stops, start, flights, opts)
     if not best and block then
       -- Only waiting on a stop of a later block: take the nearest of any.
       for i, s in ipairs(left) do
-        if allDone(prereq(s), done) and eligible(s) then
+        if ready(s) and eligible(s) then
           local d = away(s)
           if not best or d < bestD - 1e-9 then best, bestI, bestD = s, i, d end
         end
+      end
+    end
+    -- Nothing gives a level more: a quest that only waits for the one it
+    -- requires stays, last (Route.GateWaits).
+    if not best then
+      local earned = Route.Earned(seq)
+      for i, s in ipairs(left) do
+        if not best and Route.GateWaits(s, earned[#earned]) and allDone(prereq(s), done) then best, bestI, s.waitLevel = s, i, true end
       end
     end
     if not best then break end
@@ -7975,6 +8269,7 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
       if need[o.id] then lo = math.max(lo, i + 1) end
       for _, id in ipairs(prereq(o)) do if id == s.id and i < hi then hi = i end end
     end
+    if s.atLevel then lo = math.max(lo, Route.GateAt(seq, s) or math.huge) end
     if lo > hi then return nil end
     local bestK, bestD = hi, nil
     if placed(s) then
@@ -8001,7 +8296,7 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
       end
       done[s.id] = true
     end
-    return true
+    return not Route.GateBroken(list)
   end
   if not holds(seq) then return nil end
   -- Reordered as a new plan is (Route.Select's orOpt): each block's run
@@ -8380,6 +8675,24 @@ function Route.CheckAnswer(data, r, removed, over)
   if unplacedMoved > 0 then dropped["no place: moved last"] = unplacedMoved end
   steps, moved = Route.RepairOrder(steps, r.stops)
   if moved > 0 then dropped["order repaired"] = moved end
+  -- A quest planned for a level still to come, before its experience: moved
+  -- after it, or left out whole (Route.GateOrder). The ways between the
+  -- stops go then: they are worked out again (Route:OnResult).
+  do
+    local seq, stepOf = {}, {}
+    for _, st in ipairs(steps) do
+      if st.stop then seq[#seq + 1] = r.stops[st.stop]; stepOf[st.stop] = st end
+    end
+    local order, late, gone = Route.GateOrder(seq)
+    if late > 0 or gone then
+      steps = {}
+      for _, s in ipairs(order) do steps[#steps + 1] = stepOf[s.id] end
+      dropped["before its level: moved or left out"] = math.max(late, 1)
+      for _, id in ipairs(ids) do
+        if gone and gone[r.stops[id].q] and leftOut[id] == nil and not over[id] then leftOut[id] = "" end
+      end
+    end
+  end
   local out, hearthUsed = {}, false
   for i, st in ipairs(steps) do
     local why = st.kind == "hearth" and Route.HearthProblem(steps, i, r, hearthUsed)
@@ -9164,6 +9477,30 @@ function Route:NewPlan(built, yield, opts)
     end
   end
   if reachN > 0 then excluded.outOfReach = reachN end
+  -- Quests above the level limit whose level the plan doesn't reach
+  -- (Route.LevelGate): too hard, as without that rule; a follow-up, among
+  -- the chains left out. And the plan's own: from now on with GATE_SLACK.
+  local excludedIds, hardRel, chainHardRel = {}, {}, {}
+  for id, why in pairs(built.excludedIds or {}) do excludedIds[id] = why end
+  for id, rel in pairs(built.hardRel or {}) do hardRel[id] = rel end
+  for id, rel in pairs(built.chainHard or {}) do chainHardRel[id] = rel end
+  for _, q in ipairs(sortedKeys(info.levelLeft)) do
+    local s = info.levelLeft[q]
+    local ps = predictedQ[q]
+    if ps then
+      if ps.limitLevel then chainHardRel[q] = ps.lvl - built.level end
+      if #chainLeft < Route.CHAIN_LEFT_KEPT then
+        chainLeft[#chainLeft + 1] = { q = q, title = ps.title, level = ps.lvl, from = ps.opener,
+          why = ps.limitLevel and "hard" or "required level " .. ps.reqLevel }
+      end
+    elseif s.limitLevel then
+      excluded.hard, excludedIds[q], hardRel[q] = (excluded.hard or 0) + 1, "hard", s.lvl - built.level
+    else
+      -- (Within the limit, its required level not reached: not offered yet, nor counted.)
+      excludedIds[q] = "required level " .. s.reqLevel
+    end
+  end
+  for _, s in pairs(stops) do if s.atLevel then s.held = true end end
   local greens, greenOf = Route.GreensOf(built, stops, info.green)
   if greens.left > 0 then excluded.green = greens.left end
   -- Elite, group and dungeon quests only on the way and not taken: counted by their kind.
@@ -9173,7 +9510,7 @@ function Route:NewPlan(built, yield, opts)
   for _ in pairs(steerWhy) do nNotes = nNotes + 1 end
   if nNotes > 0 then excluded.notes = nNotes end
   -- The last build, for Route:RouteReason, the "nearby left out" diagnostics (in memory only).
-  local lb = { stops = built.stops, excludedIds = built.excludedIds or {}, kept = {}, reached = reached, beyond = beyond,
+  local lb = { stops = built.stops, excludedIds = excludedIds, kept = {}, reached = reached, beyond = beyond,
     outlook = info.outlook, left = notGrouped, offered = {}, level = built.level,
     cap = num(self:Option("levelCap")) or 0, minutes = info.minutes, green = greenOf,
     greenBelow = greens.below, notes = steerWhy, onWay = wayOf, notEasy = built.notEasy or {}, easyNeeds = built.easyNeeds or {}, repLeft = built.repLeft or {},
@@ -9247,14 +9584,14 @@ function Route:NewPlan(built, yield, opts)
   if minutes < minMinutes - 1e-9 then
     local cap = num(self:Option("levelCap")) or 0
     local hard, nextUp, nearest = excluded.hard or 0, 0, nil
-    for _, rel in pairs(built.hardRel or {}) do
+    for _, rel in pairs(hardRel) do
       if cap > 0 and rel == cap + 1 then nextUp = nextUp + 1 end
       if cap > 0 and rel > cap then nearest = math.min(nearest or rel, rel) end
     end
     if nextUp > 0 then nearest = nil end
     -- The follow-ups its hand-ins open above the limit: how many, the nearest's levels above.
     local chainHard, chainNearest = 0, nil
-    for _, rel in pairs(built.chainHard or {}) do chainHard, chainNearest = chainHard + 1, math.min(chainNearest or rel, rel) end
+    for _, rel in pairs(chainHardRel) do chainHard, chainNearest = chainHard + 1, math.min(chainNearest or rel, rel) end
     r.short = { minutes = r.minutes, cap = cap, hard = hard, nextUp = nextUp, nearest = nearest, chainHard = chainHard > 0 and chainHard or nil,
       chainNearest = chainNearest, least = minMinutes, horizon = horizon, left = info.leftWhy }
   end
@@ -9262,7 +9599,8 @@ function Route:NewPlan(built, yield, opts)
   -- never adds them back (Route:AddLooked).
   local notKept = {}
   for _, s in ipairs(offered) do
-    if s.kind == "pickup" and not stops[s.id] and num(s.q) then notKept[#notKept + 1] = s.q end
+    -- (Not one above the limit when it was weighed: a level later it is another matter.)
+    if s.kind == "pickup" and not stops[s.id] and num(s.q) and not s.atLevel then notKept[#notKept + 1] = s.q end
   end
   table.sort(notKept)
   r.notKept = #notKept > 0 and notKept or nil
@@ -9725,6 +10063,7 @@ function Route:RouteReason(r, id, rel)
   if lb.notes and lb.notes[id] then return "left out by your steering (" .. tostring(lb.notes[id]) .. ")" end
   if why == "hard" then return string.format("level limit (+%d, limit +%d)", rel or 0, lb.cap or 0) end
   if why == "failed" then return "failed" end
+  if type(why) == "string" and why:find("^required level") then return why .. ": the plan doesn't bring the character there" end
   if KIND_WHY[why] then return Route.KindReason(why, lb.notEasy and lb.notEasy[id], en, id, lb.easyNeeds and lb.easyNeeds[id]) end
   if why == "rep" then return Route.RepReason(lb.repLeft and lb.repLeft[id], en) end
   if why == "notOffered" then return en.ROUTE_WHY_NOT_OFFERED end
@@ -10178,7 +10517,7 @@ end
 Route.VERDICT_BARS = { share = "ROUTE_VERDICT_SHARE", last = "ROUTE_VERDICT_LAST",
   kept = "ROUTE_VERDICT_KEPT", close = "ROUTE_VERDICT_CLOSE" }
 Route.VERDICT_PLAIN = { split = "ROUTE_VERDICT_SPLIT", near = "ROUTE_VERDICT_NEAR", opener = "ROUTE_VERDICT_OPENER", swap = "ROUTE_VERDICT_SWAP",
-  none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY", order = "ROUTE_VERDICT_ORDER" }
+  none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY", level = "ROUTE_VERDICT_LEVEL", order = "ROUTE_VERDICT_ORDER" }
 -- With what its item takes when that drops seldom (e.drop: Route.DropText).
 function Route.VerdictText(e, texts)
   local text = type(e) == "table" and Route.VerdictWhy(e, texts) or nil
@@ -10242,6 +10581,7 @@ function Route.VerdictDiag(e)
   elseif e.why == "crossings" then
     out = string.format(e.kind == "both" and "its stops are on both sides of the sea: placed together they would need more than %d crossings"
       or "would need more than %d crossings", Route.CROSS_MAX)
+  elseif e.why == "level" then out = "above the level limit or its required level, and the plan doesn't bring the levels for it"
   elseif e.why == "order" then out = "could not be placed in the plan's order"
   elseif e.why == "swap" then out = "of the last plan, replaced by a better quest"
   elseif e.why == "none" then out = "gives no experience"
@@ -10435,6 +10775,8 @@ function Route:Payload(r)
       elite = Route.IsElite(s.questKind) and not s.onWay or nil,
       -- (Last chance: from the next level the route leaves it out, or takes it only on the way.)
       lastChance = s.lastChance and true or nil,
+      -- (Above the level limit until the stops before it gave this much: Route.GateNeed.)
+      xpNeededBefore = s.kind == "pickup" and Route.GateNeed(s) > 0 and floor(Route.GateNeed(s) + 0.5) or nil,
       -- (The same for an older app: it knew only green quests on the way.)
       greenOnWay = s.onWay == "green" or nil,
       nearestFlight = nearFlight(s, r.flights), zoneOrder = s.zone and zoneOrder[s.zone] or nil,
@@ -11400,6 +11742,7 @@ function Route:Check()
       self:Changed()
     end
   end
+  self:HoldLevels(r)
   return #doneNow
 end
 
@@ -11531,6 +11874,8 @@ function Route:Skip(i)
       end
     end
   end
+  -- (Its experience goes with it: Route.LevelGate.)
+  self:HoldLevels(r)
   self:UpdateWaypoint()
   self:Changed()
   return true
@@ -11834,6 +12179,9 @@ function Route:OnLogChanged(newLevel)
   local placedNow = fresh and self:PlaceFromGame(r, log) or false
   local level = num(newLevel) or num(safe(UnitLevel, "player"))
   if level and r.level and level > r.level then markStale(r, "level", level) end
+  -- A level gained while levels come in minutes: a look for what it brings
+  -- within the limit (Route:Tick starts it once the fight is over).
+  if num(newLevel) and newLevel < Route.LEVEL_GATE_BELOW then self.levelLook = true end
   -- (A level gained: each stop's levels above the character again.)
   if level and level ~= (num(r.relLevel) or num(r.level)) then Route.Relevel(r, level) end
   local last = r.resorted
@@ -11849,7 +12197,8 @@ end
 function Route.Relevel(r, level)
   if not num(level) then return end
   for _, s in pairs(r.stops or {}) do
-    if type(s) == "table" then s.rel = (num(s.lvl) and s.lvl > 0) and (s.lvl - level) or 0 end
+    -- (One planned for a level still to come: at that level.)
+    if type(s) == "table" then s.rel = (num(s.lvl) and s.lvl > 0) and (s.lvl - math.max(level, num(s.atLevel) or 0)) or 0 end
   end
   r.relLevel = level
 end
@@ -11992,7 +12341,7 @@ function Route:ConfirmChains(r)
   local dropQ, changed = {}, false
   for _, s in pairs(r.stops) do
     if s.predicted and s.kind == "pickup" and num(s.opener) and completed(s.opener) then
-      local ok = ns.QuestHelp and ns.QuestHelp.IsAvailable and ns.QuestHelp.IsAvailable(s.q)
+      local ok = ns.QuestHelp and ns.QuestHelp.IsAvailable and ns.QuestHelp.IsAvailable(s.q, s.reqLevel)
       if ok or log[s.q] or completed(s.q) then
         for _, o in pairs(r.stops) do if o.q == s.q then o.predicted = nil end end
         changed = true
@@ -12130,6 +12479,40 @@ function Route:LookedLast(r, list, level)
   local e = data and list[1] and data.q[list[1].q]
   if e and e.why then return true, e.why end
   return false
+end
+
+-- The steps still to do, held to the levels they are planned for
+-- (Route.LevelGate) by the experience the character really has: a pick-up
+-- that would come too early (a quest skipped, less experience than
+-- reckoned) is ordered later, or leaves with its work when nothing left
+-- gives its levels (Route:Resort; with re-sorting off, its steps are gone).
+-- Returns whether the route changed.
+function Route:HoldLevels(r)
+  local seq = {}
+  for _, st in ipairs(r.steps) do
+    local s = not st.state and st.stop and r.stops[st.stop]
+    if s then seq[#seq + 1] = s end
+  end
+  if not Route.GateBroken(seq) then return false end
+  if self:Resort("level") then return true end
+  local _, _, gone = Route.GateOrder(seq)
+  local out, rel = {}, {}
+  -- (No order of its own to change: every one that comes too early goes.)
+  for q in pairs(gone or {}) do out[q] = "level" end
+  -- (One that only waits for its required level stays where it is.)
+  local waits = {}
+  for _ = 1, #seq do
+    local left = {}
+    for _, s in ipairs(seq) do if not out[s.q] and not waits[s.q] then left[#left + 1] = s end end
+    local s = Route.GateBroken(left)
+    if not s then break end
+    if s.reqLevel and Route.LimitNeed(s) <= 0 then waits[s.q] = true else out[s.q] = "level" end
+  end
+  if next(out) == nil then return false end
+  Route.DropQuests(r, out, rel, "openerOut")
+  self:UpdateWaypoint()
+  self:Changed()
+  return true
 end
 
 -- What the stops of one quest (list, their minutes worked out) are worth
@@ -12340,6 +12723,10 @@ function Route:Tick()
   end
   -- A plan made without QuestieDB, which can be read now: made again.
   self:CheckQuestie()
+  if self.levelLook and not self.looking and not self.building and self:CanLook() then
+    self.levelLook = nil
+    self:ScheduleLook(self.LOOK_DELAY, "level")
+  end
   if self.lookAt and t >= self.lookAt then self:StartLook() else self:CheckMoved(t) end
   -- Zone changes on the ground (crossings seen), the play time and the experience gained, the speed.
   self:WatchGround(t)
@@ -12550,7 +12937,7 @@ function Route:Resort(trigger)
   for i = 1, math.max(#before, #after) do if before[i] ~= after[i] then moved = moved + 1 end end
   r.steps = numberSteps(steps)
   Route.NoteOrder(r, readyWas, firstWas, "re-sort:" .. tostring(trigger), function(q)
-    return steeredQ[q] and "your steering" or string.format("no room in %d steps", Route.MAX_STEPS)
+    return steeredQ[q] and "your steering" or string.format("no room in %d steps (or its level not reached)", Route.MAX_STEPS)
   end)
   r.pointAt = nil
   r.resorted = { at = now(), trigger = trigger, moved = moved }
@@ -13395,7 +13782,8 @@ end
 
 -- One step as the view and the tracker show it.
 Route.GONE_TEXT = { failed = "ROUTE_GONE_FAILED", abandoned = "ROUTE_GONE_ABANDONED", notOffered = "ROUTE_GONE_NOT_OFFERED", opener = "ROUTE_GONE_OPENER",
-  elite = "ROUTE_GONE_ELITE", group = "ROUTE_GONE_GROUP", openerOut = "ROUTE_GONE_OPENER_OUT" }
+  elite = "ROUTE_GONE_ELITE", group = "ROUTE_GONE_GROUP", openerOut = "ROUTE_GONE_OPENER_OUT",
+  level = "ROUTE_GONE_LEVEL" }
 function Route:Row(st, r, here, cur, i)
   local GONE_TEXT = Route.GONE_TEXT
   local s = st.stop and r.stops[st.stop]
@@ -13458,6 +13846,9 @@ function Route:Row(st, r, here, cur, i)
     row.gone = Route.KindReason(st.goneWhy, nil, nil, s and s.q)
   end
   if not st.state and s and s.waitTask then row.wait = L.ROUTE_TASK_FIRST end
+  if not st.state and s and s.kind == "pickup" and s.reqLevel and (num(safe(UnitLevel, "player")) or s.reqLevel) < s.reqLevel then
+    row.wait = string.format(L.ROUTE_WAIT_LEVEL, s.reqLevel)
+  end
   if st.state == "skipped" and st.skippedWith then
     local first = r.stops[st.skippedWith]
     row.skippedWith = first and first.kind or "pickup"
@@ -13785,6 +14176,10 @@ function Route:Details(i)
   end
   -- A quest in the log whose work needs a rare creature, taken because it is right there.
   if s and s.onWay == "rare" and (st.kind == "objective" or st.kind == "turnin") then what(L.ROUTE_D_RARE) end
+  -- Above the level limit now, within it once the steps before gave the levels (Route.LevelGate).
+  if s and s.atLevel and not st.state and (num(safe(UnitLevel, "player")) or 0) < s.atLevel then
+    what(string.format(L.ROUTE_D_AT_LEVEL, s.atLevel, num(r.levelCap) or 0))
+  end
   -- Taken as last chance (Route.LAST_CHANCE_LEVELS): why it can't wait.
   if s and s.lastChance then what(Route.LastChanceLine(s)) end
   if st.kind == "fly" then
@@ -15866,7 +16261,7 @@ function Route:Diagnostics()
     if s and #first < 6 then
       -- (An objective's kill experience apart from the quest's reward.)
       first[#first + 1] = string.format("%s %s xp/min (%s xp%s%s, %+d levels, %s min work)", s.id, s.value and string.format("%.1f", s.value) or "-",
-        tostring(s.xp or "?"), s.xpEst and " est." or "", num(s.killXp) and string.format(", kills %d xp", s.killXp) or "", s.rel or 0,
+        tostring(s.xp or "?"), s.xpFrom == "questiedb" and " QuestieDB" or s.xpEst and " est." or "", num(s.killXp) and string.format(", kills %d xp", s.killXp) or "", s.rel or 0,
         num(s.minutes) and string.format("%.1f", s.minutes) or "?")
     end
   end

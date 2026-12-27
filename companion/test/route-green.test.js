@@ -51,13 +51,14 @@ const WORLD = `
 // Green quests around the camp by the character (level 25, 5 below, unless said):
 //   3101 Green A: every place within 60 yd of the camp's (giver 52.5, 51; creatures 55, 51): on the way, worth it;
 //   3102 Green B: within 380 yd of Green A's places, 420 yd or more from the camp's and the character: not on the way;
-//   3103 Green Low (23, 7 below): Green A's places, but less experience: near, not worth it;
+//   3103 Green Low (23, 7 below): Green A's places, but less experience for more kills: near, not worth it;
 //   3104 Green Far End: by the camp, handed in at (20, 50), 1,200 yd away: not on the way;
 //   3105 Green Far: at (20, 80): not on the way.
 const GREENS = `
   QUEST(3101, "Green A", 1440, 25, 52.5, 51, 55, 51)
   QUEST(3102, "Green B", 1440, 25, 52.5, 60.5, 55, 60.5)
   QUEST(3103, "Green Low", 1440, 23, 52.5, 51, 55, 51)
+  QUESTS[3103].objectivesText = "Kill 20 Beast 3103"
   QUEST(3104, "Green Far End", 1440, 25, 53, 51, 55, 51, 20, 50)
   QUEST(3105, "Green Far", 1440, 25, 20, 80)
 `;
@@ -82,7 +83,7 @@ test('by default a green quest is taken only on the way and when worth it: near 
   assert.equal(en.onWay, 'green');
   assert.equal(en.beforeWest, true);
   assert.equal(en['3102'], false, 'near Green A only: a green on the way does not bring in another');
-  assert.equal(en['3103'], false, 'near, but 7 below: less experience than the plan\'s per minute');
+  assert.equal(en['3103'], false, 'near, but 7 below and 20 kills: less experience than the plan\'s per minute');
   assert.equal(en['3104'], false, 'its hand-in 1,200 yd away');
   assert.equal(en['3105'], false, 'far from the plan');
   assert.equal(en.green, 4);

@@ -1205,7 +1205,8 @@ local CHECKS = {
   { key = "inLog", run = function(c) return not c.p.log[c.id], "in the quest log" end },
   { key = "minLevel", run = function(c, explain)
     local minLevel = num(get(c.Q, c.id, "requiredLevel")) or 0
-    return minLevel <= c.p.level, explain and ("required level " .. minLevel .. ", character " .. c.p.level) or nil
+    -- (reqTo: the route's, for a quest it plans for a level still to come: Route.LevelGate.)
+    return minLevel <= math.max(c.p.level, c.p.reqTo or 0), explain and ("required level " .. minLevel .. ", character " .. c.p.level) or nil
   end },
   { key = "maxLevel", run = function(c, explain)
     local maxLevel = num(get(c.Q, c.id, "requiredMaxLevel")) or 0
@@ -2272,6 +2273,33 @@ function QuestHelp.LearnedXp(id)
   local rec = store and num(id) and store[id]
   if type(rec) == "table" and num(rec.xp) and num(rec.level) then return rec end
   return nil
+end
+
+-- What QuestieDB says quest id gives at full experience: the experience and
+-- the quest level it is for (LibQuestieDB.Support's "QuestXP", { [id] = {
+-- level, xp } }: on Forever, from traces of real play), or nil: no such
+-- table, or an entry with no experience in it (0) or of another shape.
+local questieXp
+local function questieXpTable()
+  if questieXp then return questieXp end
+  local ok, db = pcall(function() return LibQuestieDB.Support.Get("QuestXP").db end)
+  if ok and type(db) == "table" and next(db) ~= nil then questieXp = db end
+  return questieXp
+end
+function QuestHelp.QuestieXp(id)
+  local db = num(id) and questieXpTable()
+  local e = db and db[id]
+  if type(e) ~= "table" then return nil end
+  local level, xp = num(e[1]), num(e[2])
+  if not (level and xp) or level <= 0 or xp <= 0 or xp >= huge then return nil end
+  return xp, level
+end
+
+-- How many quests it has a number for, for the diagnostics.
+function QuestHelp.QuestieXpKnown()
+  local n = 0
+  for id in pairs(questieXpTable() or {}) do if QuestHelp.QuestieXp(id) then n = n + 1 end end
+  return n
 end
 
 -- Every record ({ [id] = record }), for Route.XpFactors and the diagnostics.
@@ -4239,7 +4267,9 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- character can pick up there now, within the route's options, wherever the
 -- character stands on the continent. opts: { cap = levels above the
 -- character at most (0 = any), later = levels above it read and marked
--- `above` when cap is set (never planned: counted as too hard), grey =
+-- `above` when cap is set (never planned: counted as too hard), reqTo =
+-- quests whose required level is up to this one read too (for a level still
+-- to come: Route.LevelGate), grey =
 -- keep grey quests, easyBelow = keep elite and group quests at least this
 -- many levels below the character (none without it), easyElites = those
 -- count like any other quest for the bound, max = quests kept in
@@ -4278,15 +4308,18 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   local p = player(db)
   if not p.completed then return nil end
   p.keepGrey = opts.grey and true or false
+  p.reqTo = num(opts.reqTo)
   p.area = currentArea(p)
   local cap, later = num(opts.cap) or 0, num(opts.later) or 0
   local high = cap > 0 and math.max(cap, later) or nil
   local easy = num(opts.easyBelow)
   -- A quest of a kind: elite and group ones only when easy, dungeon ones
   -- within the cap, raid and pvp ones never.
+  -- (One of a kind never for a level still to come, opts.reqTo.)
   local function kindKept(row)
     local k = row.kind
     if not k then return true end
+    if (row.minLevel or 0) > p.level then return false end
     local rel = row.level and row.level - p.level or 0
     if k == "elite" or k == "group" then return easy ~= nil and rel <= -easy end
     if k == "dungeon" then return not (cap > 0 and rel > cap) end
@@ -4306,7 +4339,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
         local level = questLevel(Q, id)
         local minLevel = num(get(Q, id, "requiredLevel")) or 0
         local rel = level > 0 and level - p.level or 0
-        local skip = minLevel > p.level or rel >= QuestHelp.RED or (high and rel > high)
+        local skip = minLevel > math.max(p.level, p.reqTo or 0) or rel >= QuestHelp.RED or (high and rel > high)
           or (not opts.grey and level > 0 and QuestHelp.IsGrey(level, p.level)) or p.completed[id] or p.log[id]
         if skip then
           stats.prefiltered = stats.prefiltered + 1
@@ -4421,13 +4454,15 @@ QuestHelp.Pool = QuestHelp.ZoneOutlook
 -- hides the quest itself (questieGate).
 -- Returns { { row (as ForRoute gives it, with kind), from = the
 -- quest that opens it } }, or nil without QuestieDB or its index.
-function QuestHelp:Opens(ids, assumed, yield)
+-- reqTo: as ZoneOutlook's.
+function QuestHelp:Opens(ids, assumed, yield, reqTo)
   local db = index and database()
   if not db or type(index.opens) ~= "table" then return nil end
   yield = yield or function() end
   local p = player(db)
   if not p.completed then return nil end
   p.keepGrey = true
+  p.reqTo = num(reqTo)
   p.area = currentArea(p)
   local real, extra = p.completed, {}
   for _, id in ipairs(type(ids) == "table" and ids or {}) do if num(id) then extra[id] = true end end
@@ -4455,12 +4490,15 @@ end
 
 -- Can the character pick quest `id` up now? (After a hand-in the route
 -- checks a follow-up it predicted.) true / false, or nil when unknown.
-function QuestHelp.IsAvailable(id)
+-- reqTo: a required level up to this one doesn't count against it (the
+-- route has it planned for that level, and waits for it).
+function QuestHelp.IsAvailable(id, reqTo)
   local db = index and database()
   if not db or not num(id) then return nil end
   local p = player(db)
   if not p.completed then return nil end
   p.keepGrey = true
+  p.reqTo = num(reqTo)
   p.area = currentArea(p)
   local area = num(get(db.quest, id, "zoneOrSort"))
   return available(db, id, p, area and area > 0 and area or nil) ~= nil

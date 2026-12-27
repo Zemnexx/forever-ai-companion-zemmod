@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.36.0 (addon 1.39.0)
+
+### Changed: low-level routes use real quest experience and the level you will have
+
+A level 3 orc's plan finished the Valley of Trials and then walked to Mulgore for the tauren starting quests, with Razor Hill next door. Two causes: quests were valued by a formula fitted at levels 43 to 50, about four times too low at level 5, and the level limit was judged by the level at planning time, although such a plan gains two or three levels.
+
+- **Quest experience comes from QuestieDB** when the game has not given a number yet: it lists thousands of quests, Forever's new ones included. Only a quest in neither is estimated, by a curve corrected below level 40.
+- **Below level 20 the level limit counts from the level you will have at the pick-up,** by the experience of the steps before it. The same goes for a quest's required level, up to 4 levels above yours. Such a pick-up is never planned, re-sorted or accepted from the AI before its experience is there, and says "Planned for when you are level N". Being at its giver too early is not taken as "not offered".
+- **Gaining a level below 20 starts a look** for new quests, once out of combat.
+- **Below level 20 a single named target no longer costs a full respawn** in the time estimate, which made short quests such as Burning Blade Medallion look slow.
+- On a stand-in of the owner's case with real quest data, the plan stays in Durotar: the Valley, then Razor Hill, 6,608 XP an hour against 3,708. From level 1 it stays in the Valley. From level 20 on, plans change only by the quest experience now known.
+- Limits: a three-hour plan at level 8 still ends with a few Mulgore quests. Experience per level is the original game's table, checked on this client for levels 1 and 3 only.
+- Tested on the stand-in only.
+
 ## 2.35.0 (addon 1.38.0)
 
 ### Fixed: the quest route found almost nothing in a starting area

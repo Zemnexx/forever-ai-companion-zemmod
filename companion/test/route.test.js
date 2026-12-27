@@ -1182,10 +1182,10 @@ test('the time model on fixed numbers: the work at each stop, a leg on foot, and
   assert.ok(near(out.w[5], 1), 'no target known: TALK_MIN');
   // 400 yd on foot: ROAD_FACTOR x 400 / RUN_YPS.
   assert.ok(near(out.leg, 400 * 1.2 / 7 / 60), String(out.leg));
-  // 0.79 of 20 x level + 2 x level^2 (XP_BASE), reduced only past the game's trivial range
+  // 0.79 of 20 x level + 2 x level^2 (XP_BASE) from level 40, a level's own number below (XP_LOW), reduced only past the game's trivial range
   // (8 here, the default): 7 below is not yet, 15 below is (7 past: 50%). Without a level
   // given, the character's (25 here).
-  assert.deepEqual(out.xp, [3910, 1895, 1895, 950, 160]);
+  assert.deepEqual(out.xp, [3910, 2450, 2450, 1225, 420]);
 });
 
 test('the experience estimate on the owner\'s numbers (level 48, trivial range 5): full, 80% one level past the range, half from three past', () => {
@@ -1194,7 +1194,7 @@ test('the experience estimate on the owner\'s numbers (level 48, trivial range 5
     local E = ns.Route.EstimateXp
     RESULT = ns.Json.Encode({ E(48, 48), E(43, 48), E(42, 48), E(41, 48), E(40, 48), E(39, 48), E(38, 48), E(45, 45) })`);
   // The game gave 4,400 at 48, 2,750 at 42, 1,600 at 40, 1,500 at 39 and 1,450 at 38; 3,900 at 45 for a level 45 character.
-  assert.deepEqual(out, [4400, 3600, 2760, 1980, 1580, 1510, 1440, 3910]);
+  assert.deepEqual(out, [4400, 3600, 2760, 1980, 1580, 1500, 1450, 3910]);
 });
 
 test('experience per minute decides what fits under the caps and the horizon; an area stays together', () => {
@@ -1573,7 +1573,7 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   assert.equal(out.outlookGreen, true);
   assert.equal(out.bandGreen, 'green');
   assert.equal(out.wordsGreen, '9 levels below you: easy');
-  assert.equal(out.xp, 1310, 'four levels past the trivial range of 6: half of 2,615');
+  assert.equal(out.xp, 1400, 'four levels past the trivial range of 6: half of 2,800');
   assert.equal(out.range, 6);
   assert.equal(out.from, 'UnitQuestTrivialLevelRange');
   assert.equal(out.greyLevel, 36);
@@ -1586,7 +1586,7 @@ test('grey: the trivial range (UnitQuestTrivialLevelRange, else GetQuestGreenRan
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ kept = r.stops.o6001 ~= nil, from = d.trivialFrom, band = ns.Route.LevelBand(36), xp = ns.Route.EstimateXp(36, 46) })`));
-  assert.deepEqual(green, { kept: false, from: 'GetQuestGreenRange', band: 'grey', xp: 1310 });
+  assert.deepEqual(green, { kept: false, from: 'GetQuestGreenRange', band: 'grey', xp: 1400 });
   const none = JSON.parse(greyRun('', OFFERED + `
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
@@ -1596,7 +1596,7 @@ test('grey: the trivial range (UnitQuestTrivialLevelRange, else GetQuestGreenRan
   // 10 below, within a range of 8 or not, grey all the same; two levels past the range: 60%.
   // (The green one at 37: left out as green, only on the way, since that option.)
   assert.deepEqual(none, { kept: false, pickup: false, chat: false, from: 'default', range: 8, band: 'grey', words: 'far below you: little experience',
-    xp: 1570, green: false, greenLeft: 1 });
+    xp: 1680, green: false, greenLeft: 1 });
 });
 
 test('grey: the game\'s own colour no longer decides; the diagnostics show it and Questie\'s at the grey level and one above', () => {

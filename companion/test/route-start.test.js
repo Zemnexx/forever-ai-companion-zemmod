@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
+import { buildRouteSystem } from '../src/route.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
@@ -99,9 +100,11 @@ const ORC = `
   OFFER(2161, "A Peon's Burden", 14, 5, 3140, 14, 51, 42)
 `;
 const CAP = (n) => `ns.Route:SetOption("levelCap", ${n})\n`;
+// The limit judged at the character's level now, whatever the plan gives (Route.LevelGate off).
+const NOW = 'ns.Route.LEVEL_GATE_BELOW = 0\n';
 
 test('a level 1 orc in the Valley of Trials, limit +1: its quests, their follow-ups and the class quest are planned; the note says what the limit leaves out', () => {
-  const run = (cap, globals = {}, extra = '') => json(`${CAP(cap)}
+  const run = (cap, globals = {}, extra = '') => json(`${CAP(cap)}${NOW}
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ ids = IDS(r), hard = r.excluded.hard or 0, short = ns.Route.ShortText(r) or "", pool = d.pool, filed = d.poolFiled,
@@ -144,7 +147,7 @@ test('the same for a human in Northshire', () => {
     OFFER(3100, "Simple Letter", -81, 1, 197, 12, 49, 41, { preQuestSingle = { 7 }, requiredClasses = 1, ender = 911 })
     OFFER(18, "Brotherhood of Thieves", 9, 4, 823, 12, 54, 48, { requiredLevel = 2 })`);
   assert.equal(out.err, '');
-  assert.deepEqual(out.ids, [7, 783, 3100, 5261]);
+  assert.deepEqual(out.ids, [7, 18, 783, 3100, 5261], '18, offered from level 2, once the others brought it');
   assert.deepEqual(out.chat, ['Elwynn Forest 783', 'Elwynn Forest 5261']);
 });
 
@@ -182,7 +185,7 @@ test('the chat: a starting area\'s quests once, under the zone; from elsewhere, 
 });
 
 test('Questie\'s own check: a follow-up it hides (not on this server, or by the player) is not planned; one it refuses only for the hand-in to come is', () => {
-  const run = (extra) => json(`${CAP(1)} ${extra}
+  const run = (extra) => json(`${CAP(1)}${NOW} ${extra}
     RESULT = ns.Json.Encode({ ids = IDS(PLAN(true)) })`, {}, START + ORC).ids;
   assert.deepEqual(run(''), [788, 3065, 4641, 97279]);
   assert.deepEqual(run('HIDDEN[788] = true'), [4641, 97279], 'and what it would open');
@@ -217,7 +220,7 @@ test('after the real hand-in: a follow-up is confirmed though Questie notes the 
 });
 
 test('a hand-in that gives a level: the follow-ups now within the limit join by the look after it; the plan says it is out of date', () => {
-  const out = json(`${CAP(1)}
+  const out = json(`${CAP(1)}${NOW}
     ns.Route.SetOption(ns.Route, "resort", true)
     TURN_IN(4641)
     ACCEPT(788, "Cutting Teeth", 2)
@@ -269,4 +272,289 @@ test('quests filed under a dungeon and given outside it follow their kind: work 
   // The dungeon's after the zone's own (and not one whose giver is inside).
   assert.deepEqual(out.chat.map((l) => l.split(' ')[1]).slice(0, 3), ['21', '22', '23']);
   assert.ok(!out.chat.some((l) => l.endsWith(' 905')));
+});
+
+// The level limit at the level the plan brings (Route.LevelGate) --------------------
+// Stand-in xp of the levels; XP: the character's into its level.
+const XP = `
+  XP = 0
+  UnitXP = function() return XP end
+  UnitXPMax = function() return ({ 400, 900, 1400, 2100, 2800, 3600, 4500 })[LEVEL] or 20000 end
+`;
+// Each pick-up of the steps still to do, with the experience missing for it
+// (Route.GateNeed) and what the steps before it give (Route.Earned).
+const GATES = `
+  function GATES(r)
+    local seq, out = {}, {}
+    for _, st in ipairs(r.steps) do if st.stop and not st.state then seq[#seq + 1] = r.stops[st.stop] end end
+    local before = ns.Route.Earned(seq)
+    for i, s in ipairs(seq) do
+      if s.kind == "pickup" and s.atLevel then out[#out + 1] = { q = s.q, at = s.atLevel, need = ns.Route.GateNeed(s), before = before[i] } end
+    end
+    return out
+  end
+  function LINE(r)
+    local out = {}
+    for _, st in ipairs(r.steps) do if st.stop and not st.state then out[#out + 1] = st.stop end end
+    return out
+  end
+`;
+const held = (list) => list.every((g) => g.before >= g.need);
+
+test('below level 20 the limit is judged at the level the plan brings: quests above it now come after enough experience, never before; one the plan never gets to is too hard', () => {
+  const run = (extra, cap = 1) => json(`${CAP(cap)}${extra}
+    local r = PLAN(true)
+    local first = {}
+    for i, st in ipairs(r.steps) do if st.stop == "p790" then first = ns.Route:DetailsText(i) end end
+    RESULT = ns.Json.Encode({ ids = IDS(r), gates = GATES(r), hard = r.excluded.hard or 0, details = first, err = ns.Route.lastError or "",
+      rel = r.stops.o790 and r.stops.o790.rel, why = ns.Route:RouteReason(r, 790, 4) or "", payload = (function() for _, s in ipairs(ns.Route:Payload(r).stops) do if s.id == "p790" then return s.xpNeededBefore end end end)() })`,
+  {}, START + ORC + XP + GATES);
+  const out = run('');
+  assert.equal(out.err, '');
+  for (const q of [788, 789, 790, 4402]) assert.ok(out.ids.includes(q), out.ids.join());
+  assert.deepEqual(out.gates.find((g) => g.q === 790).at, 4, 'level 5, limit +1');
+  assert.equal(out.gates.find((g) => g.q === 790).need, 400 + 900 + 1400 - 140, 'a plan made may be a tenth of a level short (GATE_SLACK)');
+  assert.ok(held(out.gates), JSON.stringify(out.gates));
+  assert.equal(out.rel, 1, 'its work is reckoned for a character of level 4');
+  assert.equal(out.payload, 2560);
+  assert.match(JSON.stringify(out.details), /Planned for when you are level 4 \(your level limit: \+1\)\./);
+  // Less to do before it: never reached, so out, and counted as too hard.
+  const less = run('for _, q in ipairs({ 97279, 789, 4402, 2161 }) do QUESTS[q] = nil end\n');
+  assert.ok(!less.ids.includes(790), less.ids.join());
+  assert.equal(less.hard, 1);
+  assert.equal(less.why, 'level limit (+4, limit +1)');
+});
+
+test('from level 20 on nothing changes: above the limit now is out', () => {
+  const run = (level) => json(`${CAP(1)}
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ ids = IDS(r), hard = r.excluded.hard or 0 })`, {}, START + ORC + XP + `
+    LEVEL = ${level}
+    LOG, COMPLETE = {}, {}
+    for i = 1, 6 do OFFER(20 + i, "Hill " .. i, 14, ${level}, 3140, 14, 51 + i, 42) end
+    OFFER(40, "Later", 14, ${level + 2}, 3140, 14, 55, 44)
+    UnitXPMax = function() return 3000 end`);
+  assert.ok(run(19).ids.includes(40));
+  const at20 = run(20);
+  assert.ok(!at20.ids.includes(40) && at20.hard === 1, JSON.stringify(at20));
+});
+
+test('every order keeps to it: the AI\'s with one too early, a skipped quest, a re-sort with less experience than reckoned, re-sorting off', () => {
+  const out = json(`${CAP(1)}
+    local r = PLAN(true)
+    local a = { local0 = LINE(r) }
+    -- The AI puts Sarkoth first: moved after its experience.
+    local steps, rest = {}, {}
+    for _, id in ipairs(r.localOrder) do
+      local s = r.stops[id]
+      if s.q == 790 then steps[#steps + 1] = { stop = id } else rest[#rest + 1] = { stop = id } end
+    end
+    for _, x in ipairs(rest) do steps[#steps + 1] = x end
+    local got, dropped = ns.Route.CheckAnswer({ steps = steps }, r)
+    local seq = {}
+    for _, st in ipairs(got) do if st.stop then seq[#seq + 1] = r.stops[st.stop] end end
+    a.aiN, a.aiHeld, a.aiMoved = #seq, ns.Route.GateBroken(seq) == nil, dropped["before its level: moved or left out"] ~= nil
+    -- It leaves out what gives the experience: Sarkoth goes too, whole.
+    local few = {}
+    for _, x in ipairs(steps) do if ({ [790] = true, [4641] = true })[r.stops[x.stop].q] then few[#few + 1] = x end end
+    local leftOut = {}
+    for _, x in ipairs(rest) do if r.stops[x.stop].q ~= 4641 then leftOut[#leftOut + 1] = { stop = x.stop, why = "no" } end end
+    local got2, _, out2 = ns.Route.CheckAnswer({ steps = few, leftOut = leftOut }, r)
+    a.few = {}
+    for _, st in ipairs(got2) do if st.stop then a.few[#a.few + 1] = st.stop end end
+    a.fewOut = {}
+    for _, e in ipairs(out2) do a.fewOut[e.stop] = true end
+    -- The player skips most of the rest: what is left never brings level 4.
+    for i, st in ipairs(r.steps) do
+      if st.kind == "pickup" and st.stop ~= "p790" and not st.state then ns.Route:Skip(i) end
+    end
+    a.afterSkip, a.heldSkip = LINE(r), #GATES(r) == 0 or nil
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES);
+  assert.ok(out.local0.includes('p790'));
+  assert.equal(out.aiN, out.local0.length);
+  assert.deepEqual([out.aiHeld, out.aiMoved], [true, true]);
+  assert.deepEqual(out.few, ['t4641']);
+  assert.ok(out.fewOut.p790 && out.fewOut.o790 && out.fewOut.t790, JSON.stringify(out.fewOut));
+  assert.ok(!out.afterSkip.includes('p790') && !out.afterSkip.includes('o790'), out.afterSkip.join());
+  // Re-sorting off: the order stays, what comes too early is gone, saying why.
+  const off = json(`${CAP(1)}
+    ns.Route:SetOption("resort", false)
+    local r = PLAN(true)
+    for i, st in ipairs(r.steps) do
+      if st.kind == "pickup" and st.stop ~= "p790" and not st.state then ns.Route:Skip(i) end
+    end
+    local a = {}
+    for i, st in ipairs(r.steps) do if st.stop == "p790" then a.state, a.why = st.state, st.goneWhy; a.text = ns.Route:Rows()[i].gone end end
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES);
+  assert.deepEqual([off.state, off.why], ['gone', 'level']);
+  assert.match(off.text, /^above your level limit/);
+});
+
+test('a level gained in a fight below level 20: a look once the fight is over', () => {
+  const out = json(`${CAP(1)}${NOW}
+    ns.Route.LEVEL_GATE_BELOW = 20
+    local r = PLAN(true)
+    WAIT(12)
+    local before = r.looks and r.looks.level or 0
+    FIGHT = true
+    InCombatLockdown = function() return FIGHT end
+    LEVEL = 2
+    FIRE("PLAYER_LEVEL_UP", 2)
+    WAIT(15)
+    local a = { before = before, fighting = r.looks and r.looks.level or 0 }
+    FIGHT = false
+    WAIT(15)
+    a.after = r.looks and r.looks.level or 0
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP);
+  assert.deepEqual(out, { before: 0, fighting: 0, after: 1 });
+});
+
+test('experience: the game\'s number first, then QuestieDB\'s for the character\'s level, then the estimate; malformed entries and 0 are not used', () => {
+  const out = json(`
+    local R, QH = ns.Route, ns.QuestHelp
+    local a = { db = { R.QuestXp(790, 5, 5) }, far = { R.QuestXp(790, 5, 30) }, zero = { R.QuestXp(788, 2, 2) }, odd = { R.QuestXp(789, 3, 3) },
+      none = { R.QuestXp(97279, 2, 2) }, delivery = (R.QuestXp(3065, 1, 1)), text = R.QuestXpText() }
+    QH.NoteXp(790, 333, 5)
+    a.learned = { R.QuestXp(790, 5, 5) }
+    a.curve = {}
+    for _, l in ipairs({ 1, 3, 5, 7, 10, 15, 20, 30, 39, 40, 48, 60 }) do a.curve[#a.curve + 1] = R.EstimateXp(l, l) end
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + `
+    LibQuestieDB.Support = { Get = function(n) return n == "QuestXP" and { db = { [790] = { 5, 450 }, [788] = { 2, 0 }, [789] = "250", [97279] = { "a" } } } or nil end }`);
+  assert.deepEqual(out.db, [450, 'questiedb']);
+  assert.deepEqual(out.far, [225, 'questiedb'], 'far below the character: half');
+  assert.deepEqual([out.zero, out.odd, out.none], [[170, 'estimate'], [250, 'estimate'], [170, 'estimate']]);
+  assert.equal(out.delivery, 10, 'a delivery: 40 x 0.2');
+  assert.match(out.text, /; QuestieDB has 1$/);
+  assert.deepEqual(out.learned, [333, 'learned']);
+  // QuestieDB: 450 at 5, 630 at 7, 1,550 at 20, 2,450 at 30, 4,400 at 48, 6,600 at 60.
+  assert.deepEqual(out.curve, [40, 250, 450, 630, 840, 1050, 1550, 2450, 3000, 3160, 4400, 6635]);
+});
+
+// The required level, at the level the plan brings too: a hard rule of the game --------
+// 792 (level 4) is offered from level 2; limit +3, so only that holds it back.
+const GOSSIP = `
+  GIVER_OPEN, OFFERED = nil, {}
+  UnitGUID = function(unit) return unit == "npc" and GIVER_OPEN and ("Creature-0-1-1-1-" .. GIVER_OPEN .. "-0000000001") or (unit == "player" and "Player-1-00ROUTE1") or nil end
+  C_GossipInfo = { GetAvailableQuests = function() return OFFERED end, GetActiveQuests = function() return {} end }
+  function LIST(npc, offered)
+    GIVER_OPEN, OFFERED = npc, {}
+    for _, q in ipairs(offered) do OFFERED[#OFFERED + 1] = { questID = q, title = "Q" .. q, questLevel = 4 } end
+    FIRE("GOSSIP_SHOW")
+  end
+`;
+const STATE = `
+  function STATE(r, id) for i, st in ipairs(r.steps) do if st.stop == id then return st.state or "to do", i, ns.Route:Rows()[i].wait end end return "none" end
+`;
+
+test('a quest offered from a level the plan brings: after the experience for it and a margin, no tolerance while played; one of a kind never', () => {
+  const run = (extra = '') => json(`${CAP(3)}${extra}
+    local r = PLAN(true)
+    local seq = {}
+    for _, st in ipairs(r.steps) do if st.stop then seq[#seq + 1] = r.stops[st.stop] end end
+    local before, a = ns.Route.Earned(seq), { ids = IDS(r), err = ns.Route.lastError or "" }
+    for i, s in ipairs(seq) do if s.id == "p792" then
+      a.before, a.held, a.at, a.rel = before[i], ns.Route.GateNeed(s), s.atLevel, s.rel
+      s.held = nil
+      a.strict = ns.Route.GateNeed(s)
+      for k, st in ipairs(r.steps) do if st.stop == "p792" then a.row, a.details = ns.Route:Rows()[k].wait, ns.Route:DetailsText(k) end end
+    end end
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES);
+  const out = run();
+  assert.equal(out.err, '');
+  assert.ok(out.ids.includes(792), out.ids.join());
+  assert.deepEqual([out.at, out.rel, out.held, out.strict], [2, 2, 400, 440]);
+  assert.ok(out.before >= 440, String(out.before));
+  assert.equal(out.row, 'offered from level 2');
+  assert.match(JSON.stringify(out.details), /Planned for when you are level 2 /);
+  assert.ok(!run('TAGS[792] = { tagID = 1 }\n').ids.includes(792), 'a group quest: its own rule');
+  assert.ok(!run('ns.Route.LEVEL_GATE_BELOW = 0\n').ids.includes(792));
+});
+
+test('at its giver too early: never recorded as not offered, nor gone; with nothing left that gives the level it waits as the last work, re-sorting on or off', () => {
+  const run = (resort) => json(`${CAP(3)}
+    ns.Route:SetOption("resort", ${resort})
+    local r = PLAN(true)
+    LIST(3145, {})
+    WAIT(3)
+    local a = { listed = ns.Core:CharData().questsNotOffered and ns.Core:CharData().questsNotOffered[792] ~= nil or false, records = #ns.QuestHelp.NotOfferedList() }
+    a.atGiver = STATE(r, "p792")
+    -- Everything else skipped: nothing gives level 2 any more.
+    local again = true
+    while again do
+      again = false
+      for i, st in ipairs(r.steps) do
+        if st.stop and not st.state and r.stops[st.stop].q ~= 792 then ns.Route:Skip(i); again = true break end
+      end
+    end
+    LIST(3145, {})
+    WAIT(15)
+    a.left = {}
+    for _, st in ipairs(r.steps) do if st.stop and not st.state then a.left[#a.left + 1] = st.stop end end
+    a.state, _, a.wait = STATE(r, "p792")
+    a.records2 = #ns.QuestHelp.NotOfferedList()
+    local sorts = r.resorted and r.resorted.at
+    -- Level 2: offered.
+    LEVEL = 2
+    FIRE("PLAYER_LEVEL_UP", 2)
+    a.after, _, a.waitAfter = STATE(r, "p792")
+    a.need = ns.Route.GateNeed(r.stops.p792)
+    -- (From now on the giver's silence counts again.)
+    LIST(3145, {})
+    a.records3 = #ns.QuestHelp.NotOfferedList()
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES + GOSSIP + STATE);
+  for (const resort of [true, false]) {
+    const out = run(resort);
+    assert.deepEqual([out.listed, out.records, out.atGiver], [false, 0, 'to do'], `resort ${resort}`);
+    assert.deepEqual(out.left, ['p792', 'o792', 't792']);
+    assert.deepEqual([out.state, out.wait, out.records2], ['to do', 'offered from level 2', 0]);
+    assert.deepEqual([out.after, out.waitAfter ?? null, out.need, out.records3], ['to do', null, 0, 1]);
+  }
+});
+
+test('less experience than reckoned: the pick-up moves after what brings its level, with no tolerance; the AI\'s order too', () => {
+  const out = json(`${CAP(3)}
+    local r = PLAN(true)
+    local a = {}
+    -- 792 first, as an order that forgets its level: moved after 400 experience.
+    local steps = { { stop = "p792" } }
+    for _, id in ipairs(r.localOrder) do if id ~= "p792" then steps[#steps + 1] = { stop = id } end end
+    local got = ns.Route.CheckAnswer({ steps = steps }, r)
+    local seq = {}
+    for _, st in ipairs(got) do if st.stop then seq[#seq + 1] = r.stops[st.stop] end end
+    local before = ns.Route.Earned(seq)
+    a.n, a.of = #seq, #r.localOrder
+    for i, s in ipairs(seq) do if s.id == "p792" then a.before = before[i] end end
+    -- Played: what came before it gave 390 of the 400 (10 short): it waits for the next hand-in.
+    local order = {}
+    for _, st in ipairs(r.steps) do if st.stop then order[#order + 1] = r.stops[st.stop] end end
+    XP = 390
+    local p = r.stops.p792
+    a.broken = ns.Route.GateBroken({ p }) ~= nil
+    XP = 400
+    a.fine = ns.Route.GateBroken({ p }) == nil
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES);
+  assert.equal(out.n, out.of);
+  assert.ok(out.before >= 400, String(out.before));
+  assert.deepEqual([out.broken, out.fine], [true, true]);
+});
+
+test('a predicted follow-up offered from a level not reached yet: confirmed after the hand-in that opens it, and it waits; a look does not add it early', () => {
+  const out = json(`${CAP(3)}
+    local r = PLAN(true)
+    local a = { planned = r.stops.p788 ~= nil and r.stops.p788.predicted == true, req = r.stops.p788 and r.stops.p788.reqLevel }
+    TURN_IN(4641)
+    WAIT(15)
+    a.state, _, a.wait = STATE(r, "p788")
+    a.dropped, a.predicted = #(r.chainDropped or {}), r.stops.p788 and r.stops.p788.predicted or false
+    a.now = ns.QuestHelp.IsAvailable(788)
+    a.broken = false
+    local seq = {}
+    for _, st in ipairs(r.steps) do if st.stop and not st.state then seq[#seq + 1] = r.stops[st.stop] end end
+    a.broken = ns.Route.GateBroken(seq) ~= nil
+    RESULT = ns.Json.Encode(a)`, {}, START + ORC + XP + GATES + STATE + 'QUESTS[788].requiredLevel = 2\n');
+  assert.deepEqual(out, { planned: true, req: 2, state: 'to do', wait: 'offered from level 2', dropped: 0, predicted: false, now: false, broken: false });
+});
+
+test('the AI is told what "xpNeededBefore" means', () => {
+  assert.match(buildRouteSystem('en'), /"xpNeededBefore" goes only after stops that give at least that much experience/);
 });

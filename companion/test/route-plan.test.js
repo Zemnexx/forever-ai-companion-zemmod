@@ -75,6 +75,7 @@ test('stability: 500 yd on, the same quests in the same order; in another zone a
 
 test('picking up: a quest valued like the rest does not push in; one far better does, with "picked up by you" in both languages', () => {
   const run = (locale) => json(FLIGHTS + `
+    ns.Route.MAX_STOPS = 51
     local r = PLAN(true)
     local a = { first = QIDS(r) }
     -- Not in the plan (the stops are full): picked up anyway, it is worth only its pick-up more.
@@ -84,6 +85,7 @@ test('picking up: a quest valued like the rest does not push in; one far better 
     a.second = QIDS(r)
     a.changed = ns.Route.ChangedText(r) or false
     -- A quest the game gave without QuestieDB knowing it before, worth far more.
+    ns.Route.MAX_STOPS = 55
     ADD_QUEST(2300, "Big Find", 1440, 0.55, 0.5, false, 30)
     GetQuestLogRewardXP = function(id) return id == 2300 and 9000 or 900 end
     r = PLAN(true)
@@ -236,7 +238,7 @@ test('grey as the player sees it (level 48): a level 39 follow-up is predicted w
     RESULT = ns.Json.Encode(a)`, {}, CAMP + OWNER48);
   assert.deepEqual(out.predicted, ['p701', 'p702', 'p95326']);
   assert.equal(out.after, 't700', 'after the hand-in that opens it');
-  assert.equal(out.xp, 1510, 'estimated: four levels past the trivial range of 5, half');
+  assert.equal(out.xp, 1500, 'estimated: four levels past the trivial range of 5, half');
   // Nine below with no place known for its work: "Green quests: only on the way" leaves it out of the plan.
   assert.equal(out.inPlan, false);
   assert.equal(out.small, false);
