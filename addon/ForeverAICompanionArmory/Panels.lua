@@ -410,7 +410,7 @@ local function scanRow(r, label, text)
   elseif r.cmp then
     tone = noted(sub, r.link, r.cmp, r.soon)
   end
-  return { t = "row", link = r.link, title = r.name or ("#" .. tostring(r.id)), icon = r.icon, quality = r.q,
+  return { t = "row", link = r.link, title = ns.AuctionScan.NameOf(r), icon = r.icon, quality = r.q,
     right = signed(r.gain), rightColor = tone, sub = table.concat(sub, " · ") }
 end
 
@@ -431,7 +431,7 @@ local function otherUpgrades(blocks, kept, results, list, hidden)
     if r.cmp then tone = noted(extra, r.link, r.cmp, false) end
     local text = table.concat(extra, " · ")
     if text ~= "" and #text <= NOTES_FIT then right = right .. " · " .. text end
-    add(blocks, { t = "row", compact = true, link = r.link, title = r.name or ("#" .. tostring(r.id)), quality = r.q, right = right, rightColor = tone })
+    add(blocks, { t = "row", compact = true, link = r.link, title = ns.AuctionScan.NameOf(r), quality = r.q, right = right, rightColor = tone })
   end
   if total > shown then add(blocks, { t = "p", text = string.format(L.AHS_OTHERS_MORE, total - shown), color = "muted" }) end
 end
@@ -499,6 +499,7 @@ end
 local function wornRow(blocks, slot, weights)
   local worn = ns.Items.Equipped(slot)
   if worn then
+    worn = ns.Items.NamedLink(worn, ns.Items.Name(worn) or ("#" .. (worn:match("item:(%d+)") or "?")))
     local score = weights and ns.Items.Score(worn, weights, slot)
     local sub = L.WEARING
     if weights then

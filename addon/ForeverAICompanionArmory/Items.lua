@@ -46,6 +46,86 @@ Items.SLOTS_FOR = {
   INVTYPE_RELIC = { "ranged" },
 }
 
+-- Names ----------------------------------------------------------------------------
+-- A link does not always carry its item's name: the auction house's sample
+-- link of an item with random stats can read "|h[]|h" (seen on the live client),
+-- it seems until the game has loaded the suffix's name.
+
+-- The name written in a link, or nil.
+function Items.LinkName(link)
+  return type(link) == "string" and not Util.secret(link) and Util.name(link:match("%[(.-)%]")) or nil
+end
+
+-- An item's name: what its link says, else what the game says of the link,
+-- else the name given (known: from an auction house key, or kept from
+-- before), else the item's without its random suffix. suffix: the random
+-- suffix where the caller knows it (else read from the link). Returns the name,
+-- or nil, and whether it is the whole one: false when only the name without
+-- the suffix is known, wherever it came from.
+function Items.Name(link, known, suffix)
+  if type(link) ~= "string" or Util.secret(link) then return nil, false end
+  local id = tonumber(link:match("item:(%d+)"))
+  suffix = num(suffix) or tonumber(link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")) or 0
+  local base = id and Util.name(safe(GetItemInfo, id))
+  local first
+  for _, name in ipairs({ Items.LinkName(link) or false, Util.name(safe(GetItemInfo, link)) or false, Util.name(known) or false }) do
+    if name and (suffix == 0 or name ~= base) then return name, true end
+    first = first or name or nil
+  end
+  first = first or base
+  return first, first ~= nil and suffix == 0
+end
+
+-- The link with this name in its brackets, when they hold another or none;
+-- everything else in it stays. A plain "item:..." has no brackets.
+function Items.NamedLink(link, name)
+  if type(link) ~= "string" or not Util.name(name) or Items.LinkName(link) == name then return link end
+  return (link:gsub("|h%[.-%]|h", function() return "|h[" .. name .. "]|h" end, 1))
+end
+
+-- Whole names the game was asked for: item string -> { id, tries, due, name }.
+local lookups = {}
+
+-- Asks the game for the whole name of an item with a random suffix, once:
+-- the item's data, and its auction house entry while the window is open (once
+-- more when the game says that has arrived). Returns the name that entry
+-- gave, or nil. Drawing the window again asks for nothing new.
+function Items.WantName(link, key)
+  local text = link:match("item:[%-%d:]+")
+  local id = text and tonumber(text:match("item:(%d+)"))
+  if not id then return nil end
+  local w = lookups[text]
+  if not w then
+    w = { id = id, tries = 0, due = true }
+    lookups[text] = w
+    if RequestLoad then pcall(RequestLoad, id) end
+    -- Should no event tell of it, the window looks once more by itself.
+    if C_Timer and C_Timer.After then
+      C_Timer.After(3, function() if ns.UI and ns.UI.Touch then ns.UI:Touch() end end)
+    end
+  end
+  if w.due and w.tries < 2 and key and C_AuctionHouse and C_AuctionHouse.GetItemKeyInfo and ns.Auction and ns.Auction:IsOpen() then
+    w.due, w.tries = false, w.tries + 1
+    local info = safe(C_AuctionHouse.GetItemKeyInfo, key)
+    w.name = type(info) == "table" and Util.name(info.itemName) or w.name
+  end
+  return w.name
+end
+
+-- The game loaded an item (or its auction house entry: key) whose name was
+-- asked for: true when the window should be drawn again.
+function Items.OnName(id, key)
+  id = tonumber(id)
+  local any = false
+  for _, w in pairs(lookups) do
+    if w.id == id then
+      any = true
+      if key then w.due = true end
+    end
+  end
+  return any
+end
+
 -- What the game knows about item ids ---------------------------------------------
 
 -- id -> { state = "ok" | "bad" | "wait", name, link, equipLoc, level, req, quality, icon }
@@ -53,8 +133,9 @@ Items.known = {}
 
 local function read(id)
   local r = { safe(GetItemInfo, id) }
-  local name, link = r[1], r[2]
-  if type(name) ~= "string" or type(link) ~= "string" then return nil end
+  local name, link = Util.name(r[1]), r[2]
+  if not name or type(link) ~= "string" then return nil end
+  link = Items.NamedLink(link, name)
   -- name, link, quality, itemLevel, reqLevel, type, subType, stack, equipLoc, icon
   local quality, level, req, equipLoc, icon
   local ok, all = pcall(function() return { GetItemInfo(id) } end)
@@ -84,7 +165,7 @@ end
 function Items.OnItemInfo(id, success)
   id = tonumber(id)
   local known = id and Items.known[id]
-  if not known or known.state ~= "wait" then return false end
+  if not known or known.state ~= "wait" then return Items.OnName(id) end
   if success == false then
     Items.known[id] = { state = "bad" }
   else
@@ -447,8 +528,7 @@ end
 
 -- An item's name without markup, for a sentence.
 local function nameOf(link)
-  local name = link:match("%[(.-)%]")
-  return Util.clean(name or safe(GetItemInfo, link)) or "?"
+  return Items.Name(link) or ("#" .. (link:match("item:(%d+)") or "?"))
 end
 
 -- A candidate against what is worn where it would go. Returns
@@ -622,7 +702,7 @@ function Items.EffectItems(finds)
     end
     if #lines == 0 then return end
     seen[id] = true
-    out[#out + 1] = { itemId = id, name = (name or nameOf(link)):sub(1, 80), slot = slot, worn = worn, lines = lines }
+    out[#out + 1] = { itemId = id, name = (Util.name(name) or nameOf(link)):sub(1, 80), slot = slot, worn = worn, lines = lines }
   end
   for _, slot in ipairs(Items.SLOT_ORDER) do add(Items.Equipped(slot), slot, true) end
   for _, group in ipairs(type(finds) == "table" and finds or {}) do
@@ -701,22 +781,24 @@ function Items.See(link, src, again)
   local id = tonumber(link:match("item:(%d+)"))
   if not id then return skip(nil, link, "no item id in the link") end
   local instant = instantEquipLoc(id)
-  if type(instant) == "string" and not Items.SLOTS_FOR[instant] then return skip(id, link:match("%[(.-)%]"), "not something to wear") end
+  if type(instant) == "string" and not Items.SLOTS_FOR[instant] then return skip(id, Items.LinkName(link), "not something to wear") end
   local ok, all = pcall(function() return { GetItemInfo(link) } end)
   if not ok then return skip(id, nil, "the game's item function failed: " .. tostring(all)) end
   if type(all) ~= "table" or type(all[1]) ~= "string" then
-    if again then return skip(id, link:match("%[(.-)%]"), "the game never described it") end
+    if again then return skip(id, Items.LinkName(link), "the game never described it") end
     -- Not loaded yet: asked for, and looked at again when it arrives.
     if not waiting[id] and Util.count(waiting) < MAX_WAITING then
       waiting[id] = { link = link, src = src, since = GetTime and GetTime() or 0 }
       if RequestLoad then pcall(RequestLoad, id) end
     end
-    return skip(id, link:match("%[(.-)%]"), "waiting for the game to load it")
+    return skip(id, Items.LinkName(link), "waiting for the game to load it")
   end
   local quality, equipLoc = num(all[3]) or 0, all[9]
-  if quality < 2 then return skip(id, all[1], string.format("quality %d, below uncommon", quality)) end
-  if type(equipLoc) ~= "string" or not Items.SLOTS_FOR[equipLoc] then return skip(id, all[1], "not something to wear (" .. tostring(equipLoc) .. ")") end
-  ns.Store:Remember(id, { n = all[1], s = equipLoc, l = num(all[4]), r = num(all[5]), q = quality, y = all[7] }, src)
+  -- Without a name yet, one kept from before stays (Store:Remember).
+  local name = Items.Name(link)
+  if quality < 2 then return skip(id, name, string.format("quality %d, below uncommon", quality)) end
+  if type(equipLoc) ~= "string" or not Items.SLOTS_FOR[equipLoc] then return skip(id, name, "not something to wear (" .. tostring(equipLoc) .. ")") end
+  ns.Store:Remember(id, { n = name, s = equipLoc, l = num(all[4]), r = num(all[5]), q = quality, y = all[7] }, src)
   Items.seenStats.kept = Items.seenStats.kept + 1
   return true
 end
@@ -727,7 +809,7 @@ function Items.OnSeenInfo(id, success)
   local w = id and waiting[id]
   if not w then return false end
   waiting[id] = nil
-  if success == false then return skip(id, w.link:match("%[(.-)%]"), "the game has no such item") end
+  if success == false then return skip(id, Items.LinkName(w.link), "the game has no such item") end
   if not ns.db then return false end
   return Items.See(w.link, w.src, true)
 end
@@ -815,7 +897,7 @@ local SEE = {
 local function seeChatLoot(message)
   if type(message) ~= "string" or Util.secret(message) then return end
   local src = "loot: " .. tostring(zone())
-  for link in message:gmatch("|Hitem:[^|]+|h%[[^%]]+%]|h") do Items.See(link, src) end
+  for link in message:gmatch("|Hitem:[^|]+|h%[[^%]]*%]|h") do Items.See(link, src) end
 end
 
 function Items.OnEvent(event, ...)

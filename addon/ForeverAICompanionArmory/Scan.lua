@@ -1081,6 +1081,10 @@ function Scan.Seen()
     local req = tonumber(e.r) or 0
     -- No level requirement (many quest rewards): placed by its item level.
     if req <= 0 then req = math.max((tonumber(e.l) or 0) - 5, 0) end
+    if req <= level + 5 and req >= level - 12 then
+      -- Kept without its name by an older version: the game may know it now.
+      if not Util.name(e.n) then e.n = ns.Items.Name("item:" .. id) end
+    end
     if type(e.n) == "string" and req <= level + 5 and req >= level - 12 then
       picked[#picked + 1] = { id = id, e = e }
     end

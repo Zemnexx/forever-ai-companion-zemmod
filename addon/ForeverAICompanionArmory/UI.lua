@@ -989,8 +989,8 @@ function UI:Render(blocks)
       local rightWidth = block.right and ((r.right:GetStringWidth() or 0) + 14) or 0
       local textWidth = bw - (block.icon and 32 or 6) - 8 - rightWidth
       r.title:SetWidth(textWidth)
-      -- An item link draws in the color of its quality.
-      r.title:SetText(block.link and block.link:find("|H") and block.link or tostring(block.title or ""))
+      -- An item link draws in the color of its quality; one without a name would draw as "[]".
+      r.title:SetText(block.link and block.link:find("|H") and ns.Items.LinkName(block.link) and block.link or tostring(block.title or ""))
       color(r.title, block.dim and "muted" or "text")
       r.sub:SetWidth(bw - (block.icon and 32 or 6) - 8)
       local sub = not compact and block.sub ~= "" and block.sub or nil

@@ -210,7 +210,7 @@ local function itemInfo(v)
   end
   local ok, r = pcall(function() return { GetItemInfo(v) } end)
   if ok and type(r) == "table" and type(r[1]) == "string" then
-    out.loaded, out.name, out.link, out.quality, out.req = true, r[1], r[2], num(r[3]), num(r[5])
+    out.loaded, out.name, out.link, out.quality, out.req = true, Util.name(r[1]), r[2], num(r[3]), num(r[5])
     out.equipLoc = out.equipLoc or r[9]
     out.icon = out.icon or r[10]
     out.classID, out.subClassID = out.classID or num(r[12]), out.subClassID or num(r[13])
@@ -706,8 +706,8 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
   if not ns.Items.Stats(link) then return count(stats.notScored, "noStats") end
   local cmp = ns.Items.Compare(link, weights, info.equipLoc)
   if not cmp then
-    -- A few by name, for /armory debug.
-    if #stats.unscored < 3 then stats.unscored[#stats.unscored + 1] = link:match("%[(.-)%]") or info.name end
+    -- A few for /armory debug, as links: their names may only be known later.
+    if #stats.unscored < 3 then stats.unscored[#stats.unscored + 1] = ns.Items.NamedLink(link, ns.Items.Name(link, info.name, e.suffix)) end
     return count(stats.notScored, "noWeights")
   end
   if cmp.blocked then return count(stats.notScored, "twoHand") end
@@ -718,15 +718,13 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
   local keyInfo = C_AuctionHouse.GetItemKeyInfo and safe(C_AuctionHouse.GetItemKeyInfo, e.key)
   keyInfo = type(keyInfo) == "table" and keyInfo or {}
   local r = {
-    id = e.id, link = link, how = how, key = e.key, suffix = e.suffix, equipLoc = info.equipLoc,
-    name = type(keyInfo.itemName) == "string" and keyInfo.itemName or info.name,
+    id = e.id, how = how, key = e.key, suffix = e.suffix, equipLoc = info.equipLoc,
     q = num(keyInfo.quality) or info.quality, icon = keyInfo.iconFileID or info.icon,
     req = req, price = e.price, score = cmp.score, gain = gain, soon = req ~= nil and req > self.run.level or e.part == "soon",
     worn = cmp.score - gain, carry = carry, lose = lose,
   }
-  -- A link the game made carries the suffix's name; the key's name may not.
-  local linked = type(link) == "string" and link:match("|h%[(.-)%]|h")
-  if linked then r.name = linked end
+  r.name = ns.Items.Name(link, Util.name(keyInfo.itemName) or info.name, e.suffix)
+  r.link = ns.Items.NamedLink(link, r.name)
   results[#results + 1] = r
 end
 
@@ -1017,7 +1015,7 @@ function Scan.Sentence(r, below, money)
   if below and num(below.price) and num(r.price) then
     -- One of the best can cost more than another of them and still gain less.
     local d = r.gain - below.gain
-    step = string.format(d >= 0 and L.AHS_STEP or L.AHS_STEP_LESS, gold(r.price - below.price), tostring(below.name or "?"), Util.fmt(math.abs(d), 1))
+    step = string.format(d >= 0 and L.AHS_STEP or L.AHS_STEP_LESS, gold(r.price - below.price), Scan.NameOf(below), Util.fmt(math.abs(d), 1))
   end
   local first = gainText(r)
   local stats = statsText(r)
@@ -1045,12 +1043,38 @@ end
 -- armor: the armor type searched for, when lighter items were left out.
 function Scan.NothingText(list, armor)
   if list.behind then
-    return string.format(L.AHS_NOTHING_BETTER, list.found, tostring(list.behind.name or "?"), Util.fmt(math.abs(list.behind.gain), 1))
+    return string.format(L.AHS_NOTHING_BETTER, list.found, Scan.NameOf(list.behind), Util.fmt(math.abs(list.behind.gain), 1))
   end
   -- Found then, but nothing to compare now: off-hand items with a two-hander worn.
   if (num(list.found) or 0) > 0 then return L.AHS_NOTHING_NOW end
   if armor then return string.format(L.AHS_NOTHING_FOUND_ARMOR, Scan.ArmorName(armor)) end
   return L.AHS_NOTHING_FOUND
+end
+
+-- A result's name for a row or a sentence, never empty.
+function Scan.NameOf(r)
+  return Util.name(r.name) or ("#" .. tostring(r.id))
+end
+
+-- Gives a kept result the name the game has for it now, in its link too. The
+-- search may have found it without one, or with that of the item without its
+-- random suffix: then the game is asked for the whole one, once (WantName).
+-- What is learned is kept with the result.
+local function heal(r)
+  local Items = ns.Items
+  local link = type(r.link) == "string" and r.link or ("item:" .. tostring(r.id))
+  local suffix = tonumber(itemKey(r):match(":(.+)$"))
+  local name, whole = Items.Name(link, r.name, suffix)
+  if not whole then
+    local ok, all = pcall(function() return { GetItemInfo(link) } end)
+    local key = r.key or { itemID = r.id, itemLevel = ok and num(all[4]) or 0, itemSuffix = suffix, battlePetSpeciesID = 0 }
+    local more = Items.WantName(link, key)
+    if more then name = Items.Name(link, more, suffix) end
+  end
+  if name then
+    r.name = name
+    if type(r.link) == "string" then r.link = Items.NamedLink(r.link, name) end
+  end
 end
 
 -- A kept result with today's weights and against what is worn today, scored
@@ -1081,11 +1105,13 @@ end
 -- its items that hides: a search made with every armor type (or before the
 -- choice existed) is held to the same rule when it is shown. exclude: item
 -- ids not counted as hidden (the AI's own picks, shown on their own rows).
--- The items are scored anew (rescore).
+-- The items are scored anew (rescore), and named where the game had no whole
+-- name for them before (heal).
 function Scan.Shown(kept, slot, exclude)
   local results = {}
   local weights = ns.Store:Weights()
   for i, r in ipairs(type(kept) == "table" and type(kept.results) == "table" and kept.results or {}) do
+    heal(r)
     results[i] = weights and rescore(r, weights) or r
   end
   local heaviest = Scan.IsArmor(slot) and ns.Store:HeaviestArmor() and Scan.KnownArmor() or nil
@@ -1214,8 +1240,8 @@ function Scan:OnListings(key)
       r.link, r.how, r.score, r.gain, r.price = bestLink, "listing", cmp.score, cmp.delta, bestPrice
       r.worn = cmp.score - cmp.delta
       r.carry, r.lose = carriers(bestLink, cmp, r.equipLoc, run.weights)
-      local linked = bestLink:match("|h%[(.-)%]|h")
-      if linked then r.name = linked end
+      r.name = ns.Items.Name(bestLink, r.name, r.suffix)
+      r.link = ns.Items.NamedLink(bestLink, r.name)
     end
   end
   later(PAUSE, function()
@@ -1370,8 +1396,11 @@ function Scan.Finds()
     if age and age >= 0 and age * 3600 <= OLD then
       local list = Scan.Picks((Scan.Shown(kept, group)))
       local picks = {}
+      -- One the game has no name for yet is left out: the app takes no find without.
       local function item(r, role)
-        return { itemId = r.id, name = type(r.name) == "string" and r.name:sub(1, 80) or nil, reqLevel = num(r.req), price = num(r.price),
+        local name = Util.name(r.name)
+        if not name then return end
+        picks[#picks + 1] = { itemId = r.id, name = name:sub(1, 80), reqLevel = num(r.req), price = num(r.price),
           score = num(r.score) and Util.round(r.score, 1), gain = num(r.gain) and Util.round(r.gain, 1), role = role }
       end
       for _, p in ipairs(list.picks) do
@@ -1379,9 +1408,9 @@ function Scan.Finds()
         for _, k in ipairs({ "cheapest", "value", "biggest" }) do
           if p.roles[k] then roles[#roles + 1] = ROLE_NAMES[k] end
         end
-        picks[#picks + 1] = item(p.r, #roles > 0 and table.concat(roles, ",") or "step")
+        item(p.r, #roles > 0 and table.concat(roles, ",") or "step")
       end
-      for _, r in ipairs(list.soon) do picks[#picks + 1] = item(r, "soon") end
+      for _, r in ipairs(list.soon) do item(r, "soon") end
       if #picks > 0 then
         out[#out + 1] = { slot = group, ageHours = Util.round(age, 1), level = num(kept.level), picks = picks }
       end
@@ -1502,7 +1531,13 @@ function Scan.Diagnose()
     r.scored or 0, total(r.notScored), counts(r.notScored, NOT_SCORED),
     s.total or 0, s.sample or 0, s.built or 0, s.confirmed or 0, s.differ or 0, s.unconfirmed or 0,
     r.throttleWaits or 0, r.worth or 0, r.picks or 0, r.soonPicks or 0, r.kept and tostring(r.kept) or "nothing (the results before stay)")
-  if r.unscored and #r.unscored > 0 then line = line .. "; nothing to count on: " .. table.concat(r.unscored, ", ") end
+  local unscored = {}
+  for _, item in ipairs(r.unscored or {}) do
+    -- An older version kept names, which could be empty.
+    local id = tostring(item):match("item:(%d+)")
+    unscored[#unscored + 1] = id and (ns.Items.Name(item) or ("#" .. id)) or Util.name(item)
+  end
+  if #unscored > 0 then line = line .. "; nothing to count on: " .. table.concat(unscored, ", ") end
   if r.armor then
     line = line .. string.format("; heaviest armor %s (%s)", tostring(Scan.ArmorName(r.armor)), r.limit and "only that kept" or "every type kept")
   end

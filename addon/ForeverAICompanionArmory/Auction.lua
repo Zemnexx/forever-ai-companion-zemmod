@@ -86,7 +86,7 @@ local function cheapest(name)
       local key = type(r) == "table" and r.itemKey
       if type(key) == "table" and key.itemID then
         local info = AH.GetItemKeyInfo and safe(AH.GetItemKeyInfo, key)
-        local itemName = (type(info) == "table" and info.itemName) or safe((C_Item and C_Item.GetItemInfo) or GetItemInfo, key.itemID)
+        local itemName = (type(info) == "table" and Util.name(info.itemName)) or safe((C_Item and C_Item.GetItemInfo) or GetItemInfo, key.itemID)
         consider(itemName, key.itemID, r.minPrice)
       end
     end

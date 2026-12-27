@@ -87,6 +87,13 @@ function Util.clean(s)
   return s
 end
 
+-- A name as plain text, or nil when it says nothing: the game gives an empty
+-- one for what it has not loaded yet, and in Lua an empty string is a value.
+function Util.name(s)
+  s = Util.clean(s)
+  return s and s:find("%S") and s or nil
+end
+
 function Util.trim(s)
   return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end

@@ -156,6 +156,15 @@ on({ "GET_ITEM_INFO_RECEIVED" }, function(_, itemId, success)
   if ns.Items.OnItemInfo(itemId, success) then touch() end
 end)
 
+-- The names of items with random stats can come later than the items: the
+-- answer to a load asked for, and the auction house's own entry for an item.
+on({ "ITEM_DATA_LOAD_RESULT" }, function(_, itemId)
+  if ns.Items.OnName(itemId) then touch() end
+end)
+on({ "ITEM_KEY_ITEM_INFO_RECEIVED" }, function(_, itemId)
+  if ns.Items.OnName(itemId, true) then touch() end
+end)
+
 on(ns.Items.EVENTS, function(event, ...)
   ns.Items.OnEvent(event, ...)
 end)

@@ -10,6 +10,7 @@ The owner's chest search showed four items, the best at +40, while Hyperion Armo
 - **A slot's search now reads from best to cheapest:** "Best upgrades" (up to 3 by gain, whatever they cost, stopping at one that gains less than half of the first), "Cheaper options" (up to 4 budget steps below them), "Other upgrades found" (up to 10 more, one line each), then the items for the next levels.
 - **More is kept per search** (45 results, 30 before), chosen so the best by gain are never crowded out. An item that cannot be worn now is no longer a pick.
 - The finds sent with a gear request are the same picks, best first.
+- **Fixed after the first 2.34.0 test build:** many rows showed "[]" for a name. The game's sample link for an item with random stats can come with an empty name, most likely because the suffix's name was not loaded yet (not proven). The name is now taken from the game's item data, filled in when it arrives, and saved searches are repaired when shown; at worst a row shows the name without its suffix, or "#id". Such items were also dropped from the finds sent with a gear request, which now carry their names.
 - Limits: school damage counts only after the gear is analyzed again with this build; a healer's model gets no school weights; searches kept from before have at most their 30 results until the slot is searched again.
 - Tested on the stand-in. The school wording comes from one tooltip the owner sent; how the new lists look in the game is not checked.
 
