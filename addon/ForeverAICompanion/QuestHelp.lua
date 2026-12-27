@@ -233,7 +233,7 @@ end
 -- Quests the route saw turned in this session (QUEST_TURNED_IN, or its own
 -- check-off of a hand-in): completed at once, whatever the game's list says yet.
 local justDone = {}
-function QuestHelp.MarkTurnedIn(id) if num(id) then justDone[id] = true end end
+function QuestHelp.MarkTurnedIn(id) if num(id) then justDone[id] = GetTime and GetTime() or 0 end end
 
 local function completedSet()
   local set, n = {}, 0
@@ -326,6 +326,20 @@ local function hasBit(mask, bit) return mask % (bit * 2) >= bit end
 -- QuestieDB.IsDoable, plus its rune setting where it has one. It only removes
 -- quests; the level rules stay ours (Questie's check has none). Internal to
 -- Questie, so every call is guarded: if it changes, the list goes on without it.
+-- IsDoable also tests a quest's prerequisites, against the quests Questie
+-- knows completed: `unsure` (QuestHelp.PreUnsure: one is only assumed done,
+-- or was handed in a moment ago) means its no may be only that. It is not
+-- taken then, unless Questie hides the quest itself: its list of hidden
+-- quests (QuestieCorrections.hiddenQuests: not on this server, an event not
+-- on now), or one the player hid in Questie (Questie.db.char.hidden). With
+-- no answer to those the quest is kept.
+local function questieHidden(id)
+  local ok, hidden = pcall(function() return Questie.db.char.hidden[id] end)
+  if ok and hidden == true then return true end
+  ok, hidden = pcall(function() return QuestieLoader:ImportModule("QuestieCorrections").hiddenQuests[id] end)
+  return ok and hidden == true
+end
+
 local function questieGate()
   local api = type(Questie) == "table" and Questie.API
   if type(api) ~= "table" or api.isReady ~= true then return nil end
@@ -333,9 +347,9 @@ local function questieGate()
   local ok, mod = pcall(QuestieLoader.ImportModule, QuestieLoader, "QuestieDB")
   if not ok or type(mod) ~= "table" or type(mod.IsDoable) ~= "function" then return nil end
   local doable, rune = mod.IsDoable, mod.IsRuneAndShouldBeHidden
-  return function(id)
+  return function(id, unsure)
     local okDoable, yes = pcall(doable, id)
-    if okDoable and yes == false then return false end
+    if okDoable and yes == false and (not unsure or questieHidden(id)) then return false end
     if type(rune) == "function" then
       local okRune, hidden = pcall(rune, id)
       if okRune and hidden == true then return false end
@@ -399,15 +413,63 @@ end
 -- Index ------------------------------------------------------------------------
 -- Quests by zone (QuestieDB's zoneOrSort: positive = the zone's area id), and
 -- the zones' names in the client's language. Built once per session.
+--   byArea: as QuestieDB files them;
+--   byZone: where the readers look a zone's quests up (filedIn). QuestieDB
+--     files many quests under an area with no map of its own (every starting
+--     area: Valley of Trials, Northshire...; a dungeon; a camp), which is
+--     never the zone the character is in nor one of the route's, and a class
+--     quest under its class (CLASS_SORTS). Those are filed under the zone
+--     their quest giver stands in instead (giverZone), after the zone's own;
+--   at: { [quest id] = that zone's area id }, for those quests only.
+-- An area has a map of its own when a zone, city or other map of the
+-- continents has its name (Route.ZoneNames: the same names the route's pool
+-- is read by, so both always agree); with no names, every quest stays as
+-- QuestieDB files it.
 local index
+
+-- The class quest sorts (zoneOrSort) -> class token. (The other sorts below
+-- 0, holidays, professions and the like, stay out of every zone.)
+local CLASS_SORTS = { [-61] = "WARLOCK", [-81] = "WARRIOR", [-82] = "SHAMAN", [-141] = "PALADIN", [-161] = "MAGE", [-162] = "ROGUE",
+  [-261] = "HUNTER", [-262] = "PRIEST", [-263] = "DRUID" }
 
 -- "The Barrens" is also found as "Barrens" in a question.
 local ARTICLES = { "the ", "el ", "la ", "los ", "las " }
+
+-- The zone the giver of quest id stands in: of its NPCs the character's
+-- faction can deal with (else its objects), in order, the first with a
+-- place in a zone with a map (hasMap); that NPC's lowest area id, as
+-- spawnPoints orders them. One zone for each quest. nil: none known.
+local function giverZone(db, id, faction, hasMap)
+  local by = get(db.quest, id, "startedBy")
+  if type(by) ~= "table" then return nil end
+  local function first(entity, givers, npcs)
+    for _, g in ipairs(type(givers) == "table" and givers or {}) do
+      local friendly = npcs and get(entity, g, "friendlyToFaction")
+      if type(friendly) ~= "string" or (faction and friendly:find(faction, 1, true)) then
+        local best
+        local spawns = get(entity, g, "spawns")
+        for area, points in pairs(type(spawns) == "table" and spawns or {}) do
+          if num(area) and type(points) == "table" and (not best or area < best) and hasMap(area) then
+            -- (An instance's points are negative: no place on a map.)
+            for _, pt in ipairs(points) do
+              if type(pt) == "table" and (num(pt[1]) or -1) >= 0 and (num(pt[2]) or -1) >= 0 then best = area break end
+            end
+          end
+        end
+        if best then return best end
+      end
+    end
+  end
+  return first(db.npc, by[1], true) or first(db.object, by[2])
+end
 
 local function buildIndex(db, step)
   local ok, ids = pcall(db.quest.GetAllIds)
   if not ok or type(ids) ~= "table" then return nil end
   local byArea, names, byName, byQuest, opens = {}, {}, {}, {}, {}
+  -- The character's own class quests (the others are never for them).
+  local classToken = UnitClass and select(2, UnitClass("player")) or nil
+  local classQuests = {}
   -- Chains, the other way round: a quest -> the quests it opens (those that
   -- name it in preQuestSingle or preQuestGroup, and its nextQuestInChain).
   local function opened(by, id)
@@ -429,6 +491,8 @@ local function buildIndex(db, step)
       local list = byArea[zone]
       if not list then list = {}; byArea[zone] = list end
       list[#list + 1] = id
+    elseif zone and classToken and CLASS_SORTS[zone] == classToken then
+      classQuests[#classQuests + 1] = id
     end
     -- Quests by name (lowercase), to find the ones named in a question.
     local qname = get(db.quest, id, "name")
@@ -440,8 +504,56 @@ local function buildIndex(db, step)
     end
     if i % 25 == 0 then step() end
   end
+  -- The quests of areas with no map, and the class's, by their giver's zone.
+  local R = ns.Route
+  local okNames, zoneNames = pcall(function() return R.ZoneNames() end)
+  if not okNames or type(zoneNames) ~= "table" or next(zoneNames) == nil then zoneNames = nil end
+  local known = {}
+  local function hasMap(area)
+    if known[area] == nil then
+      local name = areaName(area)
+      known[area] = name ~= nil and zoneNames[name] ~= nil
+    end
+    return known[area]
+  end
+  local byZone, at, filed = byArea, {}, { areas = 0, class = 0, noPlace = 0, off = not zoneNames or nil }
+  if zoneNames then
+    byZone = {}
+    local side = UnitFactionGroup and UnitFactionGroup("player")
+    side = (side == "Alliance" and "A") or (side == "Horde" and "H") or nil
+    local groups = { { ids = classQuests, count = "class" } }
+    for area, list in pairs(byArea) do
+      if hasMap(area) then byZone[area] = list else groups[#groups + 1] = { ids = list, count = "areas", area = area } end
+    end
+    -- (By area id: the same order in every session.)
+    table.sort(groups, function(a, b) return (a.area or 0) < (b.area or 0) end)
+    local own, looked = {}, 0
+    for _, g in ipairs(groups) do
+      for _, id in ipairs(g.ids) do
+        local zone = giverZone(db, id, side, hasMap)
+        if zone then
+          -- (The zone's own list stays QuestieDB's: a copy takes these.)
+          if not own[zone] then
+            own[zone] = {}
+            for i, q in ipairs(byArea[zone] or {}) do own[zone][i] = q end
+            byZone[zone] = own[zone]
+          end
+          table.insert(own[zone], id)
+          at[id] = zone
+          filed[g.count] = filed[g.count] + 1
+        else
+          filed.noPlace = filed.noPlace + 1
+        end
+        looked = looked + 1
+        if looked % 10 == 0 then step() end
+      end
+    end
+  end
   local n = 0
-  for area, list in pairs(byArea) do
+  local areas = {}
+  for area, list in pairs(byArea) do areas[area] = list end
+  for area, list in pairs(byZone) do areas[area] = list end
+  for area, list in pairs(areas) do
     local name = areaName(area)
     if name then
       names[area] = name
@@ -452,13 +564,38 @@ local function buildIndex(db, step)
       end
       for _, k in ipairs(keys) do
         local other = byName[k]
-        if not other or #byArea[other] < #list then byName[k] = area end
+        if not other or #areas[other] < #list then byName[k] = area end
       end
     end
     n = n + 1
     if n % 25 == 0 then step() end
   end
-  return { byArea = byArea, names = names, byName = byName, byQuest = byQuest, opens = opens }
+  return { byArea = byArea, byZone = byZone, at = at, filed = filed, names = names, byName = byName, byQuest = byQuest, opens = opens }
+end
+
+-- The quests to look up for an area: those filed under the zone (the ones
+-- given there from areas with no map, and the class's, among them); for an
+-- area with no map of its own, those QuestieDB files under it.
+local function filedIn(area) return area and (index.byZone[area] or index.byArea[area]) or {} end
+
+-- Is quest id one QuestieDB files under an instance, filed by its giver's
+-- zone instead? In the lists cut to a length those go after the others:
+-- many are the instance's though nothing marks them so (their creatures
+-- have no place in its data).
+function QuestHelp.FromInstance(id)
+  if not (index and index.at[id]) then return false end
+  local db, areas = database(), QuestHelp.Instances()
+  local sort = db and areas and num(get(db.quest, id, "zoneOrSort"))
+  return sort ~= nil and areas[sort] ~= nil
+end
+
+-- How many quests are filed by their giver's zone, for the diagnostics; nil
+-- before the index is built.
+function QuestHelp.FiledText()
+  local f = index and index.filed
+  if not f then return nil end
+  if f.off then return "none: no zone map names from the game" end
+  return string.format("%d from areas with no map of their own, %d of the class; %d with no giver for this faction placed in a zone", f.areas, f.class, f.noPlace)
 end
 
 local function areaFor(name)
@@ -486,6 +623,26 @@ local function anyDoneOrActive(ids, p)
   for _, id in ipairs(list(ids)) do if p.completed[id] or p.log[id] then return true end end
   return false
 end
+-- Does quest id have its prerequisites only counting a quest Questie may not
+-- know completed yet: one handed in by assumption (QuestHelp:Opens: p.real,
+-- the quests really completed), or in the last QUESTIE_LATE seconds
+-- (justDone: Questie notes a hand-in in its own time)? Then the no of its
+-- IsDoable says nothing (questieGate); our own checks judge them.
+QuestHelp.QUESTIE_LATE = 60
+function QuestHelp.PreUnsure(db, id, p)
+  local real, t = p.real or p.completed, GetTime and GetTime() or 0
+  local function sure(q) return real[q] and not (justDone[q] and t - justDone[q] < QuestHelp.QUESTIE_LATE) end
+  local one, any = false, false
+  for _, q in ipairs(list(get(db.quest, id, "preQuestSingle"))) do
+    if sure(q) then one = true elseif p.completed[q] then any = true end
+  end
+  if any and not one then return true end
+  for _, q in ipairs(list(get(db.quest, id, "preQuestGroup"))) do
+    if p.completed[q] and not sure(q) then return true end
+  end
+  return false
+end
+
 local function pairSet(v) return type(v) == "table" and num(v[1]) and v[1] ~= 0 end
 
 -- Raw reputation with a faction, as the game counts it (QuestieDB's thresholds).
@@ -1225,7 +1382,7 @@ local CHECKS = {
       QuestHelp.LevelWord(g.level), g.via == "seen" and string.format("giver %s seen unfriendly", tostring(g.npc))
       or string.format("%s not offered", tostring(g.from))) or nil
   end },
-  { key = "questie", run = function(c) return not (c.p.gate and not c.p.gate(c.id)), "Questie hides it" end },
+  { key = "questie", run = function(c) return not (c.p.gate and not c.p.gate(c.id, QuestHelp.PreUnsure(c.db, c.id, c.p))), "Questie hides it" end },
   { key = "name", run = function(c)
     c.name = get(c.Q, c.id, "name")
     return type(c.name) == "string", "no name in QuestieDB"
@@ -1370,7 +1527,7 @@ function QuestHelp.ItemsOnly(id)
   return any(obj[3]) and not any(obj[1]) and not any(obj[2]) and not any(obj[5])
 end
 
-QuestHelp.NEARBY_SCAN = 200 -- quests of the current zone looked at for the route's "nearby left out"
+QuestHelp.NEARBY_SCAN = 300 -- quests of the current zone looked at for the route's "nearby left out"
 
 -- The current zone's quests not completed and not in the log, each with the
 -- first rule it fails (nil when it passes them all) and where its giver is
@@ -1388,7 +1545,7 @@ function QuestHelp:Nearby(yield)
   if not area then return nil end
   p.area = area
   local out = {}
-  for i, id in ipairs(index.byArea[area] or {}) do
+  for i, id in ipairs(filedIn(area)) do
     if i > self.NEARBY_SCAN then break end
     if not p.completed[id] and not p.log[id] then
       local c = { db = db, Q = db.quest, id = id, p = p, area = area }
@@ -1416,23 +1573,40 @@ end
 -- nearest. { zone, quests, more = how many more there are }. With none:
 -- { zone, none = true } when keepEmpty (the current zone, a zone asked about),
 -- nil otherwise. (Who gives each, giverKey, only for the route: p.forRoute.)
+-- A quest filed here by its giver that is of a kind (a raid's, an elite one)
+-- or that QuestieDB files under an instance goes after the others, so it
+-- takes no place of theirs. A quest is listed once for one p: not one an
+-- earlier list has, nor (an area with no map asked for by a log header) one
+-- given in a zone listed already.
 local function zoneList(db, area, p, max, step, keepEmpty)
-  local rows = {}
-  for i, id in ipairs(index.byArea[area] or {}) do
-    local row = available(db, id, p, area)
-    if row then rows[#rows + 1] = row end
+  local rows, elsewhere = {}, false
+  p.listed, p.listedZones = p.listed or {}, p.listedZones or {}
+  for i, id in ipairs(filedIn(area)) do
+    local home = index.at[id]
+    if p.listed[id] or (home and home ~= area and p.listedZones[home]) then
+      elsewhere = true
+    else
+      local row = available(db, id, p, area)
+      if row then
+        if home == area and (QuestHelp.FromInstance(id) or QuestHelp.Kind(id)) then row.late = true end
+        rows[#rows + 1] = row
+      end
+    end
     if i % 10 == 0 then step() end
   end
-  if #rows == 0 then return keepEmpty and { zone = index.names[area], none = true } or nil end
+  p.listedZones[area] = true
+  if #rows == 0 then return keepEmpty and not elsewhere and { zone = index.names[area], none = true } or nil end
   local function gap(r) return abs((r.level or p.level) - p.level) end
   table.sort(rows, function(a, b)
+    if a.late ~= b.late then return not a.late end
     if gap(a) ~= gap(b) then return gap(a) < gap(b) end
     if (a.dist or huge) ~= (b.dist or huge) then return (a.dist or huge) < (b.dist or huge) end
     return a.name < b.name
   end)
   local quests = {}
   for i = 1, math.min(max, #rows) do
-    rows[i].dist = nil
+    rows[i].dist, rows[i].late = nil, nil
+    p.listed[rows[i].id] = true
     if not p.forRoute then rows[i].giverKey, rows[i].spots = nil, nil end
     quests[i] = rows[i]
   end
@@ -1450,7 +1624,7 @@ local function questStatus(db, id, p)
   end
   local s = { id = id, name = nameOf(id) }
   local zone = num(get(Q, id, "zoneOrSort"))
-  if zone and zone > 0 and index then s.zone = index.names[zone] end
+  if index then s.zone = zone and zone > 0 and index.names[zone] or index.names[index.at[id]] end
   local level = questLevel(Q, id)
   if level > 0 then s.level = level end
   if p.completed[id] then s.status = "done" return s end
@@ -1511,7 +1685,7 @@ local function questStatus(db, id, p)
     local known = knowsSpell(abs(spell))
     if known ~= nil and known ~= (spell > 0) then add(spell > 0 and "needs a spell you don't know" or "not once you know a certain spell") end
   end
-  if #why == 0 and p.gate and not p.gate(id) then add("Questie hides it (not on this server, or you hid it)") end
+  if #why == 0 and p.gate and not p.gate(id, QuestHelp.PreUnsure(db, id, p)) then add("Questie hides it (not on this server, or you hid it)") end
   if #why > 0 then s.status, s.why = "notYet", why return s end
   s.status = "available"
   if level > 0 and QuestHelp.IsGrey(level, p.level) then s.color = "grey"
@@ -1588,7 +1762,7 @@ local function doneIn(db, area, zone, p, step)
     local i = 0
     for id in pairs(p.completed) do
       i = i + 1
-      if num(get(db.quest, id, "zoneOrSort")) == area then add(get(db.quest, id, "name")) end
+      if num(get(db.quest, id, "zoneOrSort")) == area or index.at[id] == area then add(get(db.quest, id, "name")) end
       if i % 25 == 0 then step() end
     end
   end
@@ -2324,7 +2498,7 @@ function QuestHelp:LearnNotOffered(offered)
     if num(q) and not seen[q] then seen[q] = true; ids[#ids + 1] = q end
   end
   if #ids == 0 then
-    for _, q in ipairs(p.area and index.byArea[p.area] or {}) do
+    for _, q in ipairs(filedIn(p.area)) do
       local by = get(db.quest, q, "startedBy")
       for _, e in ipairs(type(by) == "table" and list(by[kind == "object" and 2 or 1]) or {}) do
         if e == giver and not seen[q] then seen[q] = true; ids[#ids + 1] = q end
@@ -3821,7 +3995,13 @@ local function questNeeds(db, id, step)
   local need = { targets = targets, areas = zone and questAreas(targets, zone) or {}, zone = zone and zoneName(zone) or nil, split = split }
   -- The quest's own zone in QuestieDB (zoneOrSort), by name: where its work
   -- is when no target has a place.
-  if home then need.home = zoneName(home) end
+  -- (One filed by its giver's zone, index.at: that zone, which has a map;
+  -- not an instance's quest, whose work is not where its giver stands, nor
+  -- a class's, which says no place: none.)
+  if home then
+    local given = index and index.at[id]
+    need.home = zoneName(given and not (QuestHelp.Instances() or {})[home] and given or home)
+  end
   for _, t in ipairs(targets) do
     t.clusters = nil
     if t.kind == "explore" then need.explore = true end
@@ -3849,9 +4029,9 @@ local function questNeeds(db, id, step)
   -- Items it needs that are no objective and that its giver doesn't hand
   -- over (requiredSourceItems, sourceItemId): the route leaves it out unless
   -- they are in the bags.
-  local given = num(get(Q, id, "sourceItemId"))
+  local handed = num(get(Q, id, "sourceItemId"))
   for _, item in ipairs(list(get(Q, id, "requiredSourceItems"))) do
-    if num(item) and item ~= given and not seen["i" .. item] then
+    if num(item) and item ~= handed and not seen["i" .. item] then
       need.needsItems = need.needsItems or {}
       if #need.needsItems < 4 then need.needsItems[#need.needsItems + 1] = item end
     end
@@ -4078,7 +4258,8 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- with no place) leaves it under its own zone. At most `max` are kept: the
 -- ones nearest the character's level first, then those of the zones with
 -- the most quests, by zone name and id; elite, group and dungeon quests
--- after the others, and those above the cap after all.
+-- after the others (and those of an instance's area: FromInstance), and
+-- those above the cap after all.
 -- Nothing here depends on where the character stands: the same pool from
 -- any place on the continent.
 --
@@ -4087,7 +4268,8 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- them, those above the cap marked `above`), extra = up to EXTRA_ROWS of those past the bound
 -- that share work with the route (in share.zones only) } }, or nil without
 -- QuestieDB or its index. What was read is left in QuestHelp.lastPool = {
--- read, prefiltered, kept, beyond, zones }. Runs a little per frame (yield).
+-- read, prefiltered, kept, beyond, zones, filed, filedKept }. Runs a little
+-- per frame (yield).
 function QuestHelp:ZoneOutlook(yield, names, opts)
   local db = index and database()
   if not db then return nil end
@@ -4112,12 +4294,14 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   end
   local Q = db.quest
   local buckets, order = {}, {}
-  local stats = { read = 0, prefiltered = 0, kept = 0, beyond = 0, zones = 0 }
+  -- (filed: those filed by their giver's zone, index.at; filedKept: in the pool.)
+  local stats = { read = 0, prefiltered = 0, kept = 0, beyond = 0, zones = 0, filed = 0, filedKept = 0 }
   local n = 0
-  for area, ids in pairs(index.byArea) do
+  for area, ids in pairs(index.byZone) do
     local name = index.names[area]
     if name and names and names[name] then
       for i, id in ipairs(ids) do
+        if index.at[id] then stats.filed = stats.filed + 1 end
         -- The cheap reads first: the levels (the game's, when it showed it: questLevel).
         local level = questLevel(Q, id)
         local minLevel = num(get(Q, id, "requiredLevel")) or 0
@@ -4128,7 +4312,13 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
           stats.prefiltered = stats.prefiltered + 1
         else
           stats.read = stats.read + 1
-          local row = available(db, id, p, area)
+          -- (One filed by its giver's zone: every place its givers stand in, for the route to choose.)
+          local home = area
+          if index.at[id] then
+            local own = num(get(Q, id, "zoneOrSort"))
+            home = own and own > 0 and own or nil
+          end
+          local row = available(db, id, p, home)
           if row then
             row.kind = QuestHelp.Kind(id)
             if kindKept(row) then
@@ -4140,6 +4330,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
               if target == name then bucket.area = area end
               row.dist = nil
               row.zoneName = target
+              row.late = QuestHelp.FromInstance(id) or nil
               bucket.rows[#bucket.rows + 1] = row
             end
           end
@@ -4159,7 +4350,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   local function gap(r) return abs((r.level or p.level) - p.level) end
   local function late(r)
     if opts.easyElites and not r.above and (r.kind == "elite" or r.kind == "group") then return 0 end
-    return r.above and 2 or (r.kind and 1) or 0
+    return r.above and 2 or ((r.kind or r.late) and 1) or 0
   end
   table.sort(all, function(a, b)
     if late(a) ~= late(b) then return late(a) < late(b) end
@@ -4172,7 +4363,13 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   local max = num(opts.max) or self.POOL_MAX
   local kept = {}
   for i, row in ipairs(all) do
-    if i <= max then kept[row] = true; stats.kept = stats.kept + 1 else stats.beyond = stats.beyond + 1 end
+    if i <= max then
+      kept[row] = true
+      stats.kept = stats.kept + 1
+      if index.at[row.id] then stats.filedKept = stats.filedKept + 1 end
+    else
+      stats.beyond = stats.beyond + 1
+    end
   end
   local out = {}
   for _, name in ipairs(order) do
@@ -4187,7 +4384,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
     end)
     local keep, past = {}, {}
     for _, row in ipairs(rows) do
-      row.zoneName = nil
+      row.zoneName, row.late = nil, nil
       if kept[row] then keep[#keep + 1] = row else past[#past + 1] = row end
     end
     out[name] = { n = #rows, levels = levels, rows = keep, area = buckets[name].area }
@@ -4219,7 +4416,10 @@ QuestHelp.Pool = QuestHelp.ZoneOutlook
 -- (and `assumed`, a set of more quests handed in by then) counted as done:
 -- their other prerequisites, the character's level, race and class, a
 -- giver this faction can take them from. Not one in the log, done, or in
--- `ids`. Returns { { row (as ForRoute gives it, with kind), from = the
+-- `ids`. Questie's own check knows only the quests really completed: its no
+-- to a quest whose prerequisites are only assumed is not taken, unless it
+-- hides the quest itself (questieGate).
+-- Returns { { row (as ForRoute gives it, with kind), from = the
 -- quest that opens it } }, or nil without QuestieDB or its index.
 function QuestHelp:Opens(ids, assumed, yield)
   local db = index and database()
@@ -4233,6 +4433,7 @@ function QuestHelp:Opens(ids, assumed, yield)
   for _, id in ipairs(type(ids) == "table" and ids or {}) do if num(id) then extra[id] = true end end
   for id in pairs(type(assumed) == "table" and assumed or {}) do extra[id] = true end
   p.completed = setmetatable({}, { __index = function(_, k) return real[k] or extra[k] end })
+  p.real = real
   local out, seen = {}, {}
   for _, id in ipairs(type(ids) == "table" and ids or {}) do
     for _, f in ipairs(index.opens[id] or {}) do

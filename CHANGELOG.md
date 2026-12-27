@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.35.0 (addon 1.38.0)
+
+### Fixed: the quest route found almost nothing in a starting area
+
+A level 1 orc in the Valley of Trials got a plan of one step, the hand-in in the quest log, while the chat's list knew of a quest from the same giver.
+
+- **Quests filed under a part of a zone are found.** QuestieDB files every race's starting-area quests under an area with no map of its own (Valley of Trials, Northshire...), and the route only read areas with a map. They are now filed under the zone their quest giver stands in, for the plan, the looks on the way, the chat's list and the diagnostics.
+- **Your class's quests are planned too.** They are filed under the class, which no list read.
+- **Follow-ups are planned with Questie loaded.** Its own check refuses a quest whose prerequisite is not handed in yet, so a follow-up the plan's own hand-in would open was always left out. That no is ignored when the prerequisite is only planned, or was handed in during the last minute; a quest Questie hides for another reason stays out. High-level plans can now show follow-ups as well.
+- **A short plan says more:** how many quests your level limit leaves out and how far above it the nearest is, also when none is right above the limit, and the same for the follow-ups of the plan.
+- Dungeon and raid quests filed this way follow the rules of their kind.
+- `/ia datos`: how many quests were filed by their giver's zone.
+- Tested on the stand-in only. The names of Questie's hidden lists are from memory, not from its source.
+
 ## 2.35.0 (addon 1.37.7)
 
 ### Fixed: missing random-stat items and Holy damage without a score (Armory 0.17.0)

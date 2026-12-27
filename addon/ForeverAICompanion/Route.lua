@@ -1346,6 +1346,8 @@ local function continentZoneNames(cont)
   return names
 end
 
+Route.ZoneNames = continentZoneNames
+
 -- What a quest needs ------------------------------------------------------------------
 -- QuestHelp:Needs reads it from QuestieDB; the plan keeps it short: { t =
 -- { { k = key, n = name, c = count (from the quest log, when it is there),
@@ -2058,7 +2060,8 @@ function Route:Build(yield)
   -- or handed in too, the level limit, the options, a giver known), as
   -- predicted pick-ups after that hand-in; and theirs (CHAIN_DEPTH). The
   -- ones left out, with why (CHAIN_LEFT_KEPT at most), for the diagnostics.
-  local predicted, chainLeftOut, chainOut = {}, {}, {}
+  -- chainHard: those above the level limit, { [id] = levels above the character }.
+  local predicted, chainLeftOut, chainOut, chainHard = {}, {}, {}, {}
   local function chainLeft(row, from, why)
     if chainOut[row.id] or #chainLeftOut >= Route.CHAIN_LEFT_KEPT then return end
     chainOut[row.id] = true
@@ -2083,7 +2086,10 @@ function Route:Build(yield)
         if type(row) == "table" and num(row.id) and not seen["p" .. row.id] and not log[row.id] and not completed(row.id) then
           local why, way = leftOutWhy(row.kind, row.grey, opts, row.level, level)
           if not why and self:ProfessionBlock(row.id) then why = "profession" end
-          if not why and tooHard(row.level) then why = "hard" end
+          if not why and tooHard(row.level) then
+            why = "hard"
+            chainHard[row.id] = row.level - level
+          end
           local p = not why and namedPlace(row.at)
           if p and placed(p) then
             p.giver, p.giverKey, p.spots = row.giver, row.giverKey, row.spots
@@ -2146,6 +2152,7 @@ function Route:Build(yield)
     needStats = help and ns.QuestHelp.Needs and stats or nil, excludedIds = excludedIds, nearby = nearby,
     professionSkipped = #professionSkipped > 0 and professionSkipped or nil,
     chainLeftOut = #chainLeftOut > 0 and chainLeftOut or nil, rareLeft = rareLeft, itemLeft = itemLeft, hardRel = hardRel,
+    chainHard = chainHard,
     placeConflicts = #env.conflicts > 0 and env.conflicts or nil }
 end
 
@@ -9239,9 +9246,17 @@ function Route:NewPlan(built, yield, opts)
   -- the level limit leaves out).
   if minutes < minMinutes - 1e-9 then
     local cap = num(self:Option("levelCap")) or 0
-    local hard, nextUp = excluded.hard or 0, 0
-    for _, rel in pairs(built.hardRel or {}) do if cap > 0 and rel == cap + 1 then nextUp = nextUp + 1 end end
-    r.short = { minutes = r.minutes, cap = cap, hard = hard, nextUp = nextUp, least = minMinutes, horizon = horizon, left = info.leftWhy }
+    local hard, nextUp, nearest = excluded.hard or 0, 0, nil
+    for _, rel in pairs(built.hardRel or {}) do
+      if cap > 0 and rel == cap + 1 then nextUp = nextUp + 1 end
+      if cap > 0 and rel > cap then nearest = math.min(nearest or rel, rel) end
+    end
+    if nextUp > 0 then nearest = nil end
+    -- The follow-ups its hand-ins open above the limit: how many, the nearest's levels above.
+    local chainHard, chainNearest = 0, nil
+    for _, rel in pairs(built.chainHard or {}) do chainHard, chainNearest = chainHard + 1, math.min(chainNearest or rel, rel) end
+    r.short = { minutes = r.minutes, cap = cap, hard = hard, nextUp = nextUp, nearest = nearest, chainHard = chainHard > 0 and chainHard or nil,
+      chainNearest = chainNearest, least = minMinutes, horizon = horizon, left = info.leftWhy }
   end
   -- The quests to pick up this plan weighed and left out: a look on the way
   -- never adds them back (Route:AddLooked).
@@ -9941,7 +9956,15 @@ function Route.ShortReasons(r, texts)
   if (num(left.time) or 0) > 0 then out[#out + 1] = string.format(texts.ROUTE_SHORT_TIME, left.time, num(e.horizon) or Route.PLAN_MAX_MINUTES) end
   local cap = num(e.cap) or 0
   if cap > 0 and (num(e.hard) or 0) > 0 then
-    out[#out + 1] = string.format(texts.ROUTE_SHORT_CAP, cap, e.hard, num(e.nextUp) or 0, cap + 1)
+    -- (None right above the limit: how far the nearest is.)
+    if num(e.nearest) then
+      out[#out + 1] = string.format(texts.ROUTE_SHORT_CAP_FAR, cap, e.hard, e.nearest)
+    else
+      out[#out + 1] = string.format(texts.ROUTE_SHORT_CAP, cap, e.hard, num(e.nextUp) or 0, cap + 1)
+    end
+  end
+  if cap > 0 and (num(e.chainHard) or 0) > 0 and num(e.chainNearest) then
+    out[#out + 1] = string.format(texts.ROUTE_SHORT_CHAIN, cap, e.chainHard, e.chainNearest)
   end
   return out
 end
@@ -15885,6 +15908,11 @@ function Route:Diagnostics()
     local p = r.pool
     d.pool = string.format("%d read, %d prefiltered by level, %d kept in %d zones, %d past the bound of %d", p.read or 0,
       p.prefiltered or 0, p.kept or 0, p.zones or 0, p.beyond or 0, Route.POOL_MAX)
+    -- Those QuestieDB files under a subzone, a dungeon or a class (QuestHelp's index).
+    if (num(p.filed) or 0) > 0 then
+      d.pool = d.pool .. string.format("; %d of them filed by their giver's zone, %d kept", p.filed, num(p.filedKept) or 0)
+    end
+    d.poolFiled = ns.QuestHelp and ns.QuestHelp.FiledText and ns.QuestHelp.FiledText() or nil
     local o = type(p.other) == "table" and p.other
     if o then
       d.poolOther = string.format("%s: %d read, %d kept in %d zones, %d past the bound of %d", tostring(o.continent), o.read or 0,
