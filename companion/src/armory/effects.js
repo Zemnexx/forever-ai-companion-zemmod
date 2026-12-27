@@ -3,12 +3,13 @@
 // is no plain stat). With a gear plan the AI writes each one as a patch to
 // the character's kept combat model, the simulator measures the model with
 // and without it on the same random numbers, and the gain is put in the unit
-// of the plan's weights, so the addon can add it to an item's score.
+// of the plan's weights, so the addon can add it to an item's score. The same
+// way it measures what spell damage of a single school is worth.
 import { list, num, round, str, strings, text } from './json.js';
 import { nameKey, sameName, validId } from './item-ids.js';
 import { applyIdea } from './discover.js';
 import { baselineOf } from './rotation.js';
-import { gainMeter } from './sim/engine.js';
+import { gainMeter, RULES } from './sim/engine.js';
 
 export const MAX_EFFECTS = 12;
 const MAX_LINES = 4;
@@ -126,27 +127,73 @@ export function ownPatch(sim, itemId) {
   return procs.length || buffs.length || patch.modifiers.length || stats.length ? patch : null;
 }
 
+// The kept model ready to be measured against (its own run is done once), or
+// null when it cannot run.
+export function keptMeter(kept, { iterations = 300, seed = 1 } = {}) {
+  return gainMeter(baselineOf(kept), { iterations: Math.min(iterations, MAX_ITERATIONS), seed, metric: kept.metric ?? kept.weights?.metric });
+}
+
+// Spell damage of one school ("Increases damage done by Holy spells and
+// effects by up to 41"), under the names the addon reads such lines as.
+const SCHOOL_KEYS = {
+  holy: 'HOLY_SPELL_DAMAGE', fire: 'FIRE_SPELL_DAMAGE', frost: 'FROST_SPELL_DAMAGE',
+  shadow: 'SHADOW_SPELL_DAMAGE', nature: 'NATURE_SPELL_DAMAGE', arcane: 'ARCANE_SPELL_DAMAGE',
+};
+
+// The schools of the model's damage that grows with spell power. None for a
+// healer's model: there everything counts as healing, which this never raises.
+function damageSchools(model) {
+  if (model.kind === 'healing') return [];
+  const from = [
+    ...model.abilities.filter((a) => a.type !== 'heal' && (a.damage?.spCoef > 0 || a.dot?.spCoefPerTick > 0)).map((a) => a.school),
+    ...model.procs.filter((p) => p.effect.damage?.spCoef > 0).map((p) => p.effect.damage.school),
+  ];
+  return Object.keys(SCHOOL_KEYS).filter((s) => from.includes(s));
+}
+
+/**
+ * The plan's weights with one point of spell damage of each school as the
+ * kept model measures it (new object). The AI's own numbers for these keys
+ * are replaced; a school the model gains nothing from has none. Unchanged
+ * when nothing can be measured.
+ */
+export function withSchoolWeights(weights, { kept, meter }) {
+  const unit = unitOf(kept.weights, weights);
+  if (!unit || !meter) return weights;
+  const out = { ...weights };
+  for (const key of Object.values(SCHOOL_KEYS)) delete out[key];
+  const all = [weights.SPELL_POWER, weights.SPELL_DAMAGE_DONE].find((w) => w > 0);
+  const delta = RULES.WEIGHT_DELTA.spellPower;
+  for (const school of damageSchools(meter.model)) {
+    const gain = meter.gainOf(applyIdea(meter.model, { modifiers: [{ stat: 'spellPower', value: delta, school }] }));
+    // One school is a part of all spell damage, so never worth more than it:
+    // where the plan's weight for that is lower than what was measured, or the
+    // dice differ from the kept analysis's, the plan's weight is the limit.
+    const value = round(Math.min((gain / delta) * unit, all ?? Infinity), 3);
+    if (value > 0) out[SCHOOL_KEYS[school]] = value;
+  }
+  return out;
+}
+
 /**
  * Measures matched effects (matchEffects) against the kept model.
+ * meter: keptMeter() of it, when there is one already.
  * Returns { effects } for the addon, or { effects: [], off: "noUnit" } when
  * the plan's weights share no stat with the measured ones.
  */
-export function measureEffects(matched, { kept, weights, iterations = 300, seed = 1, log = () => {} }) {
+export function measureEffects(matched, { kept, weights, meter, iterations, log = () => {} }) {
   const unit = unitOf(kept.weights, weights);
   if (!unit) return { effects: [], off: 'noUnit' };
   const effects = [];
   const seen = new Set();
   let refused = 0;
-  let meter;
   for (const { raw, target } of matched) {
     const itemId = target.itemId;
     // A pick that ended up without an id has nothing to carry its effect.
     if (!itemId || seen.has(itemId)) continue;
     if (seen.size >= MAX_EFFECTS) break;
     seen.add(itemId);
-    if (meter === undefined) meter = gainMeter(baselineOf(kept), {
-      iterations: Math.min(iterations, MAX_ITERATIONS), seed, metric: kept.metric ?? kept.weights.metric,
-    });
+    if (meter === undefined) meter = keptMeter(kept, { iterations });
     const patch = ownPatch(raw.sim, itemId);
     const known = patch && meter && Object.keys(patch.stats || {}).every((k) => Object.hasOwn(meter.model.player.stats, k));
     const gain = known ? meter.gainOf(applyIdea(meter.model, patch)) : null;

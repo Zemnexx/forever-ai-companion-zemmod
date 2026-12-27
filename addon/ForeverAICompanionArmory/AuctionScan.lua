@@ -36,10 +36,11 @@ local THROTTLE_TRIES = 40    -- 20 seconds of "not ready yet" end the scan
 local LOAD_TRIES = 12        -- 6 seconds for the game to load the items found
 local MAX_READ = 2000        -- results kept from one scan before scoring
 local MAX_LOAD = 150         -- items asked to be loaded at once
-local CONFIRM_MAX = 6        -- items with random stats looked up one by one
+local CONFIRM_MAX = 9        -- items with random stats looked up one by one: every pick (7, and 2 for the next levels)
 local SEARCH_WAIT = 6        -- seconds to wait for one item's listings
 local SEARCHES_PER_MINUTE = 90 -- the game allows 100 item searches a minute
-local KEEP = 30              -- results kept per slot
+local KEEP = 45              -- results kept per slot
+local KEEP_BEST = 20         -- of these, the best by gain that can be worn now
 local OLD = 86400            -- results older than a day are shown as old
 
 -- The values of this build's item constants (ItemConstantsDocumentation and
@@ -570,7 +571,7 @@ local function linkFor(e)
 end
 
 local function blankStats()
-  return { dropped = {}, lighter = {}, notScored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
+  return { dropped = {}, lighter = {}, notScored = {}, unscored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
 end
 
 -- Scores every item read that fits the slot and the level. quick: the scan
@@ -704,7 +705,11 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
   ns.Items.See(link, "auction")
   if not ns.Items.Stats(link) then return count(stats.notScored, "noStats") end
   local cmp = ns.Items.Compare(link, weights, info.equipLoc)
-  if not cmp then return count(stats.notScored, "noWeights") end
+  if not cmp then
+    -- A few by name, for /armory debug.
+    if #stats.unscored < 3 then stats.unscored[#stats.unscored + 1] = link:match("%[(.-)%]") or info.name end
+    return count(stats.notScored, "noWeights")
+  end
   if cmp.blocked then return count(stats.notScored, "twoHand") end
   if cmp.wait then return count(stats.notScored, "notLoaded") end
   -- What is worn already is no gain and no loss.
@@ -726,19 +731,24 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
 end
 
 -- Picks --------------------------------------------------------------------------
--- The scan comes back with a handful of recommendations over the price range
--- rather than a long list. Chosen by code from the numbers, instantly:
---   1. Only items worth their price stay: one is left out when another costs
---      the same or less and gains more.
---   2. The cheapest of those, the best gain per gold and the biggest upgrade
---      are always picked.
---   3. The rest are steps between them, in price order. A step is skipped
---      when it adds less than STEP_SHARE of the gain of the pick below it
---      (and at least STEP_MIN points) while costing more than STEP_PRICE
---      times as much: a little more for clearly more gold says nothing new.
---   4. At most PICKS_MAX; at least PICKS_MIN when there are that many worth
---      showing. Shown cheapest first, so the list reads as budget steps.
-local PICKS_MIN, PICKS_MAX = 3, 7
+-- The scan comes back with the best upgrades it found, and with cheaper ones
+-- for when those cost too much. Chosen by code from the numbers, instantly:
+--   1. An item listed at several prices counts once, at its lowest price.
+--   2. The best: up to BEST_MAX items by gain, whatever they cost. One that
+--      gains less than BEST_SHARE of the first is not among the best any more:
+--      below half, it is another class of upgrade, and its price decides.
+--   3. The cheaper options: of the items cheaper than the cheapest of those,
+--      the ones worth their price (none that costs the same or less gains
+--      more). Always the cheapest upgrade and the best gain per gold, and
+--      between them steps: one is skipped when it adds less than STEP_SHARE of
+--      the gain of the option below it (and at least STEP_MIN points) while
+--      costing more than STEP_PRICE times as much. At most CHEAPER_MAX, so at
+--      most seven picks in all; at least PICKS_MIN when that many are worth
+--      showing.
+-- Shown from the best to the cheapest. What is left is listed under them
+-- (Scan.Others).
+local BEST_MAX, BEST_SHARE = 3, 0.5
+local PICKS_MIN, CHEAPER_MAX = 3, 4
 local STEP_SHARE, STEP_MIN, STEP_PRICE = 0.10, 0.5, 1.25
 local SOON_MAX = 2
 
@@ -747,19 +757,37 @@ local function meaningful(below, r)
   return not (step < math.max(STEP_MIN, STEP_SHARE * below.gain) and r.price > below.price * STEP_PRICE)
 end
 
--- Items not beaten on both price and gain, cheapest first.
-local function worthShowing(list)
-  local sorted = {}
-  for _, r in ipairs(list) do sorted[#sorted + 1] = r end
-  table.sort(sorted, function(a, b)
+-- An item as the lists tell it apart: its id and its random suffix, which is
+-- the seventh field of its link where the result has none (kept by an older version).
+local function itemKey(r)
+  local suffix = num(r.suffix) or (type(r.link) == "string" and tonumber(r.link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)"))) or 0
+  return tostring(r.id) .. ":" .. suffix
+end
+
+-- Each item once, at its cheapest listing, best gain first.
+local function distinct(list)
+  local cheapest, out = {}, {}
+  for _, r in ipairs(list) do
+    local key = itemKey(r)
+    if not cheapest[key] or r.price < cheapest[key].price then cheapest[key] = r end
+  end
+  for _, r in pairs(cheapest) do out[#out + 1] = r end
+  table.sort(out, function(a, b)
+    if a.gain ~= b.gain then return a.gain > b.gain end
     if a.price ~= b.price then return a.price < b.price end
-    return a.gain > b.gain
+    return itemKey(a) < itemKey(b)
   end)
-  local out, top = {}, nil
-  for _, r in ipairs(sorted) do
-    if not top or r.gain > top then
-      out[#out + 1] = r
-      top = r.gain
+  return out
+end
+
+-- Items not beaten on both price and gain, cheapest first. list: from distinct.
+local function worthShowing(list)
+  local out = {}
+  local cheapest
+  for _, r in ipairs(list) do
+    if not cheapest or r.price < cheapest then
+      table.insert(out, 1, r)
+      cheapest = r.price
     end
   end
   return out
@@ -769,45 +797,12 @@ local function perGold(r)
   return r.gain / (r.price / 10000)
 end
 
--- The pick list: { picks = { { r, roles = { cheapest, value, biggest } } ...
--- cheapest first }, soon = { r ... }, worth = how many were worth showing,
--- behind = the best usable item found when none beats what is worn, found =
--- how many usable-now results there were }. exclude: item ids left out (the
--- AI's own picks for the slot, which show their price on their own rows).
-function Scan.Picks(results, exclude)
-  exclude = exclude or {}
-  local now, soon, behind, found = {}, {}, nil, 0
-  for _, r in ipairs(results or {}) do
-    if not exclude[r.id] and num(r.gain) then
-      if r.soon then
-        if r.gain > 0 then soon[#soon + 1] = r end
-      else
-        found = found + 1
-        if r.gain > 0 and num(r.price) and r.price > 0 then
-          now[#now + 1] = r
-        elseif r.gain <= 0 and (not behind or r.gain > behind.gain) then
-          behind = r
-        end
-      end
-    end
-  end
-  local frontier = worthShowing(now)
-  local roles = {}
-  local function role(r, name)
-    if not r then return end
-    roles[r] = roles[r] or {}
-    roles[r][name] = true
-  end
-  local best
-  for _, r in ipairs(frontier) do
-    if not best or perGold(r) > perGold(best) then best = r end
-  end
-  role(frontier[1], "cheapest")
-  role(best, "value")
-  role(frontier[#frontier], "biggest")
-  -- Steps between, in price order.
+-- The budget steps among the items cheaper than the best picks (options: from
+-- worthShowing), cheapest first. roles: those that are always in. least: how
+-- many to come to when there are that many.
+local function steps(options, roles, least)
   local chosen, last = {}, nil
-  for _, r in ipairs(frontier) do
+  for _, r in ipairs(options) do
     if roles[r] or (last and meaningful(last, r)) then
       chosen[#chosen + 1] = r
       last = r
@@ -815,7 +810,7 @@ function Scan.Picks(results, exclude)
   end
   local function stepOf(list, i) return list[i].gain - (i > 1 and list[i - 1].gain or 0) end
   -- Too many: the step that adds least goes first, never one with a role.
-  while #chosen > PICKS_MAX do
+  while #chosen > CHEAPER_MAX do
     local drop
     for i, r in ipairs(chosen) do
       if not roles[r] and (not drop or stepOf(chosen, i) < stepOf(chosen, drop)) then drop = i end
@@ -824,11 +819,11 @@ function Scan.Picks(results, exclude)
     table.remove(chosen, drop)
   end
   -- Too few: the skipped item that adds most over the pick below it comes back.
-  while #chosen < PICKS_MIN and #chosen < #frontier do
+  while #chosen < least and #chosen < #options do
     local inList = {}
     for _, r in ipairs(chosen) do inList[r] = true end
     local add, addStep
-    for _, r in ipairs(frontier) do
+    for _, r in ipairs(options) do
       if not inList[r] then
         local below
         for _, c in ipairs(chosen) do if c.price <= r.price then below = c end end
@@ -839,8 +834,68 @@ function Scan.Picks(results, exclude)
     chosen[#chosen + 1] = add
     table.sort(chosen, function(a, b) return a.price < b.price end)
   end
-  local picks = {}
-  for i, r in ipairs(chosen) do picks[i] = { r = r, roles = roles[r] or {} } end
+  return chosen
+end
+
+-- The pick list: { picks = { { r, roles = { cheapest, value, biggest }, best
+-- (true: one of the best upgrades, else a cheaper option), below (the shown
+-- item next cheaper than it, to compare it with) } ... best first, then the
+-- cheaper options down to the cheapest }, soon = { r ... }, upgrades = every
+-- upgrade wearable now, each once, best first, worth = how many of them were
+-- worth their price, behind = the best usable item found when none beats what
+-- is worn, found = how many usable-now results there were }. exclude: item ids
+-- left out (the AI's own picks for the slot, which show their price on their
+-- own rows). An upgrade the character cannot wear is left out as well.
+function Scan.Picks(results, exclude)
+  exclude = exclude or {}
+  local now, soon, behind, found = {}, {}, nil, 0
+  for _, r in ipairs(results or {}) do
+    if not exclude[r.id] and num(r.gain) then
+      if r.soon then
+        if r.gain > 0 then soon[#soon + 1] = r end
+      elseif r.gain <= 0 or not ns.Items.CannotUse(r.link) then
+        found = found + 1
+        if r.gain > 0 and num(r.price) and r.price > 0 then
+          now[#now + 1] = r
+        elseif r.gain <= 0 and (not behind or r.gain > behind.gain) then
+          behind = r
+        end
+      end
+    end
+  end
+  local upgrades = distinct(now)
+  local frontier = worthShowing(upgrades)
+  local roles = {}
+  local function role(r, name)
+    if not r then return end
+    roles[r] = roles[r] or {}
+    roles[r][name] = true
+  end
+  local value
+  for _, r in ipairs(frontier) do
+    if not value or perGold(r) > perGold(value) then value = r end
+  end
+  role(frontier[1], "cheapest")
+  role(value, "value")
+  role(upgrades[1], "biggest")
+  local picks, lowest = {}, nil
+  for i = 1, math.min(#upgrades, BEST_MAX) do
+    local r = upgrades[i]
+    if r.gain < BEST_SHARE * upgrades[1].gain then break end
+    picks[i] = { r = r, roles = roles[r] or {}, best = true }
+    if not lowest or r.price < lowest then lowest = r.price end
+  end
+  local options = {}
+  for _, r in ipairs(frontier) do
+    if r.price < lowest then options[#options + 1] = r end
+  end
+  local cheaper = steps(options, roles, PICKS_MIN - #picks)
+  for i = #cheaper, 1, -1 do picks[#picks + 1] = { r = cheaper[i], roles = roles[cheaper[i]] or {} } end
+  for _, p in ipairs(picks) do
+    for _, other in ipairs(picks) do
+      if other.r.price < p.r.price and (not p.below or other.r.price > p.below.price) then p.below = other.r end
+    end
+  end
   -- For the next levels: the biggest gain, and the best gain per gold when it is another item.
   table.sort(soon, function(a, b) return a.gain > b.gain end)
   local soonPicks = { soon[1] }
@@ -849,7 +904,27 @@ function Scan.Picks(results, exclude)
     if num(r.price) and r.price > 0 and (not soonValue or perGold(r) > perGold(soonValue)) then soonValue = r end
   end
   if soonValue and soonValue ~= soon[1] and #soonPicks < SOON_MAX then soonPicks[2] = soonValue end
-  return { picks = picks, soon = soonPicks, worth = #frontier, behind = #now == 0 and behind or nil, found = found }
+  return { picks = picks, soon = soonPicks, upgrades = upgrades, worth = #frontier, behind = #now == 0 and behind or nil, found = found }
+end
+
+-- The other upgrades: those not among the picks (list, from Scan.Picks), best gain first.
+function Scan.Others(list)
+  local taken, out = {}, {}
+  for _, p in ipairs(list.picks) do taken[p.r] = true end
+  for _, r in ipairs(list.upgrades) do
+    if not taken[r] then out[#out + 1] = r end
+  end
+  return out
+end
+
+-- How many other upgrades a kept search found and did not keep. Only while its
+-- numbers still hold (results: from Scan.Shown): with other weights or other
+-- gear nobody knows whether those are upgrades, so 0.
+function Scan.NotKept(kept, results)
+  for _, r in ipairs(results) do
+    if num(r.was) and math.abs((num(r.gain) or 0) - r.was) > 0.05 then return 0 end
+  end
+  return num(kept.more) or 0
 end
 
 -- Sentences ------------------------------------------------------------------------
@@ -929,18 +1004,20 @@ function Scan.Label(pick)
   if pick.roles.cheapest then names[#names + 1] = L.AHS_ROLE_CHEAPEST end
   if pick.roles.value then names[#names + 1] = L.AHS_ROLE_VALUE end
   if pick.roles.biggest then names[#names + 1] = L.AHS_ROLE_BIGGEST end
-  if #names == 0 then return L.AHS_ROLE_STEP end
+  if #names == 0 then return pick.best and L.AHS_ROLE_BEST or L.AHS_ROLE_STEP end
   local text = table.concat(names, ", ")
   return text:sub(1, 1):upper() .. text:sub(2):lower()
 end
 
 -- One line for a pick: how much better than what is worn, which stats carry
--- it, how it stands against the pick one step cheaper, and what it costs
+-- it, how it stands against the next cheaper pick (below), and what it costs
 -- against the character's gold.
 function Scan.Sentence(r, below, money)
   local step
   if below and num(below.price) and num(r.price) then
-    step = string.format(L.AHS_STEP, gold(r.price - below.price), tostring(below.name or "?"), Util.fmt(r.gain - below.gain, 1))
+    -- One of the best can cost more than another of them and still gain less.
+    local d = r.gain - below.gain
+    step = string.format(d >= 0 and L.AHS_STEP or L.AHS_STEP_LESS, gold(r.price - below.price), tostring(below.name or "?"), Util.fmt(math.abs(d), 1))
   end
   local first = gainText(r)
   local stats = statsText(r)
@@ -984,6 +1061,7 @@ end
 local function rescore(r, weights)
   local out = {}
   for k, v in pairs(r) do out[k] = v end
+  out.was = r.gain
   local item = type(r.link) == "string" and ns.Items.Stats(r.link)
   local cmp = item and ns.Items.Compare(r.link, weights, item.equipLoc)
   if not item or cmp and cmp.wait then
@@ -1155,7 +1233,7 @@ function Scan:End(reason, detail)
   self:Finish(reason)
 end
 
-local SAVED_FIELDS = { "id", "link", "name", "q", "icon", "req", "price", "score", "gain", "soon", "worn", "carry", "lose" }
+local SAVED_FIELDS = { "id", "suffix", "link", "name", "q", "icon", "req", "price", "score", "gain", "soon", "worn", "carry", "lose" }
 
 -- Puts the scan away: results for the Gear tab and a record for /armory debug.
 function Scan:Finish(reason)
@@ -1167,7 +1245,7 @@ function Scan:Finish(reason)
   local record = {
     group = run.group, ended = reason, detail = run.detail, at = run.at, seconds = math.floor(now() - run.started + 0.5),
     sent = run.sent, pages = run.pages, caps = { PAGES_NOW, PAGES_SOON }, cut = run.cut, read = #run.order,
-    forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, suffix = stats.suffix,
+    forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, unscored = stats.unscored, suffix = stats.suffix,
     scored = run.results and #run.results or 0, throttleWaits = run.throttleWaits, noPaging = run.noPaging,
     armor = run.armor, limit = run.limit or nil,
     levels = {},
@@ -1179,10 +1257,13 @@ function Scan:Finish(reason)
   redraw()
 end
 
--- Keeps what the picks are made from: every item worth showing at its price
--- (so the picks come out the same from what is kept), the best for the next
--- levels, then the rest by gain; the best item found when none beats what is
--- worn; and the price of each of the AI's picks for the slot that was found.
+-- Keeps, up to KEEP: the picks (with and without the AI's own, which the tab
+-- leaves out and the AI is sent) and the best item found when none beats what
+-- is worn; the KEEP_BEST other upgrades that gain most; every item worth
+-- showing at its price (so the picks come out the same from what is kept);
+-- then the rest by gain, those for the next levels too. How many other
+-- upgrades did not fit is kept as a number (more). And the price of each of
+-- the AI's picks for the slot that was found.
 function Scan:Save(run, record)
   local char = ns.Store:Char(run.profile)
   if not char then return 0 end
@@ -1204,19 +1285,23 @@ function Scan:Save(run, record)
       keep[#keep + 1] = out
     end
   end
-  local now, rest = {}, {}
-  for _, r in ipairs(run.results) do
-    if num(r.gain) and r.gain > 0 then
-      if not r.soon and num(r.price) and r.price > 0 then now[#now + 1] = r end
-      rest[#rest + 1] = r
-    end
-  end
-  for _, r in ipairs(worthShowing(now)) do add(r) end
-  table.sort(rest, function(a, b) return a.gain > b.gain end)
-  for _, r in ipairs(rest) do if r.soon then add(r) end end
-  for _, r in ipairs(rest) do add(r) end
   local list = Scan.Picks(run.results, picks)
-  add(list.behind)
+  for _, l in ipairs({ list, Scan.Picks(run.results) }) do
+    for _, p in ipairs(l.picks) do add(p.r) end
+    for _, r in ipairs(l.soon) do add(r) end
+    add(l.behind)
+  end
+  local others = Scan.Others(list)
+  for i = 1, math.min(#others, KEEP_BEST) do add(others[i]) end
+  local rest = {}
+  for _, r in ipairs(run.results) do
+    if num(r.gain) and r.gain > 0 then rest[#rest + 1] = r end
+  end
+  for _, r in ipairs(worthShowing(list.upgrades)) do add(r) end
+  table.sort(rest, function(a, b) return a.gain > b.gain end)
+  for _, r in ipairs(rest) do add(r) end
+  local more = 0
+  for _, r in ipairs(others) do if not seen[r] then more = more + 1 end end
   for _, r in ipairs(run.results) do
     if picks[r.id] and r.price and (not prices[r.id] or r.price < prices[r.id]) then prices[r.id] = r.price end
   end
@@ -1226,7 +1311,7 @@ function Scan:Save(run, record)
   end
   record.worth, record.picks, record.soonPicks = list.worth, #list.picks, #list.soon
   char.ahScan = char.ahScan or {}
-  char.ahScan[run.group] = { at = run.at, level = run.level, results = keep, prices = prices, scored = #run.results,
+  char.ahScan[run.group] = { at = run.at, level = run.level, results = keep, more = more > 0 and more or nil, prices = prices, scored = #run.results,
     found = list.found, cut = next(run.cut) and true or nil, ended = run.ended ~= "done" and run.ended or nil,
     armor = run.armor, lighter = next(run.stats.lighter) and run.stats.lighter or nil }
   return #keep
@@ -1417,6 +1502,7 @@ function Scan.Diagnose()
     r.scored or 0, total(r.notScored), counts(r.notScored, NOT_SCORED),
     s.total or 0, s.sample or 0, s.built or 0, s.confirmed or 0, s.differ or 0, s.unconfirmed or 0,
     r.throttleWaits or 0, r.worth or 0, r.picks or 0, r.soonPicks or 0, r.kept and tostring(r.kept) or "nothing (the results before stay)")
+  if r.unscored and #r.unscored > 0 then line = line .. "; nothing to count on: " .. table.concat(r.unscored, ", ") end
   if r.armor then
     line = line .. string.format("; heaviest armor %s (%s)", tostring(Scan.ArmorName(r.armor)), r.limit and "only that kept" or "every type kept")
   end

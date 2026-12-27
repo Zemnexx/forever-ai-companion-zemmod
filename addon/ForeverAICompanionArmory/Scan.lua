@@ -1097,7 +1097,12 @@ function Scan.Seen()
     local item = { itemId = id, name = e.n, equipSlot = e.s, type = e.y, itemLevel = e.l, reqLevel = e.r, quality = QUALITY[e.q] or e.q, src = e.src }
     if described[id] == nil then
       local d = api and api.DescribeItem and api.DescribeItem("item:" .. id, true)
-      described[id] = type(d) == "table" and d.name and { stats = d.stats, effects = d.effects, weaponDamage = d.weaponDamage, weaponSpeed = d.weaponSpeed } or false
+      described[id] = false
+      if type(d) == "table" and d.name then
+        -- School damage goes among the stats, under the name the weights use.
+        local stats, effects = ns.Items.Parse(d)
+        described[id] = { stats = next(stats) and stats or nil, effects = #effects > 0 and effects or nil, weaponDamage = d.weaponDamage, weaponSpeed = d.weaponSpeed }
+      end
     end
     local d = described[id]
     if d then item.stats, item.effects, item.weaponDamage, item.weaponSpeed = d.stats, d.effects, d.weaponDamage, d.weaponSpeed end

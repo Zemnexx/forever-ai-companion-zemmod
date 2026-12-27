@@ -373,8 +373,12 @@ local function pickRow(pick, weights, slot)
   return row
 end
 
--- An item stat's name as the game writes it ("STRENGTH" -> "Strength").
+-- An item stat's name as the game writes it ("STRENGTH" -> "Strength"). School
+-- damage has the Armory's own ("HOLY_SPELL_DAMAGE" -> "Holy Damage").
+local SCHOOL_LABELS = {}
+for _, school in ipairs(ns.Items.SCHOOLS) do SCHOOL_LABELS[school .. "_SPELL_DAMAGE"] = L["STAT_" .. school .. "_DAMAGE"] end
 function Panels.StatLabel(k)
+  if SCHOOL_LABELS[k] then return SCHOOL_LABELS[k] end
   return tostring(_G["ITEM_MOD_" .. k .. "_SHORT"] or _G[k] or (k:sub(1, 1) .. k:sub(2):lower():gsub("_", " ")))
 end
 
@@ -410,6 +414,28 @@ local function scanRow(r, label, text)
     right = signed(r.gain), rightColor = tone, sub = table.concat(sub, " · ") }
 end
 
+-- The upgrades the picks leave out, best gain first: one line each, with the
+-- gain, the price, and the notes when they are short enough for that line (the
+-- item's own tooltip has them in full). The color says the same as on a pick.
+local OTHERS_SHOWN, NOTES_FIT = 10, 32
+local function otherUpgrades(blocks, kept, results, list, hidden)
+  local others = ns.AuctionScan.Others(list)
+  if #others == 0 then return end
+  -- Those the search found but did not keep count too, while its numbers hold.
+  local total = #others + (hidden == 0 and ns.AuctionScan.NotKept(kept, results) or 0)
+  add(blocks, { t = "p", text = string.format(L.AHS_OTHERS, total), color = "gold" })
+  local shown = math.min(#others, OTHERS_SHOWN)
+  for i = 1, shown do
+    local r = others[i]
+    local right, tone, extra = signed(r.gain) .. " · " .. (Util.money(r.price) or "?"), "muted", {}
+    if r.cmp then tone = noted(extra, r.link, r.cmp, false) end
+    local text = table.concat(extra, " · ")
+    if text ~= "" and #text <= NOTES_FIT then right = right .. " · " .. text end
+    add(blocks, { t = "row", compact = true, link = r.link, title = r.name or ("#" .. tostring(r.id)), quality = r.q, right = right, rightColor = tone })
+  end
+  if total > shown then add(blocks, { t = "p", text = string.format(L.AHS_OTHERS_MORE, total - shown), color = "muted" }) end
+end
+
 local function scanBlocks(blocks, slot, weights)
   local Scan = ns.AuctionScan
   if not Scan then return end
@@ -441,21 +467,26 @@ local function scanBlocks(blocks, slot, weights)
   local list = Scan.Picks(results, exclude)
   list.found = kept.found or list.found
   local money = Util.num(Util.safe(GetMoney))
-  local below
+  local headed
   for _, p in ipairs(list.picks) do
+    local heading = p.best and L.AHS_BEST or L.AHS_CHEAPER
+    if heading ~= headed then
+      add(blocks, { t = "p", text = heading, color = "gold" })
+      headed = heading
+    end
     local label = Scan.Label(p)
     if p.roles.value and Util.num(p.r.price) and p.r.price > 0 then
       label = label .. " (" .. string.format(L.AHS_PER_GOLD, Util.fmt(p.r.gain / (p.r.price / 10000), 2)) .. ")"
     end
-    add(blocks, scanRow(p.r, label, Scan.Sentence(p.r, below, money)))
-    below = p.r
+    add(blocks, scanRow(p.r, label, Scan.Sentence(p.r, p.below, money)))
   end
   -- With every upgrade hidden, the line above says it: nothing was looked for in vain.
   if #list.picks == 0 and (hidden == 0 or list.behind) then
     -- The kept results hold the best item found when none beats what is worn.
     add(blocks, { t = "p", text = Scan.NothingText(list, Scan.SearchedArmor(kept)), color = "muted" })
   end
-  local biggest = list.picks[#list.picks] and list.picks[#list.picks].r
+  otherUpgrades(blocks, kept, results, list, hidden)
+  local biggest = list.picks[1] and list.picks[1].r
   for _, r in ipairs(list.soon) do
     local label = Util.num(r.req) and string.format(L.AHS_FOR_LEVEL, r.req) or L.AHS_FOR_LATER
     local row = scanRow(r, label, Scan.SoonSentence(r, biggest, money))

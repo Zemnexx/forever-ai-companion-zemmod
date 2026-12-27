@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.34.0 (addon 1.37.7)
+
+### Changed: auction searches lead with the best upgrades, and school spell damage counts (Armory 0.16.0)
+
+The owner's chest search showed four items, the best at +40, while Hyperion Armor of Holy Wrath and other level 60 chests on sale were missing. `/armory debug` showed the search had read everything (116 plate chests, 108 scored, 8 "nothing the weights count"), and the item's tooltip showed why: its only bonus, "Increases damage done by Holy spells and effects by up to 41", is an effect line to the game, so it scored 0. The list also showed only budget steps, so every item a cheaper one beat was hidden.
+
+- **Spell damage of one school is a stat** (Holy, Fire, Frost, Shadow, Nature, Arcane), read from the item's line (English wording). Its weight comes with the gear plan: with a rotation analysis kept, the simulator measures what one point of spell power for that school alone is worth, never above the plan's spell power weight; without one, the AI may estimate it. Until a plan has the weight, the line is still reported as not counted.
+- **A slot's search now reads from best to cheapest:** "Best upgrades" (up to 3 by gain, whatever they cost, stopping at one that gains less than half of the first), "Cheaper options" (up to 4 budget steps below them), "Other upgrades found" (up to 10 more, one line each), then the items for the next levels.
+- **More is kept per search** (45 results, 30 before), chosen so the best by gain are never crowded out. An item that cannot be worn now is no longer a pick.
+- The finds sent with a gear request are the same picks, best first.
+- Limits: school damage counts only after the gear is analyzed again with this build; a healer's model gets no school weights; searches kept from before have at most their 30 results until the slot is searched again.
+- Tested on the stand-in. The school wording comes from one tooltip the owner sent; how the new lists look in the game is not checked.
+
 ## 2.33.1 (addon 1.37.7)
 
 ### Fixed: a gear plan names the item needed first (Armory 0.15.1)

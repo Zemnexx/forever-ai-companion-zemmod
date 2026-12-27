@@ -32,7 +32,7 @@ import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
 import { armorName, auctionFinds, equippable, leftOut, markLighter, questGear, questRewards, shapeGear } from './gear.js';
 import { baselineOf, currentKept, fitRotation, keepFromRun, runModel, shapeRotation } from './rotation.js';
-import { effectItems, fitEffects, hasUnits, matchEffects, measureEffects, modelAbilities } from './effects.js';
+import { effectItems, fitEffects, hasUnits, keptMeter, matchEffects, measureEffects, modelAbilities, withSchoolWeights } from './effects.js';
 import { shapeIdeas } from './discover.js';
 import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
 import { fillIds } from './item-ids.js';
@@ -263,7 +263,10 @@ const handlers = {
     if (!weights) plan.unmeasured = true;
     // What the simulation said about weapon speed, which no weight carries.
     if (weights?.speed) plan.speed = weights.speed;
-    const measured = measuring ? measureEffects(matched, { kept: last, weights: plan.weights, iterations, log }) : { effects: [], off: last ? 'noUnit' : 'noModel' };
+    const meter = measuring ? keptMeter(last, { iterations }) : null;
+    // Spell damage of a single school: measured too, never the AI's number.
+    if (measuring) plan.weights = withSchoolWeights(plan.weights, { kept: last, meter });
+    const measured = measuring ? measureEffects(matched, { kept: last, weights: plan.weights, meter, log }) : { effects: [], off: last ? 'noUnit' : 'noModel' };
     if (measured.effects.length) plan.effects = measured.effects;
     if (items && measured.off) plan.effectsOff = measured.off;
     return plan;

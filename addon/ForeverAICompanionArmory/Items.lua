@@ -163,11 +163,72 @@ local function repeatsStat(text, stats)
   return false
 end
 
--- An item's stats as the main addon reads them: { STRENGTH = 5, ... }; its
--- effects that no stat weight can count (uncounted: their lines, effects: how
--- many). nil while the game has not loaded the item: it is asked for, and
--- read when the window or a tooltip next needs it (GET_ITEM_INFO_RECEIVED
--- redraws the window, see Items.OnItemInfo).
+-- Damage of one school of spells is a stat to the score, but the game gives it
+-- as an effect line: "Equip: Increases damage done by Holy spells and effects
+-- by up to 41." (the English client's words). Its key here and in the gear
+-- plan's weights: HOLY_SPELL_DAMAGE.
+Items.SCHOOLS = { "HOLY", "FIRE", "FROST", "SHADOW", "NATURE", "ARCANE" }
+local SCHOOL_KEY = {}
+for _, school in ipairs(Items.SCHOOLS) do SCHOOL_KEY[school] = school .. "_SPELL_DAMAGE" end
+
+-- The school and the amount of such a line, or nil. A line that says anything
+-- more (a condition, a duration) is not one.
+local function schoolDamage(text)
+  local rest = text:lower():gsub("%s+", " "):match("^equip: ?(.-)[%. ]*$")
+  rest = rest and rest:match("^increases damage done by (.+)$")
+  if not rest then return nil end
+  local school, n = rest:match("^(%a+) spells and effects by up to (%d+)$")
+  if not school then school, n = rest:match("^(%a+) spells by up to (%d+)$") end
+  school = school and school:upper()
+  if not SCHOOL_KEY[school or ""] then return nil end
+  return school, tonumber(n)
+end
+
+-- The stat of the game's own that already is this school damage, whatever its
+-- name, or nil. A resistance to the school is not.
+local function ownSchoolStat(stats, school, n)
+  for stat, value in pairs(stats) do
+    if type(stat) == "string" and type(value) == "number" and math.abs(value - n) < 0.05 then
+      local key = stat:upper()
+      if key:find(school, 1, true) and not key:find("RESIST", 1, true) then return stat end
+    end
+  end
+  return nil
+end
+
+-- What the main addon says of an item (DescribeItem), as the Armory counts it:
+-- its stats with the school damage among them (a table of its own), its lines
+-- without those, and those lines with the stat each one is.
+function Items.Parse(d)
+  local given = type(d.stats) == "table" and d.stats or {}
+  local stats, lines, school = {}, {}, {}
+  for k, v in pairs(given) do stats[k] = v end
+  for _, text in ipairs(type(d.effects) == "table" and d.effects or {}) do
+    if type(text) == "string" then
+      local name, n = schoolDamage(text)
+      if name then
+        local key = ownSchoolStat(given, name, n)
+        if not key then
+          key = SCHOOL_KEY[name]
+          stats[key] = (num(stats[key]) or 0) + n
+        end
+        school[#school + 1] = { text = text, stat = key }
+      else
+        lines[#lines + 1] = text
+      end
+    end
+  end
+  return stats, lines, school
+end
+
+-- An item's stats as the main addon reads them, with school damage added:
+-- { STRENGTH = 5, ... }; the lines of its effects that no stat weight can ever
+-- count (uncounted); and its school damage lines (school), which count only
+-- when the weights in use have that stat (see leftOut): that depends on the
+-- plan, so it is not decided here, where it would be kept. nil while the game
+-- has not loaded the item: it is asked for, and read when the window or a
+-- tooltip next needs it (GET_ITEM_INFO_RECEIVED redraws the window, see
+-- Items.OnItemInfo).
 function Items.Stats(link)
   if type(link) ~= "string" then return nil end
   local key = link:match("item:[%-%d:]+") or link
@@ -181,11 +242,11 @@ function Items.Stats(link)
     local api = ForeverAICompanionAPI
     local d = api and api.DescribeItem and api.DescribeItem(link, true)
     if type(d) == "table" then
-      cached = { stats = d.stats or {}, uncounted = {}, equipLoc = d.equipSlot }
-      for _, text in ipairs(type(d.effects) == "table" and d.effects or {}) do
-        if type(text) == "string" and not repeatsStat(text, cached.stats) then cached.uncounted[#cached.uncounted + 1] = text end
+      local stats, lines, school = Items.Parse(d)
+      cached = { stats = stats, uncounted = {}, school = school, equipLoc = d.equipSlot }
+      for _, text in ipairs(lines) do
+        if not repeatsStat(text, type(d.stats) == "table" and d.stats or {}) then cached.uncounted[#cached.uncounted + 1] = text end
       end
-      cached.effects = #cached.uncounted
     else
       cached = false
     end
@@ -224,13 +285,26 @@ local function idOf(link)
   return type(link) == "string" and tonumber(link:match("item:(%d+)")) or nil
 end
 
+-- The lines of a loaded item that these weights (those of the plan in use when
+-- nil) do not count: its effects, and school damage they have no weight for.
+local function leftOut(item, weights)
+  if #item.school == 0 then return item.uncounted end
+  weights = weights or ns.Store:Weights() or {}
+  local out = {}
+  for _, line in ipairs(item.school) do
+    if not num(weights[line.stat]) then out[#out + 1] = line.text end
+  end
+  for _, text in ipairs(item.uncounted) do out[#out + 1] = text end
+  return out
+end
+
 -- The value to use for an item (Items.EffectValue), or nil. Only for one on
 -- which the addon itself sees an effect no stat weight counts: a line the app
 -- valued that the game already gives as a stat would count twice. An item the
 -- game has not loaded has none.
 function Items.Effect(link, weights)
   local item = Items.Stats(link)
-  if not item or #item.uncounted == 0 then return nil end
+  if not item or #leftOut(item, weights) == 0 then return nil end
   return Items.EffectValue(idOf(link), weights)
 end
 
@@ -241,9 +315,9 @@ function Items.Uncounted(link, weights)
   local item = Items.Stats(link)
   if not item then return {} end
   local effect = Items.Effect(link, weights)
-  if not effect then return item.uncounted end
+  if not effect then return leftOut(item, weights) end
   if not effect.partial then return {} end
-  return effect.left and { effect.left } or item.uncounted
+  return effect.left and { effect.left } or leftOut(item, weights)
 end
 
 local RANGED_KINDS = { INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
@@ -532,7 +606,9 @@ end
 -- (armory_effect_items): what is worn, then the auction finds sent with the
 -- same request (finds: AuctionScan.Finds). All their lines no stat weight
 -- counts go along, also those that have a value now: it is measured anew with
--- every plan. An item the game has not loaded is left out. nil when there are none.
+-- every plan. School damage never does: the app gives it a weight, and an
+-- effect measured as well would count it twice. An item the game has not
+-- loaded is left out. nil when there are none.
 local EFFECT_ITEMS, EFFECT_LINES, EFFECT_CHARS = 12, 4, 200
 function Items.EffectItems(finds)
   local out, seen = {}, {}
