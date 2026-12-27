@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkItem, checkItems, fillIds, namesToLookUp, sameName } from '../src/armory/item-ids.js';
+import { checkItem, checkItems, fillIds, isVariant, namesToLookUp, sameName } from '../src/armory/item-ids.js';
 import { buildIdLookupMessage, buildIdLookupSystem } from '../src/armory/prompts.js';
 import { createArmory, lookupConfig } from '../src/armory/index.js';
 import { openArmoryStore } from '../src/armory/store.js';
@@ -316,4 +316,24 @@ test('test mode makes no request and no lookup', async () => {
   const out = await createArmory({ store: tmpStore(), askImpl: never, fetchImpl: site.fetchImpl }).handle(gearRequest(), { cfg: { ...cfg, provider: 'echo' } });
   assert.equal(out.model, 'echo');
   assert.equal(site.calls.length, 0);
+});
+
+test('an item with random stats is confirmed by its base name, another item is not', async () => {
+  assert.ok(isVariant('Exalted Helmet of the Gorilla', 'Exalted Helmet'));
+  assert.ok(isVariant("Helm of Fire of the Bear", 'Helm of Fire'));
+  for (const name of ['Exalted Helmet', 'Exalted Helmet of ', 'Exalted Helmets of Magic', 'Exalted Helmet Magic', 'Helmet of Magic', 'Exalted Helmet offering']) {
+    assert.ok(!isVariant(name, 'Exalted Helmet'), name);
+  }
+  assert.ok(!isVariant('of Magic', ''));
+  const site = wowhead({ 14979: 'Exalted Helmet', 200: 'Some Hat' });
+  const p = plan(['head', pick('Exalted Helmet of the Gorilla', { itemId: 14979 }), pick('Lucky Hat of Magic', { itemId: 200 })]);
+  await fillIds(p, { fetchImpl: site.fetchImpl, log: quiet });
+  assert.deepEqual(p.slots[0].picks.map((x) => x.itemId), [14979, undefined]);
+  // Seen in the game under other names: each of them, or the base name, is enough.
+  const known = wowhead({});
+  const q = plan(['head', pick('Exalted Helmet of Magic', { itemId: 14979 }), pick('Exalted Helmet of the Bear', { itemId: 14979 }), pick('Heroic Skullcap of Magic', { itemId: 300 })]);
+  const ctx = { armory_seen: [{ itemId: 14979, name: 'Exalted Helmet of the Bear' }, { itemId: 300, name: 'Heroic Skullcap' }], inventory: [{ itemId: 14979, name: 'Exalted Helmet of Magic' }] };
+  await fillIds(q, { ctx, fetchImpl: known.fetchImpl, log: quiet });
+  assert.deepEqual(q.slots[0].picks.map((x) => x.itemId), [14979, 14979, 300]);
+  assert.equal(known.calls.length, 0);
 });

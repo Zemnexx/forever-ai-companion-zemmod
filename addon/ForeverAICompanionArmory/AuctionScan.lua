@@ -34,6 +34,7 @@ local PAUSE = 0.3            -- between one answer and the next send
 local RETRY = 0.5            -- between checks of the throttle and of loading items
 local THROTTLE_TRIES = 40    -- 20 seconds of "not ready yet" end the scan
 local LOAD_TRIES = 12        -- 6 seconds for the game to load the items found
+local SECOND_LOOK = 1.5      -- before items with nothing to count on are read once more
 local MAX_READ = 2000        -- results kept from one scan before scoring
 local MAX_LOAD = 150         -- items asked to be loaded at once
 local CONFIRM_MAX = 9        -- items with random stats looked up one by one: every pick (7, and 2 for the next levels)
@@ -369,6 +370,7 @@ function Scan:Start(slot)
   watchOtherSearches()
   -- The profile whose stat weights score it: what is found is kept there,
   -- even when another profile comes into use before the scan ends.
+  self.traced = nil
   self.run = {
     profile = ns.Store:Active(), slot = slot, group = plan.group, plan = plan, parts = parts, part = 1, level = level, weights = weights,
     started = now(), at = time(), pages = { 0, 0 }, pagesRead = 0, sent = { browse = 0, more = 0, search = 0 },
@@ -545,7 +547,15 @@ function Scan:Collect()
     tries = tries + 1
     if waiting and tries <= LOAD_TRIES then return later(RETRY, check) end
     Scan:Score()
-    Scan:Confirm()
+    if not run.again then return Scan:Confirm() end
+    -- An item with nothing to count on may only not have all of its tooltip
+    -- yet (Items.Stats): the search scores its items once, so it looks again.
+    later(SECOND_LOOK, function()
+      if Scan.run ~= run then return end
+      ns.Items.LookAgain()
+      Scan:Score()
+      Scan:Confirm()
+    end)
   end
   if asked > 0 then later(RETRY, check) else check() end
   redraw()
@@ -565,13 +575,11 @@ local function linkFor(e)
   local AH = C_AuctionHouse
   local sample = AH.GetItemKeySampleLink and safe(AH.GetItemKeySampleLink, e.key)
   if type(sample) == "string" and not Util.secret(sample) and tonumber(sample:match("item:(%d+)")) == e.id then return sample, "sample" end
-  local built = "item:" .. e.id .. "::::::" .. e.suffix
-  local info = itemInfo(built)
-  return info.link or built, "built"
+  return ns.Items.SuffixLink(e.id, e.suffix), "built"
 end
 
 local function blankStats()
-  return { dropped = {}, lighter = {}, notScored = {}, unscored = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
+  return { dropped = {}, lighter = {}, notScored = {}, unscored = {}, unscoredRaw = {}, suffix = { total = 0, sample = 0, built = 0, confirmed = 0, differ = 0, unconfirmed = 0 } }
 end
 
 -- Scores every item read that fits the slot and the level. quick: the scan
@@ -588,12 +596,18 @@ function Scan:Score(quick)
   -- would otherwise be shown plate, or a priest axes.
   local usable = {}
   local fit = {}
+  -- Why an item is left out is kept with it, for /armory why.
+  local function drop(e, why)
+    e.out = why
+    count(stats.dropped, why)
+  end
   for _, e in ipairs(run.order) do
     local info = itemInfo(e.id)
+    e.out, e.unscored, e.result, e.lighter = nil, nil, nil, nil
     if not info.equipLoc or not plan.kinds[info.equipLoc] then
-      count(stats.dropped, info.equipLoc and "slot" or "unknown")
+      drop(e, info.equipLoc and "slot" or "unknown")
     elseif info.quality and info.quality < 2 then
-      count(stats.dropped, "quality")
+      drop(e, "quality")
     else
       e.info = info
       fit[#fit + 1] = e
@@ -620,13 +634,13 @@ function Scan:Score(quick)
     if req and (req > level + AHEAD or (e.part == "soon" and req <= level)) then
       -- Outside what was asked for: the game's level filter may not be on
       -- the required level on this client.
-      count(stats.dropped, "level")
+      drop(e, "level")
     elseif isLighter(info, heaviest) then
       e.lighter = true
-      count(stats.dropped, "lighter")
+      drop(e, "lighter")
       count(stats.lighter, armorType(info))
     elseif e.part == "soon" and not (kind and usable[kind]) then
-      count(stats.dropped, "kind")
+      drop(e, "kind")
     else
       self:ScoreOne(e, info, req, weights, stats, results)
     end
@@ -698,20 +712,29 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
     stats.suffix.total = stats.suffix.total + 1
     count(stats.suffix, how)
   end
-  if not itemInfo(link).loaded then
-    return count(stats.notScored, "notLoaded")
+  local function skip(why)
+    e.unscored = why
+    count(stats.notScored, why)
   end
+  if not itemInfo(link).loaded then return skip("notLoaded") end
   -- An item found here is remembered like any auction listing (decision 11).
   ns.Items.See(link, "auction")
-  if not ns.Items.Stats(link) then return count(stats.notScored, "noStats") end
+  if not ns.Items.Stats(link) then
+    self.run.again = self.run.again or ns.Items.Incomplete(link)
+    return skip("noStats")
+  end
   local cmp = ns.Items.Compare(link, weights, info.equipLoc)
   if not cmp then
     -- A few for /armory debug, as links: their names may only be known later.
-    if #stats.unscored < 3 then stats.unscored[#stats.unscored + 1] = ns.Items.NamedLink(link, ns.Items.Name(link, info.name, e.suffix)) end
-    return count(stats.notScored, "noWeights")
+    if #stats.unscored < 3 then
+      stats.unscored[#stats.unscored + 1] = ns.Items.NamedLink(link, ns.Items.Name(link, info.name, e.suffix))
+      stats.unscoredRaw[#stats.unscored] = ns.Items.Raw(link, weights)
+    end
+    self.run.again = self.run.again or ns.Items.Incomplete(link)
+    return skip("noWeights")
   end
-  if cmp.blocked then return count(stats.notScored, "twoHand") end
-  if cmp.wait then return count(stats.notScored, "notLoaded") end
+  if cmp.blocked then return skip("twoHand") end
+  if cmp.wait then return skip("notLoaded") end
   -- What is worn already is no gain and no loss.
   local gain = cmp.worn and 0 or cmp.delta
   local carry, lose = carriers(link, cmp, info.equipLoc, weights)
@@ -725,6 +748,7 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
   }
   r.name = ns.Items.Name(link, Util.name(keyInfo.itemName) or info.name, e.suffix)
   r.link = ns.Items.NamedLink(link, r.name)
+  e.result = r
   results[#results + 1] = r
 end
 
@@ -758,8 +782,50 @@ end
 -- An item as the lists tell it apart: its id and its random suffix, which is
 -- the seventh field of its link where the result has none (kept by an older version).
 local function itemKey(r)
-  local suffix = num(r.suffix) or (type(r.link) == "string" and tonumber(r.link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)"))) or 0
-  return tostring(r.id) .. ":" .. suffix
+  return tostring(r.id) .. ":" .. (num(r.suffix) or ns.Items.Suffix(r.link))
+end
+
+-- The AI's own picks for a slot's group (both rings, both trinkets) that the
+-- Gear tab shows as items: not those from a source the player left out, nor
+-- one whose id is another item in the game (its row is only a name).
+function Scan.OwnPicks(slot, profile)
+  local without = {}
+  for _, source in ipairs(ns.Store:GearWithout() or {}) do without[source] = true end
+  local out = {}
+  local gear = ns.Store:Result("gear", profile)
+  for _, s in ipairs(gear and gear.data and gear.data.slots or {}) do
+    if Scan.Group(s.slot) == Scan.Group(slot) then
+      for _, pick in ipairs(s.picks or {}) do
+        local hidden = type(pick.source) == "table" and without[pick.source.type]
+        if type(pick.itemId) == "number" and not hidden and ns.Items.Check(pick) ~= "mismatch" then out[#out + 1] = pick end
+      end
+    end
+  end
+  return out
+end
+
+-- The one of these results that is an AI pick (Items.SamePick), or nil. Two
+-- versions can have the same name with different numbers: the cheapest one is
+-- meant, and only that one, so the others stay in the lists.
+function Scan.Match(results, pick)
+  local best
+  for _, r in ipairs(results or {}) do
+    if ns.Items.SamePick(pick, r) then
+      local price, least = num(r.price) or math.huge, best and num(best.price) or math.huge
+      if not best or price < least or (price == least and itemKey(r) < itemKey(best)) then best = r end
+    end
+  end
+  return best
+end
+
+-- The results that are shown on the rows of the AI's own picks: item key -> true.
+local function ownKeys(results, picks)
+  local own = {}
+  for _, pick in ipairs(picks or {}) do
+    local r = Scan.Match(results, pick)
+    if r then own[itemKey(r)] = true end
+  end
+  return own
 end
 
 -- Each item once, at its cheapest listing, best gain first.
@@ -841,17 +907,23 @@ end
 -- cheaper options down to the cheapest }, soon = { r ... }, upgrades = every
 -- upgrade wearable now, each once, best first, worth = how many of them were
 -- worth their price, behind = the best usable item found when none beats what
--- is worn, found = how many usable-now results there were }. exclude: item ids
--- left out (the AI's own picks for the slot, which show their price on their
--- own rows). An upgrade the character cannot wear is left out as well.
+-- is worn, found = how many usable-now results there were, own = how many
+-- upgrades were left out as the AI's own, cannot = { { r, why } ... }, the
+-- upgrades left out because the character cannot wear them }. exclude: the AI's
+-- own picks for the slot (Scan.OwnPicks), which show their price on their own rows.
 function Scan.Picks(results, exclude)
-  exclude = exclude or {}
-  local now, soon, behind, found = {}, {}, nil, 0
+  local ownKey = ownKeys(results, exclude)
+  local now, soon, behind, found, own, cannot = {}, {}, nil, 0, 0, {}
   for _, r in ipairs(results or {}) do
-    if not exclude[r.id] and num(r.gain) then
+    if ownKey[itemKey(r)] then
+      if (num(r.gain) or 0) > 0 then own = own + 1 end
+    elseif num(r.gain) then
+      local why = not r.soon and r.gain > 0 and ns.Items.CannotUse(r.link)
       if r.soon then
         if r.gain > 0 then soon[#soon + 1] = r end
-      elseif r.gain <= 0 or not ns.Items.CannotUse(r.link) then
+      elseif why then
+        cannot[#cannot + 1] = { r = r, why = why }
+      else
         found = found + 1
         if r.gain > 0 and num(r.price) and r.price > 0 then
           now[#now + 1] = r
@@ -902,7 +974,8 @@ function Scan.Picks(results, exclude)
     if num(r.price) and r.price > 0 and (not soonValue or perGold(r) > perGold(soonValue)) then soonValue = r end
   end
   if soonValue and soonValue ~= soon[1] and #soonPicks < SOON_MAX then soonPicks[2] = soonValue end
-  return { picks = picks, soon = soonPicks, upgrades = upgrades, worth = #frontier, behind = #now == 0 and behind or nil, found = found }
+  return { picks = picks, soon = soonPicks, upgrades = upgrades, worth = #frontier, behind = #now == 0 and behind or nil, found = found,
+    own = own, cannot = cannot }
 end
 
 -- The other upgrades: those not among the picks (list, from Scan.Picks), best gain first.
@@ -1103,8 +1176,8 @@ end
 
 -- What a kept search shows under the player's choice now, and how many of
 -- its items that hides: a search made with every armor type (or before the
--- choice existed) is held to the same rule when it is shown. exclude: item
--- ids not counted as hidden (the AI's own picks, shown on their own rows).
+-- choice existed) is held to the same rule when it is shown. exclude: the
+-- AI's own picks, not counted as hidden (they are shown on their own rows).
 -- The items are scored anew (rescore), and named where the game had no whole
 -- name for them before (heal).
 function Scan.Shown(kept, slot, exclude)
@@ -1116,11 +1189,11 @@ function Scan.Shown(kept, slot, exclude)
   end
   local heaviest = Scan.IsArmor(slot) and ns.Store:HeaviestArmor() and Scan.KnownArmor() or nil
   if not heaviest then return results, 0 end
-  local out, hidden = {}, 0
+  local out, hidden, own = {}, 0, ownKeys(results, exclude)
   for _, r in ipairs(results) do
     if not isLighter(itemInfo(r.id), heaviest) then
       out[#out + 1] = r
-    elseif not (exclude and exclude[r.id]) then
+    elseif not own[itemKey(r)] then
       hidden = hidden + 1
     end
   end
@@ -1271,7 +1344,8 @@ function Scan:Finish(reason)
   local record = {
     group = run.group, ended = reason, detail = run.detail, at = run.at, seconds = math.floor(now() - run.started + 0.5),
     sent = run.sent, pages = run.pages, caps = { PAGES_NOW, PAGES_SOON }, cut = run.cut, read = #run.order,
-    forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, unscored = stats.unscored, suffix = stats.suffix,
+    forSlot = stats.forSlot or 0, dropped = stats.dropped, notScored = stats.notScored, unscored = stats.unscored, unscoredRaw = stats.unscoredRaw,
+    suffix = stats.suffix,
     scored = run.results and #run.results or 0, throttleWaits = run.throttleWaits, noPaging = run.noPaging,
     armor = run.armor, limit = run.limit or nil,
     levels = {},
@@ -1280,28 +1354,30 @@ function Scan:Finish(reason)
   -- A scan that read nothing leaves the results of the one before.
   if run.pagesRead > 0 and run.results then record.kept = self:Save(run, record) end
   self:Remember(record, run.profile)
+  -- What became of each item read, for /armory why: until the next search.
+  self.traced = { group = run.group, profile = run.profile, order = run.order, weights = run.weights }
   redraw()
 end
 
--- Keeps, up to KEEP: the picks (with and without the AI's own, which the tab
--- leaves out and the AI is sent) and the best item found when none beats what
--- is worn; the KEEP_BEST other upgrades that gain most; every item worth
+-- An item read as a result: its name only as the game knows it now.
+local function asResult(e)
+  if e.result then return e.result end
+  local link = linkFor(e)
+  return { id = e.id, suffix = e.suffix, link = link, name = (ns.Items.Name(link, nil, e.suffix)), price = e.price }
+end
+
+-- Keeps, up to KEEP: the AI's own picks that were found; the picks (with and
+-- without the AI's own, which the tab leaves out and the AI is sent) and the
+-- best item found when none beats what is worn; the KEEP_BEST other upgrades that gain most; every item worth
 -- showing at its price (so the picks come out the same from what is kept);
 -- then the rest by gain, those for the next levels too. How many other
 -- upgrades did not fit is kept as a number (more). And the price of each of
--- the AI's picks for the slot that was found.
+-- the AI's picks for the slot that was found, with the version it is of
+-- (prices: a list; a search kept by an older version has item id -> price).
 function Scan:Save(run, record)
   local char = ns.Store:Char(run.profile)
   if not char then return 0 end
-  local picks, prices = {}, {}
-  local gear = ns.Store:Result("gear", run.profile)
-  for _, slot in ipairs(gear and gear.data and gear.data.slots or {}) do
-    if Scan.Group(slot.slot) == run.group then
-      for _, pick in ipairs(slot.picks or {}) do
-        if type(pick.itemId) == "number" then picks[pick.itemId] = true end
-      end
-    end
-  end
+  local picks, prices = Scan.OwnPicks(run.group, run.profile), {}
   local keep, seen = {}, {}
   local function add(r)
     if r and not seen[r] and #keep < KEEP then
@@ -1312,6 +1388,17 @@ function Scan:Save(run, record)
     end
   end
   local list = Scan.Picks(run.results, picks)
+  -- An AI pick of a lighter type is not among the results, but was read.
+  local priced = {}
+  for i, r in ipairs(run.results) do priced[i] = r end
+  for _, e in ipairs(run.order) do
+    if e.lighter and #picks > 0 then priced[#priced + 1] = asResult(e) end
+  end
+  for _, pick in ipairs(picks) do
+    add(Scan.Match(run.results, pick))
+    local r = Scan.Match(priced, pick)
+    if r and num(r.price) then prices[#prices + 1] = { id = r.id, suffix = r.suffix, name = r.name, price = r.price } end
+  end
   for _, l in ipairs({ list, Scan.Picks(run.results) }) do
     for _, p in ipairs(l.picks) do add(p.r) end
     for _, r in ipairs(l.soon) do add(r) end
@@ -1328,13 +1415,8 @@ function Scan:Save(run, record)
   for _, r in ipairs(rest) do add(r) end
   local more = 0
   for _, r in ipairs(others) do if not seen[r] then more = more + 1 end end
-  for _, r in ipairs(run.results) do
-    if picks[r.id] and r.price and (not prices[r.id] or r.price < prices[r.id]) then prices[r.id] = r.price end
-  end
-  -- An AI pick of a lighter type is not among the results, but was read.
-  for _, e in ipairs(run.order) do
-    if e.lighter and picks[e.id] and e.price and (not prices[e.id] or e.price < prices[e.id]) then prices[e.id] = e.price end
-  end
+  record.own, record.cannot = list.own, { n = #list.cannot }
+  for i = 1, math.min(#list.cannot, 2) do record.cannot[i] = { Scan.NameOf(list.cannot[i].r), list.cannot[i].why } end
   record.worth, record.picks, record.soonPicks = list.worth, #list.picks, #list.soon
   char.ahScan = char.ahScan or {}
   char.ahScan[run.group] = { at = run.at, level = run.level, results = keep, more = more > 0 and more or nil, prices = prices, scored = #run.results,
@@ -1362,14 +1444,36 @@ function Scan.IsOld(kept)
   return (time() - (tonumber(kept and kept.at) or 0)) > OLD
 end
 
--- The price the scan found for one of the AI's picks, and when.
-function Scan:PriceFor(slot, itemId)
+-- What the kept search found for one of the AI's picks: the result, or nil,
+-- for its link.
+function Scan:FoundFor(slot, pick)
   local kept = self:Kept(slot)
-  local price = kept and type(kept.prices) == "table" and kept.prices[itemId]
-  if price then return price, kept.at end
-  for _, r in ipairs(kept and kept.results or {}) do
-    if r.id == itemId and r.price then return r.price, kept.at end
+  local results = kept and type(kept.results) == "table" and kept.results or {}
+  for _, r in ipairs(results) do
+    if r.id == pick.itemId and itemKey(r) ~= tostring(r.id) .. ":0" then heal(r) end
   end
+  return Scan.Match(results, pick)
+end
+
+-- The price the scan found for one of the AI's picks, and when.
+function Scan:PriceFor(slot, pick)
+  local kept = self:Kept(slot)
+  if not kept then return nil end
+  local list, versions = {}, false
+  for _, r in ipairs(type(kept.results) == "table" and kept.results or {}) do
+    list[#list + 1] = r
+    if r.id == pick.itemId and itemKey(r) ~= tostring(r.id) .. ":0" then versions = true end
+  end
+  local prices = type(kept.prices) == "table" and kept.prices or {}
+  for _, r in ipairs(prices) do
+    if type(r) == "table" then list[#list + 1] = r end
+  end
+  -- Kept by an older version: the cheapest of any version of the item, so
+  -- not said of one that has versions.
+  local old = num(prices[pick.itemId])
+  if old and not versions and (num(pick.suffix) or 0) == 0 and not ns.Items.IsVariant(pick.name, safe(GetItemInfo, pick.itemId)) then return old, kept.at end
+  local r = Scan.Match(list, pick)
+  if r and num(r.price) then return r.price, kept.at end
   return nil
 end
 
@@ -1400,7 +1504,8 @@ function Scan.Finds()
       local function item(r, role)
         local name = Util.name(r.name)
         if not name then return end
-        picks[#picks + 1] = { itemId = r.id, name = name:sub(1, 80), reqLevel = num(r.req), price = num(r.price),
+        local suffix = tonumber(itemKey(r):match(":(.+)$"))
+        picks[#picks + 1] = { itemId = r.id, suffix = suffix ~= 0 and suffix or nil, name = name:sub(1, 80), reqLevel = num(r.req), price = num(r.price),
           score = num(r.score) and Util.round(r.score, 1), gain = num(r.gain) and Util.round(r.gain, 1), role = role }
       end
       for _, p in ipairs(list.picks) do
@@ -1532,10 +1637,19 @@ function Scan.Diagnose()
     s.total or 0, s.sample or 0, s.built or 0, s.confirmed or 0, s.differ or 0, s.unconfirmed or 0,
     r.throttleWaits or 0, r.worth or 0, r.picks or 0, r.soonPicks or 0, r.kept and tostring(r.kept) or "nothing (the results before stay)")
   local unscored = {}
-  for _, item in ipairs(r.unscored or {}) do
+  for i, item in ipairs(r.unscored or {}) do
     -- An older version kept names, which could be empty.
     local id = tostring(item):match("item:(%d+)")
-    unscored[#unscored + 1] = id and (ns.Items.Name(item) or ("#" .. id)) or Util.name(item)
+    local raw = type(r.unscoredRaw) == "table" and r.unscoredRaw[i]
+    local name = id and (ns.Items.Name(item) or ("#" .. id)) or Util.name(item)
+    if name then unscored[#unscored + 1] = name .. (raw and (" [" .. raw .. "]") or "") end
+  end
+  local cannot = type(r.cannot) == "table" and r.cannot
+  if cannot then
+    local why = {}
+    for i, c in ipairs(cannot) do why[i] = tostring(c[1]) .. ": " .. tostring(c[2]) end
+    line = line .. string.format("; upgrades left out after scoring: %d on the AI's rows, %d cannot be worn", r.own or 0, cannot.n or 0)
+    if #why > 0 then line = line .. " (" .. table.concat(why, "; ") .. ")" end
   end
   if #unscored > 0 then line = line .. "; nothing to count on: " .. table.concat(unscored, ", ") end
   if r.armor then
@@ -1543,4 +1657,90 @@ function Scan.Diagnose()
   end
   if r.noPaging then line = line .. "; this client gives one page only (no HasFullBrowseResults or RequestMoreBrowseResults)" end
   return line
+end
+
+-- /armory why <text> ----------------------------------------------------------------
+
+local WHY_LINES = 15
+
+-- What became of the items the last search read whose name has this text in
+-- it: a line each, those with the biggest gain first, as the Gear tab stands now.
+function Scan.Why(text)
+  local traced = Scan.traced
+  if Scan:Running() then return { L.WHY_RUNNING } end
+  if not traced or traced.profile ~= ns.Store:Active() then return { L.WHY_NO_SEARCH } end
+  text = Util.trim(text):lower()
+  local hits, nameless = {}, 0
+  for _, e in ipairs(traced.order) do
+    local r = asResult(e)
+    local name = Util.name(r.name)
+    if not name then
+      nameless = nameless + 1
+    elseif name:lower():find(text, 1, true) then
+      hits[#hits + 1] = { e = e, r = r }
+    end
+  end
+  local out = { string.format(#hits == 1 and L.WHY_HEAD_ONE or L.WHY_HEAD, #hits, #traced.order, traced.group, text) }
+  if nameless > 0 then out[#out + 1] = string.format(L.WHY_NAMELESS, nameless) end
+  if #hits == 0 then return out end
+
+  -- The lists of the Gear tab: item key -> what it is there.
+  local kept = Scan:Kept(traced.group)
+  local picks = Scan.OwnPicks(traced.group)
+  local results = kept and Scan.Shown(kept, traced.group, picks) or {}
+  local list = Scan.Picks(results, picks)
+  local place, shown, stored = {}, {}, {}
+  for _, r in ipairs(results) do shown[itemKey(r)] = r end
+  for _, r in ipairs(kept and kept.results or {}) do stored[itemKey(r)] = true end
+  local best, cheaper = 0, 0
+  for _, p in ipairs(list.picks) do
+    if p.best then best = best + 1 else cheaper = cheaper + 1 end
+    place[itemKey(p.r)] = p.best and string.format(L.WHY_BEST, best) or string.format(L.WHY_CHEAPER, cheaper)
+  end
+  local others = Scan.Others(list)
+  for i, r in ipairs(others) do place[itemKey(r)] = string.format(L.WHY_OTHER, i, #others) end
+  for _, r in ipairs(list.soon) do place[itemKey(r)] = L.WHY_SOON end
+  local all = {}
+  for _, e in ipairs(traced.order) do if e.result or e.lighter then all[#all + 1] = asResult(e) end end
+  for key in pairs(ownKeys(all, picks)) do place[key] = L.WHY_OWN end
+
+  local function fate(e, r)
+    local key = itemKey(r)
+    if place[key] then return place[key] end
+    if e.out then return string.format(L.WHY_LEFT_OUT, DROPPED[e.out] or e.out) end
+    if e.unscored then
+      local why = string.format(L.WHY_NOT_SCORED, NOT_SCORED[e.unscored] or e.unscored)
+      return e.unscored == "noWeights" and (why .. " [" .. ns.Items.Raw(r.link, traced.weights) .. "]") or why
+    end
+    if not e.result then return L.WHY_STOPPED end
+    r = shown[key] or r
+    if not num(r.gain) then return L.WHY_NOT_NOW end
+    if r.gain <= 0 then return L.WHY_NO_GAIN end
+    if r.soon then return L.WHY_SOON_MORE end
+    local cannot = ns.Items.CannotUse(r.link)
+    if cannot then return string.format(L.WHY_CANNOT, cannot) end
+    if not (num(r.price) and r.price > 0) then return L.WHY_NO_PRICE end
+    if stored[key] and not shown[key] then return string.format(L.WHY_LEFT_OUT, DROPPED.lighter) end
+    return L.WHY_NOT_KEPT
+  end
+  local function gainOf(h)
+    local r = shown[itemKey(h.r)] or h.r
+    return num(r.gain) or -math.huge
+  end
+  for i, h in ipairs(hits) do h.i, h.gain = i, gainOf(h) end
+  table.sort(hits, function(a, b)
+    if a.gain ~= b.gain then return a.gain > b.gain end
+    return a.i < b.i
+  end)
+  for i = 1, math.min(#hits, WHY_LINES) do
+    local h = hits[i]
+    local r = shown[itemKey(h.r)] or h.r
+    local parts = { Util.money(h.r.price) or L.WHY_NO_PRICE }
+    if num(r.score) then parts[2] = string.format(L.WHY_SCORE, Util.fmt(r.score, 1)) .. (num(r.gain) and (" (" .. (r.gain > 0 and "+" or "") .. Util.fmt(r.gain, 1) .. ")") or "") end
+    local what = fate(h.e, h.r)
+    if what ~= parts[1] then parts[#parts + 1] = what end
+    out[#out + 1] = Util.name(h.r.name) .. ": " .. table.concat(parts, ", ")
+  end
+  if #hits > WHY_LINES then out[#out + 1] = string.format(L.WHY_MORE, #hits - WHY_LINES) end
+  return out
 end

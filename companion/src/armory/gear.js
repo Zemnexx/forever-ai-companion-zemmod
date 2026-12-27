@@ -87,6 +87,12 @@ const FIND_ROLES = ['cheapest', 'value', 'biggest', 'step', 'soon'];
 const MAX_FIND_GROUPS = 15;
 const MAX_FINDS = 9;
 const nameKey = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+// The random suffix that tells versions of one item id apart ("Exalted Helmet
+// of Magic" and "... of the Gorilla"), as the game numbers it: it can be negative.
+const findSuffix = (v) => {
+  const n = num(v);
+  return n !== null && Number.isInteger(n) && n !== 0 && Math.abs(n) < 10000000 ? n : undefined;
+};
 const findCount = (v, max) => {
   const n = num(v);
   return n !== null && n >= 0 && n <= max ? n : undefined;
@@ -107,7 +113,7 @@ export function auctionFinds(raw) {
       if (price === null || price <= 0 || price > 1e10) continue;
       const roles = str(f.role, 40).split(',').filter((r) => FIND_ROLES.includes(r));
       picks.push({
-        itemId, name, reqLevel: findCount(f.reqLevel, 100), price: Math.round(price),
+        itemId, suffix: findSuffix(f.suffix), name, reqLevel: findCount(f.reqLevel, 100), price: Math.round(price),
         score: num(f.score) ?? undefined, gain: num(f.gain) ?? undefined, role: roles.join(',') || 'step',
       });
       if (picks.length >= MAX_FINDS) break;
@@ -176,14 +182,29 @@ export function questGear(quests) {
 // price, which is not shown for an item the searches did not find.
 const MONEY_TEXT = /\d+\s*(g|gold|s|silver|c|copper)\b/i;
 
-// A pick the AI says comes from the auction house. In the finds (same item
-// id and name): the finds' price, which the program trusts, goes with it.
-// Not in them: whatever price the AI wrote is dropped, and the pick is
-// checked like any other (its id against the game).
-function auctionPrice(pick, finds) {
+// The find a pick is: same id and name, else the same name when only one item
+// has it. Versions of an item with random stats share an id, so the name says
+// which; of several listings of one name, the cheapest.
+function findFor(pick, finds) {
+  const named = finds.filter((f) => nameKey(f.name) === nameKey(pick.name));
+  const byId = named.filter((f) => f.itemId === pick.itemId);
+  if (!byId.length && new Set(named.map((f) => f.itemId)).size !== 1) return undefined;
+  return (byId.length ? byId : named).reduce((best, f) => (f.price < best.price ? f : best));
+}
+
+// What the finds say of a pick. In them: their item id and random suffix,
+// which came from the game (never a suffix the AI wrote). When the AI says the
+// pick comes from the auction house, the find's price, which the program
+// trusts, goes with it; not in the finds, whatever price the AI wrote is
+// dropped, and the pick is checked like any other (its id against the game).
+function fromFinds(pick, finds) {
+  const found = findFor(pick, finds);
+  if (found) {
+    pick.itemId = found.itemId;
+    if (found.suffix) pick.suffix = found.suffix;
+  }
   if (!(pick.auction || pick.source.type === 'auction')) return;
-  const found = pick.itemId && finds.get(pick.itemId);
-  if (found && nameKey(found.name) === nameKey(pick.name)) {
+  if (found) {
     pick.price = found.price;
     pick.auction = true;
     pick.source.type = 'auction';
@@ -197,12 +218,7 @@ function auctionPrice(pick, finds) {
 // whatever the AI made of the instruction. `finds`: auctionFinds() of the
 // request, or undefined.
 export function shapeGear(raw, { without = [], finds } = {}) {
-  const found = new Map();
-  for (const g of list(finds)) {
-    for (const f of g.picks) {
-      if (!found.has(f.itemId) || f.price < found.get(f.itemId).price) found.set(f.itemId, f);
-    }
-  }
+  const found = list(finds).flatMap((g) => g.picks);
   const bySlot = new Map();
   for (const entry of list(raw?.slots)) {
     const slot = slotName(entry?.slot);
@@ -212,7 +228,7 @@ export function shapeGear(raw, { without = [], finds } = {}) {
       const pick = cleanPick(p);
       if (pick && without.includes(pick.source.type)) continue;
       // Only with finds: a request from an older addon is shaped as before.
-      if (pick && finds) auctionPrice(pick, found);
+      if (pick && finds) fromFinds(pick, found);
       if (pick && picks.length < MAX_PICKS && !picks.some((x) => x.name.toLowerCase() === pick.name.toLowerCase())) picks.push(pick);
     }
     if (picks.length) bySlot.set(slot, picks);

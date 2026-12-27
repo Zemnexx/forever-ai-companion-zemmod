@@ -31,8 +31,8 @@ test('the finds are bounded and checked like any input', () => {
     { slot: 'legs', ageHours: 1, picks: many },
   ]);
   assert.deepEqual(out.map((g) => g.slot), ['head', 'finger', 'back', 'legs']);
-  assert.deepEqual(out[0].picks[0], { itemId: 300, name: 'Iron Cap', reqLevel: 30, price: 10000, score: 16, gain: 4, role: 'cheapest,value' });
-  assert.deepEqual(out[2].picks, [{ itemId: 5, name: 'odd role', reqLevel: undefined, price: 9, score: undefined, gain: undefined, role: 'step' }]);
+  assert.deepEqual(out[0].picks[0], { itemId: 300, suffix: undefined, name: 'Iron Cap', reqLevel: 30, price: 10000, score: 16, gain: 4, role: 'cheapest,value' });
+  assert.deepEqual(out[2].picks, [{ itemId: 5, suffix: undefined, name: 'odd role', reqLevel: undefined, price: 9, score: undefined, gain: undefined, role: 'step' }]);
   assert.equal(out[3].picks.length, 9, 'nine picks a slot at most');
   assert.equal(auctionFinds(undefined), undefined);
   assert.equal(auctionFinds([{ slot: 'head', ageHours: 1, picks: [] }]), undefined);
@@ -55,7 +55,7 @@ test('an auction pick gets its price only from the finds, by item id and name', 
   assert.equal(madeUp.price, undefined);
   assert.equal(madeUp.source.note, undefined, 'a price the AI made up is dropped');
   assert.equal(madeUp.itemId, 999, 'otherwise checked like any pick: the id goes on to the usual checks');
-  assert.equal(wrongId.price, undefined);
+  assert.deepEqual([wrongId.itemId, wrongId.price], [300, 10000], 'the find of that name, with its own id');
   const ring = plan.slots.find((s) => s.slot === 'finger2').picks[0];
   assert.equal(ring.price, 5000);
   assert.equal(ring.source.type, 'auction');
@@ -118,4 +118,47 @@ test('without finds (an older addon) the gear request is as before', async () =>
   const pick = out.data.slots[0].picks[0];
   assert.equal(pick.price, undefined);
   assert.equal(pick.source.note, '20g at the auction house', 'shaped exactly as before the finds existed');
+});
+
+// Items with random stats share one id and differ in their suffix.
+const EXALTED = [{ slot: 'head', ageHours: 1, level: 60, picks: [
+  { itemId: 14979, suffix: 1180, name: 'Exalted Helmet of the Gorilla', price: 50000, role: 'biggest' },
+  { itemId: 14979, suffix: -34, name: 'Exalted Helmet of Magic', price: 20000, role: 'cheapest' },
+  { itemId: 14979, suffix: 77, name: 'Exalted Helmet of Magic', price: 30000, role: 'step' },
+] }];
+
+test('the suffix of a find is bounded like any input', () => {
+  const suffixes = [1180, -34, 0, 1.5, 'x', 1e9, null];
+  const [g] = auctionFinds([{ slot: 'head', ageHours: 1, picks: suffixes.map((suffix, i) => ({ itemId: 1, suffix, name: `v${i}`, price: 5 })) }]);
+  assert.deepEqual(g.picks.map((p) => p.suffix), [1180, -34, undefined, undefined, undefined, undefined, undefined]);
+});
+
+test('versions of one item id in the finds: each pick keeps its id, and gets its own price and suffix', () => {
+  const finds = auctionFinds(EXALTED);
+  const auction = (name, extra) => ({ name, source: { type: 'auction' }, ...extra });
+  const picksOf = (...picks) => shapeGear({ slots: [{ slot: 'head', picks }] }, { finds }).slots[0].picks.map((p) => [p.itemId, p.suffix, p.price]);
+  assert.deepEqual(picksOf(auction('Exalted Helmet of the Gorilla', { itemId: 14979 }), auction('Exalted Helmet of Magic', { itemId: 14979, suffix: 999 })),
+    [[14979, 1180, 50000], [14979, -34, 20000]], 'the cheapest of one name; never the AI\'s own suffix');
+  assert.deepEqual(picksOf(auction('exalted helmet of magic'), auction('Exalted Helmet of the Gorilla', { itemId: 5 }), auction('Exalted Helmet of the Bear', { itemId: 14979, suffix: 3 })),
+    [[14979, -34, 20000], [14979, 1180, 50000], [14979, undefined, undefined]], 'a missing or wrong id is the find\'s; a version not found has no price');
+  // Not said to be bought: which item it is, without a price.
+  assert.deepEqual(picksOf({ name: 'Exalted Helmet of Magic', itemId: 14979, source: { type: 'world' } }), [[14979, -34, undefined]]);
+  // An older addon sends no suffix: told apart by name.
+  const old = auctionFinds(EXALTED.map((g) => ({ ...g, picks: g.picks.map(({ suffix, ...f }) => f) })));
+  const [p] = shapeGear({ slots: [{ slot: 'head', picks: [auction('Exalted Helmet of the Gorilla', { itemId: 14979 })] }] }, { finds: old }).slots[0].picks;
+  assert.deepEqual([p.itemId, p.price, 'suffix' in p], [14979, 50000, false]);
+});
+
+test('a gear request with versions of one item: ids, prices and suffixes arrive in the plan', async () => {
+  const answer = { summary: 's', weights: { STRENGTH: 2 }, slots: [{ slot: 'head', picks: [
+    { name: 'Exalted Helmet of the Gorilla', itemId: 14979, source: { type: 'auction' } },
+    { name: 'Exalted Helmet of Magic', itemId: 14979, source: { type: 'auction' } },
+  ] }] };
+  const { askImpl, calls } = scripted(answer);
+  const asked = [];
+  const fetchImpl = async (url) => { asked.push(url); return new Response('{}', { status: 404 }); };
+  const out = await createArmory({ store: tmpStore(), askImpl, fetchImpl }).handle(request({ armory_auction_finds: EXALTED }), { cfg });
+  assert.deepEqual(sentData(calls[0]).armory_auction_finds[0].picks.map((p) => p.suffix), [1180, -34, 77]);
+  assert.deepEqual(out.data.slots[0].picks.map((p) => [p.itemId, p.suffix, p.price]), [[14979, 1180, 50000], [14979, -34, 20000]]);
+  assert.deepEqual(asked, [], 'every version\'s name is known: nothing to check on the web');
 });

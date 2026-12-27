@@ -1069,7 +1069,6 @@ end
 -- Items seen ------------------------------------------------------------------------
 
 local QUALITY = { [0] = "poor", "common", "uncommon", "rare", "epic", "legendary" }
-local described = {}
 
 -- Items the addon has seen in the game that the character could wear now or
 -- soon, best first, with their stats when the game still has them at hand.
@@ -1094,22 +1093,16 @@ function Scan.Seen()
     if la ~= lb then return la > lb end
     return a.id < b.id
   end)
-  local api = ForeverAICompanionAPI
   local out = {}
   for i = 1, math.min(#picked, MAX_SEEN_SENT) do
     local id, e = picked[i].id, picked[i].e
     local item = { itemId = id, name = e.n, equipSlot = e.s, type = e.y, itemLevel = e.l, reqLevel = e.r, quality = QUALITY[e.q] or e.q, src = e.src }
-    if described[id] == nil then
-      local d = api and api.DescribeItem and api.DescribeItem("item:" .. id, true)
-      described[id] = false
-      if type(d) == "table" and d.name then
-        -- School damage goes among the stats, under the name the weights use.
-        local stats, effects = ns.Items.Parse(d)
-        described[id] = { stats = next(stats) and stats or nil, effects = #effects > 0 and effects or nil, weaponDamage = d.weaponDamage, weaponSpeed = d.weaponSpeed }
-      end
+    -- School damage is among the stats, under the name the weights use.
+    local d = ns.Items.Stats("item:" .. id)
+    if d then
+      item.stats, item.effects = next(d.stats) and d.stats or nil, #d.lines > 0 and d.lines or nil
+      item.weaponDamage, item.weaponSpeed = d.weaponDamage, d.weaponSpeed
     end
-    local d = described[id]
-    if d then item.stats, item.effects, item.weaponDamage, item.weaponSpeed = d.stats, d.effects, d.weaponDamage, d.weaponSpeed end
     out[#out + 1] = item
   end
   Scan.how.seen = string.format("%d of %d items remembered", #out, Util.count(ns.db.seen))

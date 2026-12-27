@@ -27,7 +27,7 @@ function Auction:Busy()
   return self.current ~= nil or self.queue ~= nil
 end
 
--- What was found for an item name: { itemId, unit (copper), at } or nil.
+-- What was found for an item name: { itemId, suffix (random stats), unit (copper), at } or nil.
 -- Kept per character, not per profile: an item's id and price are the same
 -- whatever the spec.
 function Auction:Found(name)
@@ -36,11 +36,11 @@ function Auction:Found(name)
   return type(found) == "table" and type(name) == "string" and found[name:lower()] or nil
 end
 
-local function remember(name, itemId, unit)
+local function remember(name, itemId, unit, suffix)
   local char = ns.Store:Character()
   if not char then return end
   char.auction = char.auction or {}
-  char.auction[name:lower()] = { itemId = itemId, unit = unit, at = time() }
+  char.auction[name:lower()] = { itemId = itemId, unit = unit, suffix = suffix, at = time() }
 end
 
 -- The names to look up: every buyable pick of the gear plan, once each.
@@ -74,20 +74,31 @@ local function send(name)
   return nil
 end
 
--- The cheapest listing whose name is exactly `name`: itemId, price per item.
+-- The cheapest listing whose name is exactly `name`: itemId, price per item,
+-- random suffix (nil without one).
 local function cheapest(name)
   local AH = C_AuctionHouse
-  local bestId, bestUnit
-  local function consider(itemName, itemId, unit)
-    if Util.sameName(itemName, name) and num(unit) and unit > 0 and (not bestUnit or unit < bestUnit) then bestId, bestUnit = itemId, unit end
+  local bestId, bestUnit, bestSuffix
+  local function consider(itemName, itemId, unit, suffix)
+    if Util.sameName(itemName, name) and num(unit) and unit > 0 and (not bestUnit or unit < bestUnit) then
+      bestId, bestUnit, bestSuffix = itemId, unit, suffix
+    end
   end
   if AH and AH.GetBrowseResults then
     for _, r in ipairs(safe(AH.GetBrowseResults) or {}) do
       local key = type(r) == "table" and r.itemKey
       if type(key) == "table" and key.itemID then
         local info = AH.GetItemKeyInfo and safe(AH.GetItemKeyInfo, key)
-        local itemName = (type(info) == "table" and Util.name(info.itemName)) or safe((C_Item and C_Item.GetItemInfo) or GetItemInfo, key.itemID)
-        consider(itemName, key.itemID, r.minPrice)
+        local suffix = num(key.itemSuffix) or 0
+        local itemName = type(info) == "table" and Util.name(info.itemName) or nil
+        if suffix ~= 0 then
+          -- With random stats: a listing known only by the item's plain name could be any version.
+          local whole
+          itemName, whole = ns.Items.Name(ns.Items.SuffixLink(key.itemID, suffix), itemName, suffix)
+          if not whole then itemName = nil end
+        end
+        if suffix == 0 and not itemName then itemName = safe((C_Item and C_Item.GetItemInfo) or GetItemInfo, key.itemID) end
+        consider(itemName, key.itemID, r.minPrice, suffix ~= 0 and suffix or nil)
       end
     end
   elseif GetNumAuctionItems then
@@ -102,7 +113,7 @@ local function cheapest(name)
       end
     end
   end
-  return bestId, bestUnit
+  return bestId, bestUnit, bestSuffix
 end
 
 local function later(seconds, fn)
@@ -157,15 +168,18 @@ end
 function Auction:OnResults()
   local name = self.current
   if not name then return end
-  local itemId, unit = cheapest(name)
+  local itemId, unit, suffix = cheapest(name)
   if unit then
-    remember(name, itemId, unit)
+    remember(name, itemId, unit, suffix)
     self.hits = (self.hits or 0) + 1
     -- The game named the id: the pick can now be checked, linked and scored.
     local gear = ns.Store:Result("gear")
     for _, slot in ipairs(gear and gear.data and gear.data.slots or {}) do
       for _, pick in ipairs(slot.picks or {}) do
-        if itemId and not pick.itemId and Util.sameName(pick.name, name) then pick.itemId = itemId end
+        if itemId and Util.sameName(pick.name, name) then
+          pick.itemId = pick.itemId or itemId
+          if pick.itemId == itemId and not pick.suffix then pick.suffix = suffix end
+        end
       end
     end
   end

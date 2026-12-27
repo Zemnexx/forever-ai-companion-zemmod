@@ -313,14 +313,20 @@ end
 
 -- A recommended item: a real link and a score when the game confirms its id.
 local function pickRow(pick, weights, slot)
-  local state, info = ns.Items.Check(pick)
+  -- The slot's own search may have found this very item, random stats and all.
+  local result = slot and ns.AuctionScan and ns.AuctionScan:FoundFor(slot, pick) or nil
+  local state, info = ns.Items.Check(pick, result)
   local row = { t = "row", title = pick.name, pick = pick }
   local sub, marked = { sourceText(pick.source) }, false
   if pick.level then sub[#sub + 1] = string.format(L.NEEDS_LEVEL, pick.level) end
   if state == "verified" then
     row.link, row.icon, row.quality, row.title = info.link, info.icon, info.quality, info.name
-    local cmp = weights and ns.Items.Compare(info.link, weights, info.equipLoc)
-    if weights then
+    if not info.link then
+      sub[#sub + 1] = L.ITEM_RANDOM_STATS
+      row.hint = L.ITEM_RANDOM_HINT
+    end
+    if weights and info.link then
+      local cmp = ns.Items.Compare(info.link, weights, info.equipLoc)
       local lighter = ns.AuctionScan and Util.safe(ns.AuctionScan.LighterType, info.link)
       local tone = noted(sub, info.link, cmp, pick.level ~= nil)
       if cmp and cmp.delta then
@@ -331,11 +337,12 @@ local function pickRow(pick, weights, slot)
       if lighter then marked = true end
     end
     local api = ns.Advisor.API()
-    local price = api and api.AuctionPrice and api.AuctionPrice(pick.itemId)
+    -- Kept by item id: of any version of an item with random stats.
+    local price = not info.random and api and api.AuctionPrice and api.AuctionPrice(pick.itemId)
     local found = ns.Auction and ns.Auction:Found(pick.name)
     -- Found by the slot's own search: its price here, not as a row of its own.
     local scanned, scannedAt
-    if slot and ns.AuctionScan then scanned, scannedAt = ns.AuctionScan:PriceFor(slot, pick.itemId) end
+    if slot and ns.AuctionScan then scanned, scannedAt = ns.AuctionScan:PriceFor(slot, pick) end
     if scanned then
       sub[#sub + 1] = string.format(L.AH_PRICE, Util.money(scanned) or "?", Util.ago(scannedAt, L))
       local money = Util.num(Util.safe(GetMoney))
@@ -452,15 +459,7 @@ local function scanBlocks(blocks, slot, weights)
   elseif stopped then add(blocks, { t = "p", text = string.format(L.AHS_STOPPED, stopped), color = "warn" }) end
   if kept.cut then add(blocks, { t = "p", text = L.AHS_CUT, color = "muted" }) end
   -- The AI's own picks for the slot (both rings, both trinkets) show their price on their rows.
-  local exclude = {}
-  local gear = ns.Store:Result("gear")
-  for _, s in ipairs(gear and gear.data and gear.data.slots or {}) do
-    if Scan.Group(s.slot) == Scan.Group(slot) then
-      for _, pick in ipairs(s.picks or {}) do
-        if type(pick.itemId) == "number" then exclude[pick.itemId] = true end
-      end
-    end
-  end
+  local exclude = Scan.OwnPicks(slot)
   local results, hidden = Scan.Shown(kept, slot, exclude)
   local note = Scan.ArmorNote(kept, hidden)
   if note then add(blocks, { t = "p", text = note, color = "muted" }) end

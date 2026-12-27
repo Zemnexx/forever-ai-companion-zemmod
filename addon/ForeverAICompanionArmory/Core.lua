@@ -195,7 +195,15 @@ SLASH_FOREVERAICOMPANIONARMORY2 = "/faa"
 SlashCmdList.FOREVERAICOMPANIONARMORY = function(msg)
   local word = Util.trim(msg or ""):lower()
   local rest = word:match("^profile%s+(.+)$")
-  if rest then
+  -- As typed: a shift-clicked item's link is read for its name.
+  local asked = Util.trim(msg or ""):match("^[Ww][Hh][Yy]%s+(.+)$")
+  if asked then
+    local text = Util.trim(((Util.clean(asked) or ""):gsub("[%[%]]", "")))
+    local ok, lines = pcall(ns.AuctionScan.Why, text)
+    for _, line in ipairs(ok and lines or { "why: " .. tostring(lines) }) do Util.chat(line) end
+  elseif word == "why" then
+    Util.chat(L.WHY_USAGE)
+  elseif rest then
     -- Switches by hand: kept until the game's spec next changes.
     local slot = ns.Spec.Parse(rest)
     if slot then ns.Spec.Choose(slot) else Util.chat(string.format(L.PROFILE_UNKNOWN, rest)) end

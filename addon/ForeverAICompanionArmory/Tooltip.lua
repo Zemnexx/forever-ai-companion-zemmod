@@ -17,15 +17,24 @@ end
 local COLORS = { good = { 0.45, 0.9, 0.55 }, warn = { 1, 0.62, 0.3 }, muted = { 0.6, 0.6, 0.6 }, text = { 0.6, 0.8, 1 } }
 
 -- The line for an item link and its color, then the notes under it (a list,
--- or nil); nil when there is nothing to say.
-function Tooltip.Line(link)
+-- or nil); nil when there is nothing to say. title: the name the tooltip
+-- shows, when known. An item with nothing to count on says so.
+function Tooltip.Line(link, title)
   if not ns.db or not ns.db.ui or not ns.db.ui.tooltip then return nil end
   local weights = ns.Store:Weights()
   if not weights or type(link) ~= "string" then return nil end
   local stats = ns.Items.Stats(link)
   if not stats or not ns.Items.SLOTS_FOR[stats.equipLoc or ""] then return nil end
+  local c = COLORS.muted
+  -- "... of the Bear", and the link given has only the base item's stats.
+  if title and ns.Items.IsVariant(title, Util.safe(ns.Items.BaseName, link)) and ns.Items.OnlyBase(link) then
+    return L.TOOLTIP_NOT_READ, c[1], c[2], c[3]
+  end
   local cmp = ns.Items.Compare(link, weights, stats.equipLoc)
-  if not cmp then return nil end
+  if not cmp then
+    if next(stats.stats) == nil and #stats.lines == 0 then return nil end
+    return L.TOOLTIP_NOT_SCORED, c[1], c[2], c[3]
+  end
   local text = string.format(L.TOOLTIP_SCORE, Util.fmt(cmp.score, 1))
   local unit = ns.Items.Unit(weights)
   if unit then text = text .. " " .. string.format(L.TOOLTIP_UNIT, unit) end
@@ -42,13 +51,13 @@ function Tooltip.Line(link)
   end
   local own = ns.Items.OwnEffects(link)
   if own then text = text .. "  " .. own end
-  local c = COLORS[tone]
+  c = COLORS[tone]
   return text, c[1], c[2], c[3], #notes > 0 and notes or nil
 end
 
-local function onItem(tooltip, link)
+local function onItem(tooltip, link, title)
   if not wanted(tooltip) then return end
-  local ok, text, r, g, b, notes = pcall(Tooltip.Line, link)
+  local ok, text, r, g, b, notes = pcall(Tooltip.Line, link, Util.name(title))
   if ok and text then
     tooltip:AddLine(text, r, g, b)
     for _, note in ipairs(notes or {}) do tooltip:AddLine(note, 0.7, 0.7, 0.7, true) end
@@ -202,20 +211,22 @@ function Tooltip:Init()
   -- Newer clients hand tooltips their data; older ones fire a script.
   if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall and Enum and Enum.TooltipDataType and Enum.TooltipDataType.Item then
     pcall(TooltipDataProcessor.AddTooltipPostCall, Enum.TooltipDataType.Item, function(tooltip, data)
-      local link
+      local link, title
+      if type(data) == "table" and type(data.lines) == "table" and type(data.lines[1]) == "table" then title = data.lines[1].leftText end
       if tooltip.GetItem then
         local ok, _, l = pcall(tooltip.GetItem, tooltip)
         if ok then link = l end
       end
+      if not link and type(data) == "table" and type(data.hyperlink) == "string" then link = data.hyperlink end
       if not link and type(data) == "table" and data.id then link = "item:" .. tostring(data.id) end
-      onItem(tooltip, link)
+      onItem(tooltip, link, title)
     end)
   else
     for _, tooltip in ipairs({ GameTooltip, ItemRefTooltip }) do
       if tooltip and tooltip.HookScript then
         pcall(tooltip.HookScript, tooltip, "OnTooltipSetItem", function(self)
-          local ok, _, link = pcall(self.GetItem, self)
-          if ok then onItem(self, link) end
+          local ok, title, link = pcall(self.GetItem, self)
+          if ok then onItem(self, link, title) end
         end)
       end
     end

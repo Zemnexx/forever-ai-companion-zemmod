@@ -37,6 +37,18 @@ export function sameName(a, b) {
   return x !== '' && x === nameKey(b);
 }
 
+// Whether a name is an item's name with a random suffix: "<base> of ...".
+// Items with random stats share the base item's id and name on Wowhead.
+// English names only, like the comparison itself.
+export function isVariant(name, base) {
+  const text = String(name ?? '');
+  for (const m of text.matchAll(/\s+of(?=\s)/gi)) {
+    if (sameName(text.slice(0, m.index), base) && /\p{L}/u.test(text.slice(m.index + m[0].length))) return true;
+  }
+  return false;
+}
+const fits = (name, itemName) => sameName(itemName, name) || isVariant(name, itemName);
+
 async function checkOnce(id, fetchImpl, timeoutMs) {
   try {
     const res = await fetchImpl(`${TOOLTIP_URL}${id}`, {
@@ -79,17 +91,18 @@ export async function checkItems(ids, options = {}) {
 // does not exist is known to be wrong.
 function verdict(result, name, english) {
   if (result.status === 'missing') return false;
-  if (result.status === 'found' && english && !sameName(result.name, name)) return false;
+  if (result.status === 'found' && english && !fits(name, result.name)) return false;
   return true;
 }
 
-// Ids the game itself gave in the character data, with the name seen there.
+// Ids the game itself gave in the character data, with the names seen there:
+// several for an item with random stats. Map id -> [name].
 function knownIds(ctx) {
   const known = new Map();
   const add = (items) => {
     for (const it of list(items)) {
       const id = validId(it?.itemId);
-      if (id) known.set(id, it.name);
+      if (id) known.set(id, [...(known.get(id) || []), it.name]);
     }
   };
   add(ctx?.gear);
@@ -176,7 +189,7 @@ export async function fillIds(plan, {
   const known = knownIds(ctx);
   const withId = picks.filter((p) => p.itemId);
   stats.came = withId.length;
-  const toCheck = withId.filter((p) => !(known.has(p.itemId) && (!english || sameName(known.get(p.itemId), p.name))));
+  const toCheck = withId.filter((p) => !(known.has(p.itemId) && (!english || known.get(p.itemId).some((n) => fits(p.name, n)))));
   const results = await check(toCheck.map((p) => p.itemId));
   for (const p of withId) {
     if (!toCheck.includes(p)) { stats.confirmed++; continue; }

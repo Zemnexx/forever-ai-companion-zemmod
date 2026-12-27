@@ -56,6 +56,12 @@ function Items.LinkName(link)
   return type(link) == "string" and not Util.secret(link) and Util.name(link:match("%[(.-)%]")) or nil
 end
 
+-- The random suffix in a link (the seventh field: "item:id::::::suffix"), 0 without one.
+function Items.Suffix(link)
+  if type(link) ~= "string" or Util.secret(link) then return 0 end
+  return tonumber(link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")) or 0
+end
+
 -- An item's name: what its link says, else what the game says of the link,
 -- else the name given (known: from an auction house key, or kept from
 -- before), else the item's without its random suffix. suffix: the random
@@ -65,7 +71,7 @@ end
 function Items.Name(link, known, suffix)
   if type(link) ~= "string" or Util.secret(link) then return nil, false end
   local id = tonumber(link:match("item:(%d+)"))
-  suffix = num(suffix) or tonumber(link:match("item:%d+:[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:(%-?%d+)")) or 0
+  suffix = num(suffix) or Items.Suffix(link)
   local base = id and Util.name(safe(GetItemInfo, id))
   local first
   for _, name in ipairs({ Items.LinkName(link) or false, Util.name(safe(GetItemInfo, link)) or false, Util.name(known) or false }) do
@@ -187,25 +193,92 @@ local function englishClient()
   return locale:sub(1, 2) == "en"
 end
 
--- How far a recommended item ({ name, itemId }) can be trusted:
+-- Items with random stats share one item id: "Exalted Helmet of Magic" and
+-- "Exalted Helmet of the Gorilla" differ only in their random suffix. So an id
+-- alone never says which of them is meant.
+
+-- Whether a name is an item's name plus a random suffix: "<base> of ...".
+-- English only, like the other rules that read names.
+function Items.IsVariant(name, base)
+  if type(name) ~= "string" or not Util.name(base) then return false end
+  local from = 1
+  while true do
+    local s, e = name:lower():find("%s+of%s+", from)
+    if not s then return false end
+    if Util.sameName(name:sub(1, s - 1), base) and name:sub(e + 1):find("%a") then return true end
+    from = e
+  end
+end
+
+-- Whether an AI pick ({ name, itemId, suffix }) and an item of a search
+-- ({ id, name, suffix, link }) are the same item: the same id and, when the
+-- pick has a suffix, the same suffix; without one, the same whole name. For an
+-- item without random stats the id is enough.
+function Items.SamePick(pick, r)
+  if type(pick) ~= "table" or type(pick.itemId) ~= "number" or pick.itemId ~= r.id then return false end
+  local suffix = num(r.suffix) or Items.Suffix(r.link)
+  local wanted = num(pick.suffix) or 0
+  if wanted ~= 0 then return wanted == suffix end
+  if suffix == 0 then return true end
+  -- A result can still have only the item's plain name, which is no version's.
+  return Util.sameName(pick.name, r.name) and not Util.sameName(pick.name, safe(GetItemInfo, r.id))
+end
+
+-- The name of a link's item without its random suffix, or nil.
+function Items.BaseName(link)
+  local id = type(link) == "string" and tonumber(link:match("item:(%d+)"))
+  return id and Util.name(safe(GetItemInfo, id)) or nil
+end
+
+-- A link to an item with this random suffix: the game's own when it gives
+-- one, else an item string, a guess at this client's format.
+function Items.SuffixLink(id, suffix)
+  local built = "item:" .. id .. "::::::" .. suffix
+  local _, link = safe(GetItemInfo, built)
+  return type(link) == "string" and Items.Suffix(link) == suffix and link or built
+end
+
+-- How far a recommended item ({ name, itemId, suffix }) can be trusted:
 --   "verified"  the game has an item with this id (and this name, in English)
 --   "mismatch"  the id is another item: shown as plain text
 --   "wait"      the game hasn't answered yet
 --   "unknown"   no such id in this game
 --   "none"      the AI gave no id
--- Returns the state and the game's record when verified.
-function Items.Check(pick)
+-- Returns the state and the game's record when verified. For an item with
+-- random stats that record is the version's own (random = true), its link that
+-- of found (the slot search's result for this pick) or made from the pick's
+-- suffix; without either there is no link, and so no score: the base item's
+-- would not be this item's.
+function Items.Check(pick, found)
   if type(pick) ~= "table" or type(pick.itemId) ~= "number" then return "none" end
   local info = Items.Info(pick.itemId)
   if not info or info.state == "bad" then return "unknown" end
   if info.state == "wait" then return "wait" end
   -- The AI researches English names: only an English client can compare them.
-  if englishClient() and type(pick.name) == "string" and not Util.sameName(pick.name, info.name) then return "mismatch", info end
-  return "verified", info
+  local english = englishClient() and type(pick.name) == "string"
+  local variant = english and Items.IsVariant(pick.name, info.name)
+  if english and not variant and not Util.sameName(pick.name, info.name) then return "mismatch", info end
+  local suffix = found and (num(found.suffix) or Items.Suffix(found.link)) or num(pick.suffix) or 0
+  if suffix == 0 and not variant then return "verified", info end
+  local out = {}
+  for k, v in pairs(info) do out[k] = v end
+  out.random, out.link, out.name = true, nil, variant and pick.name or info.name
+  local link
+  if found and type(found.link) == "string" and (suffix ~= 0 or Util.sameName(found.name, pick.name)) then
+    link = found.link
+  elseif suffix ~= 0 then
+    link = Items.SuffixLink(pick.itemId, suffix)
+  end
+  if link then
+    out.name = Items.Name(link, found and found.name or out.name, suffix) or out.name
+    if not Items.OnlyBase(link) then out.link = Items.NamedLink(link, out.name) end
+  end
+  return "verified", out
 end
 
 -- Scores ----------------------------------------------------------------------------
 
+-- item string -> what Items.Stats read of it (see there).
 local statCache = {}
 
 -- Lines that say something happens now and then, never a plain stat.
@@ -265,75 +338,205 @@ local function schoolDamage(text)
   return school, tonumber(n)
 end
 
--- The stat of the game's own that already is this school damage, whatever its
--- name, or nil. A resistance to the school is not.
-local function ownSchoolStat(stats, school, n)
-  for stat, value in pairs(stats) do
-    if type(stat) == "string" and type(value) == "number" and math.abs(value - n) < 0.05 then
-      local key = stat:upper()
-      if key:find(school, 1, true) and not key:find("RESIST", 1, true) then return stat end
-    end
+-- The game can give the same damage as a stat too, under a name of its own.
+-- The school such a stat is for, or nil: a key that names a school and damage
+-- (or spell power). Not a resistance, damage taken or a kind of enemy.
+local NOT_DAMAGE = { "RESIST", "VS", "TAKEN", "CRIT", "HIT", "HEAL", "PER_SECOND" }
+local function schoolOf(key)
+  key = key:upper()
+  if not (key:find("DAMAGE", 1, true) or (key:find("SPELL", 1, true) and key:find("POWER", 1, true))) then return nil end
+  for _, word in ipairs(NOT_DAMAGE) do
+    if key:find(word, 1, true) then return nil end
+  end
+  for _, school in ipairs(Items.SCHOOLS) do
+    if key:find(school, 1, true) then return school end
   end
   return nil
 end
 
+-- The same by its number: any other key that names a school whose line on the
+-- item has exactly this amount.
+local function schoolByAmount(key, value, amounts)
+  key = key:upper()
+  if key:find("RESIST", 1, true) or key:find("VS", 1, true) then return nil end
+  for _, a in ipairs(amounts) do
+    if key:find(a[1], 1, true) and math.abs(value - a[2]) < 0.05 then return a[1] end
+  end
+  return nil
+end
+
+-- "Equip:" with nothing after it: the game has not loaded the effect's text.
+local function blank(text)
+  return text:find("^[^:]*:%s*$") ~= nil
+end
+
 -- What the main addon says of an item (DescribeItem), as the Armory counts it:
 -- its stats with the school damage among them (a table of its own), its lines
--- without those, and those lines with the stat each one is.
+-- without those, and those lines with the stat each one is. School damage is
+-- always under our key, whatever the game calls it, so that it counts once and
+-- with the plan's weight; when line and stat differ, the line is right.
 function Items.Parse(d)
   local given = type(d.stats) == "table" and d.stats or {}
   local stats, lines, school = {}, {}, {}
-  for k, v in pairs(given) do stats[k] = v end
+  local total, amounts, found = {}, {}, {}
   for _, text in ipairs(type(d.effects) == "table" and d.effects or {}) do
-    if type(text) == "string" then
+    if type(text) == "string" and not blank(text) then
       local name, n = schoolDamage(text)
       if name then
-        local key = ownSchoolStat(given, name, n)
-        if not key then
-          key = SCHOOL_KEY[name]
-          stats[key] = (num(stats[key]) or 0) + n
-        end
-        school[#school + 1] = { text = text, stat = key }
+        total[name] = (total[name] or 0) + n
+        amounts[#amounts + 1] = { name, n }
+        school[#school + 1] = { text = text, stat = SCHOOL_KEY[name] }
       else
         lines[#lines + 1] = text
       end
     end
   end
+  for name, n in pairs(total) do amounts[#amounts + 1] = { name, n } end
+  for k, v in pairs(given) do
+    local name = type(k) == "string" and num(v) and (schoolOf(k) or schoolByAmount(k, v, amounts))
+    if name then found[name] = math.max(found[name] or v, v) else stats[k] = v end
+  end
+  for name, key in pairs(SCHOOL_KEY) do
+    local n = total[name] or found[name]
+    if n then stats[key] = n end
+  end
   return stats, lines, school
 end
 
+-- The game can answer for an item before all of its tooltip has arrived (the
+-- text of an "Equip:" line is a spell's, loaded apart), and nothing says so.
+-- What was read of an item that may be such a one (no effect lines, an empty
+-- one, no stats, or a random suffix) is read again when next needed, at most
+-- once after each of these seconds, then taken as it is.
+local REREAD = { 0.2, 2, 10 }
+local REDRAW = 2.5 -- seconds after which the window looks once more by itself
+local redrawing = false
+
+local function clock()
+  return num(safe(GetTime)) or 0
+end
+
+local function readStats(link, key, tries)
+  local api = ForeverAICompanionAPI
+  local d = api and api.DescribeItem and api.DescribeItem(link, true)
+  local entry = { stats = {}, uncounted = {}, school = {}, lines = {}, link = link, tries = tries }
+  local partial = true
+  if type(d) == "table" then
+    entry.stats, entry.lines, entry.school = Items.Parse(d)
+    entry.equipLoc, entry.weaponDamage, entry.weaponSpeed = d.equipSlot, d.weaponDamage, d.weaponSpeed
+    -- As the game gave them, for /armory debug and /armory why.
+    entry.given = type(d.stats) == "table" and d.stats or {}
+    for _, text in ipairs(entry.lines) do
+      if not repeatsStat(text, entry.given) then entry.uncounted[#entry.uncounted + 1] = text end
+    end
+    local effects = type(d.effects) == "table" and d.effects or {}
+    partial = #effects == 0 or next(entry.stats) == nil or Items.Suffix(key) ~= 0
+    for _, text in ipairs(effects) do
+      if type(text) == "string" and blank(text) then partial = true end
+    end
+  else
+    entry.none = true
+  end
+  if partial and REREAD[tries + 1] then entry.due = clock() + REREAD[tries + 1] end
+  return entry
+end
+
+local function sameReading(a, b)
+  if a.none ~= b.none or #a.lines ~= #b.lines or #a.school ~= #b.school then return false end
+  for k, v in pairs(a.stats) do if b.stats[k] ~= v then return false end end
+  for k in pairs(b.stats) do if a.stats[k] == nil then return false end end
+  return true
+end
+
+local function redrawLater()
+  if redrawing or not (C_Timer and C_Timer.After) then return end
+  redrawing = true
+  C_Timer.After(REDRAW, function()
+    redrawing = false
+    local changed, early = false, false
+    for _, old in pairs(statCache) do
+      if old.due and clock() >= old.due then
+        Items.Stats(old.link)
+        local new = statCache[old.link:match("item:[%-%d:]+") or old.link]
+        if new and not sameReading(old, new) then changed = true end
+      elseif old.due and old.tries == 0 then
+        early = true -- read only just now
+      end
+    end
+    if early then redrawLater() end
+    if changed and ns.UI and ns.UI.Touch then ns.UI:Touch() end
+  end)
+end
+
 -- An item's stats as the main addon reads them, with school damage added:
--- { STRENGTH = 5, ... }; the lines of its effects that no stat weight can ever
--- count (uncounted); and its school damage lines (school), which count only
--- when the weights in use have that stat (see leftOut): that depends on the
--- plan, so it is not decided here, where it would be kept. nil while the game
--- has not loaded the item: it is asked for, and read when the window or a
--- tooltip next needs it (GET_ITEM_INFO_RECEIVED redraws the window, see
--- Items.OnItemInfo).
+-- { STRENGTH = 5, ... }; all its other lines (lines), and those no stat weight
+-- can ever count (uncounted); and its school damage lines (school), which
+-- count only when the weights in use have that stat (see leftOut): that
+-- depends on the plan, so it is not decided here, where it would be kept. nil
+-- while the game has not loaded the item: it is asked for, and read when the
+-- window or a tooltip next needs it (GET_ITEM_INFO_RECEIVED redraws the
+-- window, see Items.OnItemInfo).
 function Items.Stats(link)
   if type(link) ~= "string" then return nil end
   local key = link:match("item:[%-%d:]+") or link
   local cached = statCache[key]
-  if cached == nil then
-    if type(safe(GetItemInfo, link)) ~= "string" then
+  if cached == nil or (cached.due and clock() >= cached.due) then
+    if type(safe(GetItemInfo, link)) == "string" then
+      local fresh = readStats(link, key, cached and cached.tries + 1 or 0)
+      if fresh.none and cached and not cached.none then
+        cached.tries, cached.due = fresh.tries, fresh.due
+      else
+        cached = fresh
+      end
+      statCache[key] = cached
+      if cached.due and cached.tries == 0 then redrawLater() end
+    elseif not cached then
       local id = tonumber(link:match("item:(%d+)"))
       if id then Items.Info(id) end
       return nil
     end
-    local api = ForeverAICompanionAPI
-    local d = api and api.DescribeItem and api.DescribeItem(link, true)
-    if type(d) == "table" then
-      local stats, lines, school = Items.Parse(d)
-      cached = { stats = stats, uncounted = {}, school = school, equipLoc = d.equipSlot }
-      for _, text in ipairs(lines) do
-        if not repeatsStat(text, type(d.stats) == "table" and d.stats or {}) then cached.uncounted[#cached.uncounted + 1] = text end
-      end
-    else
-      cached = false
-    end
-    statCache[key] = cached
   end
-  return cached or nil
+  return not cached.none and cached or nil
+end
+
+-- Whether what was read of an item may still be incomplete; and makes every
+-- such item be read again the next time it is needed (for a search, which
+-- scores its items once).
+function Items.Incomplete(link)
+  local cached = type(link) == "string" and statCache[link:match("item:[%-%d:]+") or link]
+  return cached ~= nil and cached ~= false and cached.due ~= nil
+end
+function Items.LookAgain()
+  for _, cached in pairs(statCache) do
+    if cached.due then cached.due = 0 end
+  end
+end
+
+-- Whether the game says no more of this link than of the item without its
+-- random suffix: then what can be read is not the version's own stats.
+function Items.OnlyBase(link)
+  local id = type(link) == "string" and link:match("item:(%d+)")
+  local item, base = Items.Stats(link), id and Items.Stats("item:" .. id)
+  return item ~= nil and base ~= nil and sameReading(item, base)
+end
+
+-- What the game gave for an item, for /armory debug and /armory why: the raw
+-- stats, how many effect lines, and the plan's weight for its school damage.
+function Items.Raw(link, weights)
+  local item = Items.Stats(link)
+  if not item then return "nothing read" end
+  local parts = {}
+  for k, v in pairs(item.given) do parts[#parts + 1] = tostring(k) .. " " .. (num(v) and Util.fmt(v, 1) or "?") end
+  table.sort(parts)
+  local text = (#parts > 0 and table.concat(parts, ", ") or "no stats") .. "; effect lines " .. (#item.lines + #item.school)
+  for _, school in ipairs(Items.SCHOOLS) do
+    local key = SCHOOL_KEY[school]
+    if item.stats[key] then
+      local w = type(weights) == "table" and num(weights[key])
+      text = text .. "; " .. key .. " " .. Util.fmt(item.stats[key], 1) .. (w and (", plan weight " .. Util.fmt(w, 2)) or ", no plan weight")
+    end
+  end
+  return text
 end
 
 -- What the app measured an item's effects to be worth, with the gear plan of
@@ -518,7 +721,7 @@ end
 -- the same stats (a plain link has neither the enchant nor the level).
 local function sameItem(a, b)
   if a:match("item:[%-%d:]+") == b:match("item:[%-%d:]+") then return true end
-  if a:match("item:(%d+)") ~= b:match("item:(%d+)") then return false end
+  if a:match("item:(%d+)") ~= b:match("item:(%d+)") or Items.Suffix(a) ~= Items.Suffix(b) then return false end
   local x, y = Items.Stats(a), Items.Stats(b)
   if not x or not y then return false end
   for k, v in pairs(x.stats) do if y.stats[k] ~= v then return false end end

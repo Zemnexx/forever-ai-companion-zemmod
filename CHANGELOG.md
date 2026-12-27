@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.35.0 (addon 1.37.7)
+
+### Fixed: missing random-stat items and Holy damage without a score (Armory 0.17.0)
+
+The owner's head search showed no Exalted Helmet, with 14 on sale, and "of Holy Wrath" items had no score although the plan had a Holy damage weight. Neither cause is proven in the game yet; `/armory why` (below) is there to show it.
+
+- **Versions of an item with random stats are told apart.** They share one item id, and the search's lists left out everything with the id of one of the AI's own picks: one Exalted Helmet picked hid all the others. The suffix is now compared too. The same mix-up gave a pick the price of the cheapest version, showed a pick such as "Heroic Skullcap of Magic" as plain text without a score, and let the app drop its id.
+- **School damage is always counted under one name.** The game can give "Increases damage done by Holy spells" as a stat under a name of its own, for which no plan has a weight. An item whose tooltip had not fully loaded is also read again, up to three times.
+- **A tooltip says when an item is not scored,** instead of showing nothing.
+- **New: `/armory why <text>`** says what became of every matching item in the last search of this session: its place in the lists, or why it is not there. `/armory debug` names upgrades left out as "cannot be worn" with the game's reason, and the raw stats of items it could not score.
+- Limits: a pick known only by its name, with no matching find, has no score (its random stats are not known). Items seen while playing are still kept per item id.
+- Tested on the stand-in only.
+
 ## 2.34.0 (addon 1.37.7)
 
 ### Changed: auction searches lead with the best upgrades, and school spell damage counts (Armory 0.16.0)
