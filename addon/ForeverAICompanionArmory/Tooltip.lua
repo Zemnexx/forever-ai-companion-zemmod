@@ -14,7 +14,10 @@ local function wanted(tooltip)
   return tooltip == GameTooltip or tooltip == ItemRefTooltip
 end
 
--- The line for an item link, or nil when there is nothing to say.
+local COLORS = { good = { 0.45, 0.9, 0.55 }, warn = { 1, 0.62, 0.3 }, muted = { 0.6, 0.6, 0.6 }, text = { 0.6, 0.8, 1 } }
+
+-- The line for an item link and its color, then the notes under it (a list,
+-- or nil); nil when there is nothing to say.
 function Tooltip.Line(link)
   if not ns.db or not ns.db.ui or not ns.db.ui.tooltip then return nil end
   local weights = ns.Store:Weights()
@@ -24,26 +27,31 @@ function Tooltip.Line(link)
   local cmp = ns.Items.Compare(link, weights, stats.equipLoc)
   if not cmp then return nil end
   local text = string.format(L.TOOLTIP_SCORE, Util.fmt(cmp.score, 1))
-  local r, g, b = 0.6, 0.8, 1
+  local unit = ns.Items.Unit(weights)
+  if unit then text = text .. " " .. string.format(L.TOOLTIP_UNIT, unit) end
+  local tone, notes = ns.Items.Notes(link, cmp)
   -- Against what is worn (nothing to add when it is the worn item itself).
   -- An off-hand item while a two-hander is worn: nothing to compare with.
   if cmp.blocked == "twoHand" then
     text = text .. "  " .. L.TOOLTIP_TWO_HAND
   elseif cmp.delta and math.abs(cmp.delta) >= 0.05 then
     text = text .. "  " .. string.format(L.TOOLTIP_DELTA, (cmp.delta > 0 and "+" or "") .. Util.fmt(cmp.delta, 1))
-    if cmp.delta > 0 then r, g, b = 0.45, 0.9, 0.55 else r, g, b = 1, 0.62, 0.3 end
+  elseif tone ~= "muted" then
+    -- The worn item itself, or one worth the same: nothing gained or lost.
+    tone = "text"
   end
-  if stats.effects and stats.effects > 0 then
-    text = text .. "  " .. (stats.effects == 1 and L.TOOLTIP_EFFECT or string.format(L.TOOLTIP_EFFECTS, stats.effects))
-  end
-  return text, r, g, b
+  local own = ns.Items.OwnEffects(link)
+  if own then text = text .. "  " .. own end
+  local c = COLORS[tone]
+  return text, c[1], c[2], c[3], #notes > 0 and notes or nil
 end
 
 local function onItem(tooltip, link)
   if not wanted(tooltip) then return end
-  local ok, text, r, g, b = pcall(Tooltip.Line, link)
+  local ok, text, r, g, b, notes = pcall(Tooltip.Line, link)
   if ok and text then
     tooltip:AddLine(text, r, g, b)
+    for _, note in ipairs(notes or {}) do tooltip:AddLine(note, 0.7, 0.7, 0.7, true) end
     tooltip:Show()
   end
 end

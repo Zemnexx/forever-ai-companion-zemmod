@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.32.0 (addon 1.37.7)
+
+### Changed: how the Armory rates items (Armory 0.14.0)
+
+The owner asked for a review of the Armory's item scores and an accuracy check. 47 real items from the owner's saved data were scored by the addon's own code and compared with the simulator's damage change for the same swap, on combat models rebuilt from the saved results. The arithmetic and the conversions held, and armor pieces ranked the same way as the simulator in 92 to 100% of pairs. Weapons did not: an item's effects count for nothing in a score, and the weapon damage weight was the AI's estimate.
+
+- **A comparison says what the score leaves out.** When the item you wear has effects the score does not count (a chance on hit, a "Use:" effect, a set bonus), the tooltip, the Gear tab and the auction rows say so and name the effect, and the candidate is not shown as a green upgrade. Effects still count for 0: a weapon's score is labelled, not corrected.
+- **The simulator measures weapon damage.** What one point of an item's damage per second is worth is now measured like the other stats, and the AI is told to use it. In the rebuilt models it came out at 11.9 for Retribution (the plan said 14) and 13.5 for the Shockadin (13). It applies after the rotation and then the gear plan are analyzed again.
+- **Weapon damage by slot:** an off-hand weapon counts at half unless the plan gives it its own weight, and a ranged weapon's damage is not scored unless the plan weighs it (hunters excepted).
+- **Kept auction rows are scored again when shown,** with today's weights and gear, so old and new gains agree. The finds sent with a gear request use the same numbers.
+- **An item you cannot use is greyed with the reason** (its level, or what the game's tooltip marks in red), and an armor piece lighter than your heaviest is marked "(lighter armor: Cloth)" while "Only my heaviest armor" is on.
+- **The gear plan's AI is told to prefer your heaviest armor** in the eight armor slots and to say why when it picks lighter; a lighter pick is marked on the Gear tab.
+- **A gear plan only reuses simulated weights made for the same specialization and role;** otherwise the tab says the weights are the AI's judgment.
+- **A result made without your talents says "analyze again".** That covers results stored before talents were recorded when their own notes show none were sent.
+- The better of two worn rings or trinkets no longer shows a gain over the other, an item read before the game had loaded it is scored once it loads, and the Gear tab says what a score's unit is (attack power, when the plan's weights are relative to it).
+- Not done: effects are not given a value, weapon speed is not scored, and the AI still converts ratings to chances itself with no code check.
+- Tested against the stand-in and the owner's saved data, not in the game.
+
 ## 2.31.0 (addon 1.37.7)
 
 ### Changed: the quest route no longer compares quests with killing mobs

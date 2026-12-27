@@ -11,6 +11,7 @@
 --             with where they were seen, and sent along with gear requests:
 --             WoW Forever's items are newer than the AI's training.
 local _, ns = ...
+local L = ns.L
 local Util = ns.Util
 local safe, num = Util.safe, Util.num
 
@@ -123,35 +124,129 @@ end
 
 local statCache = {}
 
--- An item's stats as the main addon reads them: { STRENGTH = 5, ... }, and
--- how many "Equip:" style effects it has that no stat weight can count.
+-- Lines that say something happens now and then, never a plain stat.
+local PROC_WORDS = { "%d%%+ chance", "^chance", "when struck", "when hit" }
+-- "Improves your chance to get a critical strike by 1%." is the stat the game
+-- gives as a rating (CRIT_RATING 14): the numbers differ, the words tell.
+local RATING_WORDS = {
+  { "critical strike", "CRIT" }, { "chance to hit", "HIT" }, { "dodge", "DODGE" }, { "parry", "PARRY" },
+  { "block", "BLOCK" }, { "attack speed", "HASTE" }, { "haste", "HASTE" }, { "defense", "DEFENSE" },
+}
+
+-- Whether an effect line only repeats a stat the game already gave. The main
+-- addon reads the lines and the stats apart, and nothing on a line says it is
+-- also a stat, so it is told by the text: an "Equip:" line that is not a proc
+-- and whose first number is one of the item's stats, or that names a rating
+-- the item has. In doubt the line counts as a stat: better one effect not
+-- mentioned than a stat said to be missing from a score that has it.
+local function repeatsStat(text, stats)
+  local equip = type(ITEM_SPELL_TRIGGER_ONEQUIP) == "string" and ITEM_SPELL_TRIGGER_ONEQUIP ~= "" and ITEM_SPELL_TRIGGER_ONEQUIP or "Equip:"
+  if text:sub(1, #equip) ~= equip then return false end
+  local rest = Util.trim(text:sub(#equip + 1)):lower()
+  for _, words in ipairs(PROC_WORDS) do
+    if rest:find(words) then return false end
+  end
+  local n = tonumber((rest:gsub("(%d),(%d%d%d)", "%1%2"):match("%d+%.?%d*")))
+  for _, value in pairs(stats) do
+    if n and type(value) == "number" and math.abs(math.abs(value) - n) < 0.05 then return true end
+  end
+  for _, r in ipairs(RATING_WORDS) do
+    if rest:find(r[1], 1, true) then
+      for stat in pairs(stats) do
+        if type(stat) == "string" and stat:find(r[2], 1, true) then return true end
+      end
+    end
+  end
+  return false
+end
+
+-- An item's stats as the main addon reads them: { STRENGTH = 5, ... }; its
+-- effects that no stat weight can count (uncounted: their lines, effects: how
+-- many). nil while the game has not loaded the item: it is asked for, and
+-- read when the window or a tooltip next needs it (GET_ITEM_INFO_RECEIVED
+-- redraws the window, see Items.OnItemInfo).
 function Items.Stats(link)
   if type(link) ~= "string" then return nil end
   local key = link:match("item:[%-%d:]+") or link
   local cached = statCache[key]
   if cached == nil then
+    if type(safe(GetItemInfo, link)) ~= "string" then
+      local id = tonumber(link:match("item:(%d+)"))
+      if id then Items.Info(id) end
+      return nil
+    end
     local api = ForeverAICompanionAPI
     local d = api and api.DescribeItem and api.DescribeItem(link, true)
-    cached = type(d) == "table" and { stats = d.stats or {}, effects = type(d.effects) == "table" and #d.effects or 0, equipLoc = d.equipSlot } or false
+    if type(d) == "table" then
+      cached = { stats = d.stats or {}, uncounted = {}, equipLoc = d.equipSlot }
+      for _, text in ipairs(type(d.effects) == "table" and d.effects or {}) do
+        if type(text) == "string" and not repeatsStat(text, cached.stats) then cached.uncounted[#cached.uncounted + 1] = text end
+      end
+      cached.effects = #cached.uncounted
+    else
+      cached = false
+    end
     statCache[key] = cached
   end
   return cached or nil
 end
 
--- weights: { STRENGTH = 2.2, ... }. Returns the score, or nil when the item
--- has nothing the weights count; and its number of uncounted effects.
-function Items.Score(link, weights)
+local RANGED_KINDS = { INVTYPE_RANGED = true, INVTYPE_RANGEDRIGHT = true, INVTYPE_THROWN = true }
+
+-- What one point of a stat is worth on an item in this slot. Only a weapon's
+-- damage per second depends on it: DAMAGE_PER_SECOND is the main hand's. An
+-- off hand hits for half, and a ranged weapon is not swung at all, so its
+-- damage counts nothing, except for a hunter, whose plan means the ranged
+-- weapon by it. A plan can give either its own weight.
+function Items.Weight(weights, stat, slot)
+  local w = num(weights[stat])
+  if stat ~= "DAMAGE_PER_SECOND" then return w end
+  if slot == "offHand" then return num(weights.OFF_HAND_DAMAGE_PER_SECOND) or (w and w / 2) end
+  if slot == "ranged" then
+    local own = num(weights.RANGED_DAMAGE_PER_SECOND)
+    if own then return own end
+    local _, class = safe(UnitClass, "player")
+    return class == "HUNTER" and w or 0
+  end
+  return w
+end
+
+-- The slot an item's damage is counted for when the caller does not say.
+local function ownSlot(equipLoc)
+  if RANGED_KINDS[equipLoc or ""] then return "ranged" end
+  return equipLoc == "INVTYPE_WEAPONOFFHAND" and "offHand" or nil
+end
+
+-- weights: { STRENGTH = 2.2, ... }; slot: where it is or would be worn (a
+-- one-hand weapon is worth less in the off hand). Returns the score, or nil
+-- when the item has nothing the weights count; and its number of uncounted effects.
+function Items.Score(link, weights, slot)
   local item = Items.Stats(link)
   if not item or type(weights) ~= "table" then return nil end
+  slot = slot or ownSlot(item.equipLoc)
   local score, any = 0, false
   for stat, value in pairs(item.stats) do
-    local w = weights[stat]
-    if type(w) == "number" and type(value) == "number" then
+    local w = Items.Weight(weights, stat, slot)
+    if w and type(value) == "number" then
       score = score + w * value
       any = true
     end
   end
   return any and score or nil, item.effects
+end
+
+-- What a score is counted in: the stat whose weight is 1, by name, or nil
+-- when the plan did not set one of the power stats to 1.
+local UNITS = {
+  { "ATTACK_POWER", "STAT_ATTACK_POWER" }, { "RANGED_ATTACK_POWER", "STAT_RANGED_AP" }, { "SPELL_POWER", "STAT_SPELL_POWER" },
+  { "SPELL_DAMAGE_DONE", "STAT_SPELL_POWER" }, { "SPELL_HEALING_DONE", "STAT_HEALING" },
+}
+function Items.Unit(weights)
+  for _, u in ipairs(UNITS) do
+    local w = type(weights) == "table" and num(weights[u[1]])
+    if w and math.abs(w - 1) < 0.005 then return L[u[2]]:lower() end
+  end
+  return nil
 end
 
 function Items.Equipped(slot)
@@ -206,32 +301,146 @@ local function oneHandSlots()
   return slots
 end
 
+-- Whether two links are the same item: the same link, or the same item with
+-- the same stats (a plain link has neither the enchant nor the level).
+local function sameItem(a, b)
+  if a:match("item:[%-%d:]+") == b:match("item:[%-%d:]+") then return true end
+  if a:match("item:(%d+)") ~= b:match("item:(%d+)") then return false end
+  local x, y = Items.Stats(a), Items.Stats(b)
+  if not x or not y then return false end
+  for k, v in pairs(x.stats) do if y.stats[k] ~= v then return false end end
+  for k in pairs(y.stats) do if x.stats[k] == nil then return false end end
+  return true
+end
+
+-- An item's name without markup, for a sentence.
+local function nameOf(link)
+  local name = link:match("%[(.-)%]")
+  return Util.clean(name or safe(GetItemInfo, link)) or "?"
+end
+
 -- A candidate against what is worn where it would go. Returns
--- { score, delta, slot } (delta against the weakest of its slots; a two-hander
--- against main hand and off hand together), or nil when it can't be scored.
--- An off-hand item while a two-hander is worn cannot be worn with it, so it
--- has no delta and says why: { score, slot, blocked = "twoHand" }.
+-- { score, delta, slot } (delta against the slot it gains most in, the
+-- weaker ring or trinket; a two-hander against main hand and off hand
+-- together), or nil when it can't be scored.
+-- Also, when it is so:
+--   blocked = "twoHand"  an off-hand item while a two-hander is worn cannot
+--                        be worn with it: no delta
+--   worn                 it is worn there itself: no delta
+--   wait                 the game has not loaded what is worn: no delta yet
+--   wornEffects          { { name, lines } ... }: the worn items it is
+--                        compared with that have effects the score leaves out
+--   noRanged             its ranged damage counts nothing for this build
 function Items.Compare(link, weights, equipLoc)
   local score = Items.Score(link, weights)
   if not score then return nil end
-  equipLoc = equipLoc or (Items.Stats(link) or {}).equipLoc
+  local item = Items.Stats(link)
+  equipLoc = equipLoc or item.equipLoc
+  local noRanged = RANGED_KINDS[equipLoc or ""] and num(item.stats.DAMAGE_PER_SECOND)
+    and Items.Weight(weights, "DAMAGE_PER_SECOND", "ranged") == 0 or nil
   local slots = Items.SLOTS_FOR[equipLoc or ""]
   if not slots then return { score = score } end
+  for _, slot in ipairs(slots) do
+    local worn = Items.Equipped(slot)
+    if type(worn) == "string" and sameItem(link, worn) then
+      return { score = Items.Score(link, weights, slot), slot = slot, worn = true, noRanged = noRanged }
+    end
+  end
   if OFF_HAND_KINDS[equipLoc] and wornKind("mainHand") == "INVTYPE_2HWEAPON" then
     return { score = score, slot = "offHand", blocked = "twoHand" }
   end
   if equipLoc == "INVTYPE_WEAPON" then slots = oneHandSlots() end
-  local best
+  local best, wait
   for _, slot in ipairs(slots) do
-    local worn = Items.Equipped(slot)
-    local wornScore = worn and Items.Score(worn, weights) or 0
-    if equipLoc == "INVTYPE_2HWEAPON" then
-      local off = Items.Equipped("offHand")
-      wornScore = wornScore + (off and Items.Score(off, weights) or 0)
+    local own = Items.Score(link, weights, slot)
+    local wornScore, effects = 0, {}
+    local function against(where)
+      local worn = Items.Equipped(where)
+      if type(worn) ~= "string" then return end
+      local stats = Items.Stats(worn)
+      if not stats then wait = true return end
+      wornScore = wornScore + (Items.Score(worn, weights, where) or 0)
+      if #stats.uncounted > 0 then effects[#effects + 1] = { name = nameOf(worn), lines = stats.uncounted } end
     end
-    if not best or wornScore < best.worn then best = { worn = wornScore, slot = slot } end
+    against(slot)
+    if equipLoc == "INVTYPE_2HWEAPON" then against("offHand") end
+    if not best or own - wornScore > best.score - best.worn then
+      best = { score = own, worn = wornScore, slot = slot, effects = effects }
+    end
   end
-  return { score = score, delta = score - best.worn, slot = best.slot }
+  if wait then return { score = best.score, slot = best.slot, wait = true, noRanged = noRanged } end
+  return { score = best.score, delta = best.score - best.worn, slot = best.slot, noRanged = noRanged,
+    wornEffects = #best.effects > 0 and best.effects or nil }
+end
+
+-- The game's own reason an item cannot be worn, as its tooltip shows it in
+-- red ("Classes: Druid", "Plate" beside the slot): the line's text, or nil.
+-- The tooltip's data is only read; nothing is shown.
+local function redLine(link)
+  if not (C_TooltipInfo and C_TooltipInfo.GetHyperlink) then return nil end
+  local data = safe(C_TooltipInfo.GetHyperlink, link)
+  for i, line in ipairs(type(data) == "table" and type(data.lines) == "table" and data.lines or {}) do
+    for _, side in ipairs({ "left", "right" }) do
+      local text, c = line[side .. "Text"], line[side .. "Color"]
+      if i > 1 and type(c) == "table" and type(text) == "string" and not Util.secret(text) then
+        local r, g, b = num(c.r), num(c.g), num(c.b)
+        local durability = type(DURABILITY_TEMPLATE) == "string" and DURABILITY_TEMPLATE:match("^[^%%]+") or "Durability"
+        if r and g and b and r > 0.9 and g < 0.25 and b < 0.25 and text:sub(1, #durability) ~= durability then
+          return Util.plain(text, 80)
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- Why the character cannot wear an item now, in a few words, or nil when
+-- nothing says so: its required level (then true as well), else what the
+-- game's tooltip has in red.
+function Items.CannotUse(link)
+  local item = Items.Stats(link)
+  if not item or not item.equipLoc then return nil end
+  local ok, all = pcall(function() return { GetItemInfo(link) } end)
+  local req, level = ok and num(all[5]), num(safe(UnitLevel, "player"))
+  if req and level and req > level then return string.format(L.REQUIRES_LEVEL, req), true end
+  if item.red == nil then
+    local read, text = pcall(redLine, link)
+    item.red = read and text or false
+  end
+  return item.red or nil
+end
+
+-- What goes with a gain wherever one is shown: whether it may be shown as an
+-- upgrade ("good"), a loss ("warn"), or neither ("text" when the worn item has
+-- effects the score leaves out, "muted" when the item cannot be worn now), and
+-- the notes that say why, long for the tooltip and short for a row (levelSaid:
+-- the row has the item's level already).
+function Items.Notes(link, cmp, levelSaid)
+  local tone = cmp and num(cmp.delta) and (cmp.delta > 0 and "good" or "warn") or "text"
+  local long, short = {}, {}
+  local function note(a, b) long[#long + 1], short[#short + 1] = a, b or a end
+  local cannot, byLevel = Items.CannotUse(link)
+  if cannot then
+    tone = "muted"
+    if not (byLevel and levelSaid) then note(string.format(L.CANNOT_USE, cannot)) end
+  end
+  local lighter = ns.AuctionScan and safe(ns.AuctionScan.LighterType, link)
+  if lighter then note(string.format(L.LIGHTER_ARMOR, lighter)) end
+  if cmp and cmp.noRanged then note(L.RANGED_NOT_SCORED) end
+  if cmp and num(cmp.delta) then
+    for _, worn in ipairs(cmp.wornEffects or {}) do
+      if tone == "good" then tone = "text" end
+      note(string.format(L.WORN_EFFECTS, worn.name, table.concat(worn.lines, " ")), string.format(L.WORN_EFFECTS_SHORT, worn.name))
+    end
+  end
+  return tone, long, short
+end
+
+-- "+ 1 effect not counted": the item's own effects the score leaves out, or nil.
+function Items.OwnEffects(link)
+  local n = (Items.Stats(link) or {}).effects or 0
+  if n == 0 then return nil end
+  return n == 1 and L.TOOLTIP_EFFECT or string.format(L.TOOLTIP_EFFECTS, n)
 end
 
 -- Something was equipped or learned: scores are read again.

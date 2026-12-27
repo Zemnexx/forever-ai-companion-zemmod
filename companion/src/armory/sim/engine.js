@@ -58,7 +58,16 @@ export const RULES = Object.freeze({
   WEIGHT_DELTA: {
     attackPower: 100, rangedAttackPower: 100, spellPower: 100, healingPower: 100,
     critPct: 2, rangedCritPct: 2, spellCritPct: 2, hitPct: 2, spellHitPct: 2, hastePct: 2,
+    mainHandDps: 10, offHandDps: 10, rangedDps: 10,
   },
+  // Weapon speed (see weaponSpeed): it is tried this many seconds slower and
+  // faster, and twice as many; the fight lengths averaged; how much each try
+  // must move the result to count (a share of it); and the hidden cooldown
+  // from which a proc is as good as timed.
+  SPEED_DELTA: 0.4,
+  SPEED_LENGTHS: 8,
+  SPEED_MIN_SHARE: 0.005,
+  SPEED_TIMED_ICD: 5,
   PRIMARY_DELTA: 50,
   NOISE_SIGMAS: 2,
 });
@@ -1359,8 +1368,13 @@ function relevantStats(m) {
   const magicProc = procDmg.filter((p) => p.effect.damage.school !== 'physical');
   const auto = !healMetric && m.player.autoAttack;
   const hasRanged = !!m.player.weapons.ranged;
+  const hits = healMetric ? [] : [...dmgAb.map((a) => a.damage), ...procDmg.map((p) => p.effect.damage)];
+  const swungWith = (slot) => !!m.player.weapons[slot] && hits.some((d) => d && d.weaponPct > 0 && d.weapon === slot);
   const R = {
-    attackPower: auto === 'melee' || uses(melee, ap) || uses(procDmg, (p) => p.effect.damage.apCoef > 0),
+    mainHandDps: (auto === 'melee' && !!m.player.weapons.mainHand) || swungWith('mainHand'),
+    offHandDps: (auto === 'melee' && !!m.player.weapons.offHand) || swungWith('offHand'),
+    rangedDps: (auto === 'ranged' && hasRanged) || swungWith('ranged'),
+    attackPower: auto === 'melee' || uses(melee, ap) || uses(procDmg, (p) => p.effect.damage.apCoef > 0 || p.effect.damage.weaponPct > 0),
     rangedAttackPower: hasRanged && (auto === 'ranged' || uses(ranged, ap)),
     spellPower: uses(spells, sp) || uses(melee, sp) || uses(procDmg, (p) => p.effect.damage.spCoef > 0),
     healingPower: uses(heals, sp) || (healMetric && uses(m.procs, (p) => p.effect.damage && p.effect.damage.spCoef > 0)),
@@ -1374,9 +1388,18 @@ function relevantStats(m) {
   return R;
 }
 
+// The weapon each "...Dps" stat raises.
+const DPS_OF = { mainHandDps: 'mainHand', offHandDps: 'offHand', rangedDps: 'ranged' };
+
 // Copies the model with one stat raised (primary stats through statConversions).
 function raised(m, stat, delta) {
   const c = structuredClone(m);
+  if (DPS_OF[stat]) {
+    const w = c.player.weapons[DPS_OF[stat]];
+    w.min += delta * w.speed;
+    w.max += delta * w.speed;
+    return c;
+  }
   const s = c.player.stats;
   if (STAT_KEYS.includes(stat)) { s[stat] += delta; return c; }
   for (const [target, per] of Object.entries(m.statConversions[stat] || {})) {
@@ -1436,6 +1459,70 @@ export function statWeights(model, opts = {}) {
     return { metric, base: base.result.value, perPoint, normalized, reference, rotation: ri };
   } catch (err) {
     return { metric: 'dps', base: 0, perPoint: {}, normalized: {}, reference: null, error: String(err && err.message) };
+  }
+}
+
+// ------------------------------------------------------------ weapon speed
+
+// Whether the model can say what the main hand's speed is worth at the same
+// damage per second. Something has to hit for a share of the weapon's damage
+// besides the auto attack. And no proc may add a fixed number per hit, or one
+// that grows with attack power: such a number (a seal's damage per swing, a
+// share of weapon damage worked out by hand) often depends on the weapon's
+// speed itself, which the model does not say, so the answer would be a guess.
+const HIT_TRIGGERS = ['meleeHit', 'meleeCrit', 'swing', 'anyHit', 'anyCrit'];
+function speedKnown(m) {
+  if (m.kind === 'healing' || m.player.autoAttack !== 'melee' || !m.player.weapons.mainHand) return false;
+  const procs = m.procs.filter((p) => p.effect.damage);
+  const share = (d) => d && d.weaponPct > 0 && d.weapon === 'mainHand';
+  if (!m.abilities.some((a) => a.type !== 'heal' && share(a.damage)) && !procs.some((p) => share(p.effect.damage))) return false;
+  return !procs.some((p) => HIT_TRIGGERS.includes(p.trigger) && !p.abilities && p.icd < RULES.SPEED_TIMED_ICD && !p.effect.damage.weaponPct
+    && (!(p.ppm > 0) || p.effect.damage.apCoef > 0));
+}
+
+/**
+ * What another main-hand speed is worth for one rotation at the same damage
+ * per second: { better: "slower" | "faster", seconds, value } (the metric
+ * gained per "seconds" in that direction, over the whole range tried), or null
+ * when the model cannot tell, or when the speeds tried do not all point the
+ * same way. Averaged over fights ending at every point of a swing, so that one
+ * swing more or less at the end does not decide it.
+ */
+export function weaponSpeed(model, opts = {}) {
+  try {
+    const { model: m, fatal } = normalizeModel(model);
+    if (fatal || !m.rotations.length || !speedKnown(m)) return null;
+    const { iterations, seed, o, metric } = readOpts(opts);
+    const ri = clamp(Math.round(toNum(o.rotation)) || 0, 0, m.rotations.length - 1);
+    const n = RULES.SPEED_LENGTHS;
+    const each = Math.max(20, Math.ceil(iterations / 2));
+    const base = m.player.weapons.mainHand.speed;
+    const haste = Math.max(0.1, 1 + (m.player.stats.hastePct || 0) / 100);
+    const at = (speed) => {
+      let sum = 0;
+      for (let k = 0; k < n; k++) {
+        const c = structuredClone(m);
+        const w = c.player.weapons.mainHand;
+        w.min *= speed / base;
+        w.max *= speed / base;
+        w.speed = speed;
+        c.fight.duration += (k / n) * (speed / haste);
+        sum += runRotation(compile(c, metric), ri, each, seed).result.value;
+      }
+      return sum / n;
+    };
+    const delta = RULES.SPEED_DELTA;
+    if (base - 2 * delta < 1) return null;
+    const now = at(base);
+    const slower = [at(base + delta) - now, at(base + 2 * delta) - now];
+    const faster = [at(base - delta) - now, at(base - 2 * delta) - now];
+    const clear = RULES.SPEED_MIN_SHARE * now;
+    const all = (list, sign) => list.every((v) => v * sign > clear);
+    const sign = slower[0] > 0 ? 1 : -1;
+    if (!all(slower, sign) || !all(faster, -sign)) return null;
+    return { better: sign > 0 ? 'slower' : 'faster', seconds: delta, value: Math.abs(slower[1] - faster[1]) / 4 };
+  } catch {
+    return null;
   }
 }
 

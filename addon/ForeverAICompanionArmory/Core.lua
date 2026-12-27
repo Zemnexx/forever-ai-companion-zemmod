@@ -147,6 +147,9 @@ on({ "PLAYER_EQUIPMENT_CHANGED" }, function()
   touch()
 end)
 
+-- A level or a trained skill changes what the character can wear.
+on({ "PLAYER_LEVEL_UP", "SKILL_LINES_CHANGED" }, function() ns.Items.Forget() end)
+
 on({ "GET_ITEM_INFO_RECEIVED" }, function(_, itemId, success)
   -- An item seen before the game had loaded it is looked at again.
   pcall(ns.Items.OnSeenInfo, itemId, success)

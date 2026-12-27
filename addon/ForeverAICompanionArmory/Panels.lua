@@ -105,6 +105,28 @@ local function talentsChanged(t, now)
   return gained >= STALE_LEVELS
 end
 
+-- Whether a result was made with no talents at all. One saved since that is
+-- remembered says so itself (result.bare). An older one says nothing about
+-- its talents, but a rotation whose model was checked against the tooltips
+-- (data.tooltipCheck) also lists the talents it was asked with, when there
+-- were any (data.talents): with the check and without the list, there were
+-- none. A gear plan made after such a rotation took its weights from it. Any
+-- other old result is not marked: nothing in it tells.
+local function madeWithoutTalents(result, kind)
+  if result.bare then return true end
+  if result.talents ~= nil then return false end
+  local made = result
+  if kind == "gear" then
+    made = ns.Store:Result("rotation")
+    if not made or made.talents ~= nil or (tonumber(made.at) or 0) > (tonumber(result.at) or 0) then return false end
+    if made.bare then return true end
+  elseif kind ~= "rotation" then
+    return false
+  end
+  local data = type(made.data) == "table" and made.data or {}
+  return not data.test and type(data.tooltipCheck) == "table" and data.talents == nil
+end
+
 -- Which talents a result counted (result.talents, Advisor.Assumed): the
 -- planned points not spent yet, by name, abilities first; the unspent ones
 -- it left out; and whether the talents are others by now. Spending points
@@ -113,6 +135,7 @@ end
 -- compared while the game is in its spec.
 local MAX_PLANNED = 6
 local function talentsCounted(blocks, result, kind)
+  if madeWithoutTalents(result, kind) then return add(blocks, { t = "p", text = L.MADE_WITHOUT_TALENTS, color = "warn" }) end
   local t = result.talents
   if type(t) ~= "table" then return end
   local now = Util.safe(ns.Build.Effective)
@@ -279,18 +302,33 @@ local function sourceText(source)
   return text
 end
 
+-- The color of a row's gain, and its notes added to the row's text.
+local function noted(sub, link, cmp, levelSaid)
+  local tone, _, notes = ns.Items.Notes(link, cmp, levelSaid)
+  for _, note in ipairs(notes) do sub[#sub + 1] = note end
+  local own = ns.Items.OwnEffects(link)
+  if own then sub[#sub + 1] = own end
+  return tone
+end
+
 -- A recommended item: a real link and a score when the game confirms its id.
 local function pickRow(pick, weights, slot)
   local state, info = ns.Items.Check(pick)
   local row = { t = "row", title = pick.name, pick = pick }
-  local sub = { sourceText(pick.source) }
+  local sub, marked = { sourceText(pick.source) }, false
   if pick.level then sub[#sub + 1] = string.format(L.NEEDS_LEVEL, pick.level) end
   if state == "verified" then
     row.link, row.icon, row.quality, row.title = info.link, info.icon, info.quality, info.name
     local cmp = weights and ns.Items.Compare(info.link, weights, info.equipLoc)
-    if cmp and cmp.delta then
-      row.right = signed(cmp.delta)
-      row.rightColor = cmp.delta > 0 and "good" or "warn"
+    if weights then
+      local lighter = ns.AuctionScan and Util.safe(ns.AuctionScan.LighterType, info.link)
+      local tone = noted(sub, info.link, cmp, pick.level ~= nil)
+      if cmp and cmp.delta then
+        row.right, row.rightColor = signed(cmp.delta), tone
+      elseif cmp and cmp.worn then
+        row.right, row.rightColor = L.WEARING, "muted"
+      end
+      if lighter then marked = true end
     end
     local api = ns.Advisor.API()
     local price = api and api.AuctionPrice and api.AuctionPrice(pick.itemId)
@@ -327,6 +365,9 @@ local function pickRow(pick, weights, slot)
       if pick.auction then sub[#sub + 1] = L.AH_CHECK end
     end
   end
+  -- Lighter armor the AI did not explain (the app's check), where the game has not said it above.
+  local lighter = not marked and pick.lighter and ns.AuctionScan and ns.Store:HeaviestArmor() and ns.AuctionScan.ArmorFromWord(pick.lighter)
+  if lighter then sub[#sub + 1] = string.format(L.LIGHTER_ARMOR, lighter) end
   if pick.why and pick.why ~= "" then sub[#sub + 1] = pick.why end
   row.sub = table.concat(sub, " · ")
   return row
@@ -358,9 +399,15 @@ local function scanAction(blocks, slot, weights)
 end
 
 local function scanRow(r, label, text)
+  local sub = { label, Util.money(r.price) or "?", text }
+  local tone = "muted"
+  if r.old then
+    sub[#sub + 1] = L.AHS_OLD_SCORE
+  elseif r.cmp then
+    tone = noted(sub, r.link, r.cmp, r.soon)
+  end
   return { t = "row", link = r.link, title = r.name or ("#" .. tostring(r.id)), icon = r.icon, quality = r.q,
-    right = signed(r.gain), rightColor = "good",
-    sub = table.concat({ label, Util.money(r.price) or "?", text }, " · ") }
+    right = signed(r.gain), rightColor = tone, sub = table.concat(sub, " · ") }
 end
 
 local function scanBlocks(blocks, slot, weights)
@@ -421,8 +468,10 @@ end
 local function wornRow(blocks, slot, weights)
   local worn = ns.Items.Equipped(slot)
   if worn then
-    local score = weights and ns.Items.Score(worn, weights)
-    add(blocks, { t = "row", link = worn, title = Util.clean(worn) or "?", sub = L.WEARING, right = score and Util.fmt(score, 1) or nil, rightColor = "muted", dim = true })
+    local score = weights and ns.Items.Score(worn, weights, slot)
+    local effects = weights and (ns.Items.Stats(worn) or {}).uncounted
+    local sub = effects and #effects > 0 and (L.WEARING .. " · " .. string.format(L.WORN_NOT_COUNTED, table.concat(effects, " "))) or L.WEARING
+    add(blocks, { t = "row", link = worn, title = Util.clean(worn) or "?", sub = sub, right = score and Util.fmt(score, 1) or nil, rightColor = "muted", dim = true })
   else
     add(blocks, { t = "p", text = L.SLOT_EMPTY, color = "muted" })
   end
@@ -483,6 +532,18 @@ local function otherSlots(blocks, listed, weights)
   if busy then add(blocks, { t = "p", text = L.AHS_OTHER_BUSY, color = "muted" }) end
 end
 
+-- What another weapon speed is worth, as the simulation measured it at the
+-- same damage per second (data.weights.speed of a rotation, data.speed of a
+-- gear plan), or nil. It is not in the scores, and the line says so.
+local function speedText(speed)
+  if type(speed) ~= "table" or (speed.better ~= "slower" and speed.better ~= "faster") then return nil end
+  local text = speed.better == "slower" and L.SPEED_SLOWER or L.SPEED_FASTER
+  if Util.num(speed.seconds) and Util.num(speed.asDps) then
+    text = text .. " " .. string.format(L.SPEED_AS_DPS, Util.fmt(speed.seconds, 1), Util.fmt(speed.asDps, 1))
+  end
+  return text
+end
+
 -- Stat weights as "Strength 2.2 · Agility 1.4", heaviest first.
 function Panels.WeightsText(weights)
   local keys = {}
@@ -536,6 +597,11 @@ function Panels.Gear()
   local weights = ns.Store:Weights()
   if weights then
     add(blocks, { t = "p", text = L.WEIGHTS .. ": " .. Panels.WeightsText(weights) .. (data.weightsNote and ("\n" .. data.weightsNote) or ""), color = "muted" })
+    local unit = ns.Items.Unit(weights)
+    add(blocks, { t = "p", text = unit and string.format(L.SCORE_UNIT, unit, unit) or L.SCORE_NO_UNIT, color = "muted" })
+    if data.unmeasured then add(blocks, { t = "p", text = L.WEIGHTS_UNMEASURED, color = "warn" }) end
+    local speed = speedText(data.speed)
+    if speed then add(blocks, { t = "p", text = speed, color = "muted" }) end
   end
   notes(blocks, data.next, L.GO_FOR_FIRST)
 
@@ -584,6 +650,7 @@ local STAT_LABELS = {
   healingPower = "STAT_HEALING", critPct = "STAT_CRIT", rangedCritPct = "STAT_RANGED_CRIT", spellCritPct = "STAT_SPELL_CRIT",
   hitPct = "STAT_HIT", spellHitPct = "STAT_SPELL_HIT", hastePct = "STAT_HASTE", strength = "STAT_STRENGTH",
   agility = "STAT_AGILITY", intellect = "STAT_INTELLECT", spirit = "STAT_SPIRIT", stamina = "STAT_STAMINA",
+  mainHandDps = "STAT_MAIN_DPS", offHandDps = "STAT_OFF_DPS", rangedDps = "STAT_RANGED_DPS",
 }
 
 -- Survival (tanks) -------------------------------------------------------------------
@@ -1150,6 +1217,8 @@ function Panels.Rotation()
       end
       add(blocks, { t = "note", text = line })
     end
+    local speed = speedText(w.speed)
+    if speed then add(blocks, { t = "p", text = speed, color = "muted" }) end
     add(blocks, { t = "p", text = L.WEIGHTS_HINT, color = "muted" })
   end
 

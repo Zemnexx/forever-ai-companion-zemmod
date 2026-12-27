@@ -266,14 +266,22 @@ function Advisor:Ask(kind)
   if spec.needs == "talents" and not sections.talents then return false, L.NO_TALENT_DATA end
   if spec.needs == "spells" and not sections.spells then return false, L.NO_SPELL_DATA end
 
+  -- Asked with no talent point at all, spent or planned (or none the game
+  -- would say) by a character that has them: its tab says so.
+  local talents = sections.talents
+  local bare = kind ~= "talents" and (Util.num(Util.safe(UnitLevel, "player")) or 0) >= 10
+    and (type(talents) ~= "table" or (tonumber(talents.spent) or 0) == 0) or nil
+
   local started = time()
   -- The weapon in hand and the talents counted: a result for others is said to be out of date.
   ns.Store:SetAsking(kind, {
-    state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0, talents = Advisor.Assumed(effective),
+    state = "preparing", t = started, weapon = ns.Items.EquippedId("mainHand") or 0, talents = Advisor.Assumed(effective), bare = bare,
   }, slot)
   local input = { spec = profile.spec, goal = profile.goal, role = profile.role, notes = profile.notes }
   -- The gear plan stays away from what the player left out (dungeons, raids or questing).
   if kind == "gear" then input.without = ns.Store:GearWithout() end
+  -- The heaviest armor the character can wear, as far as is known: the plan prefers it.
+  if kind == "gear" and ns.AuctionScan then input.armor = Util.safe(ns.AuctionScan.HeaviestWord) end
   -- The rotation for fighting several enemies at once, when the player ticked it.
   if kind == "rotation" and ns.Store:Aoe() then input.aoe = true end
   -- Which profile's combat model the app should keep this under: nothing for
@@ -358,7 +366,7 @@ function Advisor:OnResult(result)
     return
   end
   if result.ok and type(result.data) == "table" then
-    ns.Store:SaveResult(kind, result, asking and asking.weapon, slot, asking and asking.talents)
+    ns.Store:SaveResult(kind, result, asking and asking.weapon, slot, asking and asking.talents, asking and asking.bare)
     ns.Store:SetAsking(kind, nil, slot)
     if kind == "gear" and mine then
       ns.Items.Forget()

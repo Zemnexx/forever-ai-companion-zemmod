@@ -137,7 +137,9 @@ PROC = {
   "ppm": 0,
   "icd": 0,                   // seconds before it can trigger again
   "effect": {
-    "damage": { "min": 0, "max": 0, "apCoef": 0, "spCoef": 0, "school": "nature", "canCrit": true },
+    "damage": { "min": 0, "max": 0, "apCoef": 0, "spCoef": 0, "school": "nature", "canCrit": true,
+                "weaponPct": 0 },      // as in an ability: + weaponPct% of a weapon hit, attack power included (a
+                                       // seal dealing "70% of weapon damage" = 70, with "min"/"max"/"apCoef" at 0)
     "buff": "buffId",
     "resource": 0,
     "extraAttacks": 0,        // extra main-hand swings
@@ -159,8 +161,11 @@ CONDITION = an object; every key in it must hold:
 
 // Stats the engine can move one at a time to get stat weights (see
 // sim/engine.js statWeights). Primary stats go through "statConversions".
+// The "...Dps" ones are one point of a weapon's own damage per second, as an
+// item lists it (DAMAGE_PER_SECOND), at the weapon's speed.
 export const WEIGHT_STATS = [
   'attackPower', 'rangedAttackPower', 'spellPower', 'healingPower',
   'critPct', 'rangedCritPct', 'spellCritPct', 'hitPct', 'spellHitPct', 'hastePct',
   'strength', 'agility', 'intellect', 'spirit', 'stamina',
+  'mainHandDps', 'offHandDps', 'rangedDps',
 ];

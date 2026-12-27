@@ -19,6 +19,11 @@ export function leftOut(value) {
   const out = OPTIONAL_SOURCES.filter((s) => asked.includes(s));
   return out.length && out.length < OPTIONAL_SOURCES.length ? out : [];
 }
+// Armor types, lightest first, and the slots where they count (not cloaks,
+// which are cloth for everyone, nor shields).
+export const ARMOR_TYPES = ['cloth', 'leather', 'mail', 'plate'];
+const ARMOR_SLOTS = ['head', 'shoulder', 'chest', 'wrist', 'hands', 'waist', 'legs', 'feet'];
+export const armorName = (value) => ARMOR_TYPES.find((a) => a === str(value, 20).toLowerCase());
 const MAX_PICKS = 3;
 const MAX_WEIGHTS = 16;
 
@@ -67,6 +72,8 @@ function cleanPick(raw) {
     note: text(src.note, 200) || undefined,
   };
   if (raw.auction === true || pick.source.type === 'auction') pick.auction = true;
+  const armor = armorName(raw.armor);
+  if (armor) pick.armor = armor;
   const confidence = str(raw.confidence, 10).toLowerCase();
   pick.confidence = CONFIDENCE.includes(confidence) ? confidence : 'low';
   return pick;
@@ -166,6 +173,30 @@ export function shapeGear(raw, { without = [], finds } = {}) {
     next: texts(raw?.next, { max: 5, len: 320 }),
     notes: texts(raw?.notes, { max: 4, len: 400 }),
   };
+}
+
+// Marks picks of a lighter armor type than the character's heaviest whose
+// "why" does not say so: "lighter" names the type, for the Gear tab. Nothing
+// is dropped. armor: the character's heaviest type. items: the character
+// data's items; the type the game gave one of them is taken over the AI's
+// "armor", which is not part of the plan and is removed here.
+export function markLighter(plan, { armor, items = [] } = {}) {
+  const types = new Map();
+  for (const it of list(items)) {
+    const type = armorName(it?.type);
+    if (type && num(it.itemId)) types.set(num(it.itemId), type);
+  }
+  const heaviest = ARMOR_TYPES.indexOf(armorName(armor));
+  for (const { slot, picks } of plan.slots) {
+    for (const pick of picks) {
+      const type = types.get(pick.itemId) || pick.armor;
+      delete pick.armor;
+      if (!type || !ARMOR_SLOTS.includes(slot) || ARMOR_TYPES.indexOf(type) >= heaviest) continue;
+      const said = String(pick.why || '').toLowerCase();
+      if (!new RegExp(`\\b(lighter|${type})\\b`).test(said)) pick.lighter = type;
+    }
+  }
+  return plan;
 }
 
 // Only what can be worn, without the fields that don't help choose gear.

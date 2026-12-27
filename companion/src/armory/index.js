@@ -28,7 +28,7 @@ import { playerLang } from '../prompt.js';
 import { buildArmoryMessage, buildArmorySystem, repairMessage } from './prompts.js';
 import { extractJson, list, num, opensUnclosed, str } from './json.js';
 import { shapeBuild, takenTalents, talentIndex, validateOrder } from './talents.js';
-import { auctionFinds, equippable, leftOut, shapeGear } from './gear.js';
+import { armorName, auctionFinds, equippable, leftOut, markLighter, shapeGear } from './gear.js';
 import { baselineOf, currentKept, fitRotation, keepFromRun, runModel, shapeRotation } from './rotation.js';
 import { shapeIdeas } from './discover.js';
 import { accountTalents, aurasForPrompt, talentNames } from './accounting.js';
@@ -125,6 +125,8 @@ function profileOf(req, kind) {
     aoe: (kind === 'rotation' && input.aoe === true) || undefined,
     // Gear plans only: dungeons, raids or questing the player left out.
     without: leftOut(input.without).length ? leftOut(input.without) : undefined,
+    // Gear plans only: the heaviest armor type the character can wear now.
+    armor: (kind === 'gear' && armorName(input.armor)) || undefined,
   };
 }
 
@@ -189,14 +191,19 @@ function withTargets(model, profile) {
   return { ...model, fight: { ...(model.fight && typeof model.fight === 'object' ? model.fight : {}), targets: AOE_TARGETS } };
 }
 
-// The last rotation analysis of this character, when it was for the same
-// specialization and role as this request: the AI builds on it, so that two
-// analyses of an unchanged character stay comparable. An entry kept before
-// the role was recorded takes it from its metric.
-function lastAnalysis(kept, profile) {
-  if (!kept?.model || typeof kept.model !== 'object') return null;
+// Whether what is kept was made for the same specialization and role as this
+// request. An entry kept before the role was recorded takes it from its metric.
+function forBuild(kept, profile) {
+  if (!kept) return false;
   const role = kept.role || (kept.metric === 'tps' ? 'tank' : kept.metric === 'hps' ? 'healer' : 'dps');
-  return kept.spec === profile.spec && role === profile.role ? kept : null;
+  return kept.spec === profile.spec && role === profile.role;
+}
+
+// The last rotation analysis of this character, when it was for the same
+// build as this request: the AI builds on it, so that two analyses of an
+// unchanged character stay comparable.
+function lastAnalysis(kept, profile) {
+  return kept?.model && typeof kept.model === 'object' && forBuild(kept, profile) ? kept : null;
 }
 
 const handlers = {
@@ -215,13 +222,16 @@ const handlers = {
   async gear({ ctx, profile, system, ai, kept, ids, log }) {
     // The Armory's own auction house searches: items on sale now, already scored.
     const finds = auctionFinds(ctx.armory_auction_finds);
+    // Measured by a simulation of this build only: another specialization's
+    // or role's numbers would rank the items for that one.
+    const weights = (forBuild(kept, profile) && kept.weights) || undefined;
     const data = {
       request: profile,
       ...pick(ctx, [...BASE, 'gear', 'emptySlots', 'professions', 'reputations', 'lockouts', 'auctionPrices', 'armory_seen']),
       inventory: equippable(ctx.inventory),
       bank: ctx.bank?.items ? { seenAt: ctx.bank.seenAt, items: equippable(ctx.bank.items) } : undefined,
       talents: takenTalents(ctx.armory_talents) || undefined,
-      armory_weights: kept?.weights || undefined,
+      armory_weights: weights,
       armory_auction_finds: finds,
     };
     const plan = (await converse(ai, system('gear'), data, (raw) => {
@@ -235,6 +245,12 @@ const handlers = {
     } catch {
       // Picks keep whatever ids they had.
     }
+    // With the ids in: the game's own type of an item it described counts first.
+    markLighter(plan, { armor: profile.armor, items: [ctx.gear, ctx.inventory, ctx.bank?.items, ctx.armory_seen].flatMap(list) });
+    // No simulation of this build: the tab says the weights are the AI's own.
+    if (!weights) plan.unmeasured = true;
+    // What the simulation said about weapon speed, which no weight carries.
+    if (weights?.speed) plan.speed = weights.speed;
     return plan;
   },
 

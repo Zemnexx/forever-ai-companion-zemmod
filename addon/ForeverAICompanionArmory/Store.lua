@@ -293,7 +293,7 @@ function Store:SetHeaviestArmor(on)
   if c then c.lightArmor = not on and true or nil end
 end
 
--- A result: { data, at, model, tokens, text, profile, weapon, talents }.
+-- A result: { data, at, model, tokens, text, profile, weapon, talents, bare }.
 function Store:Result(kind, slot)
   local c = self:Char(slot)
   return c and c.results[kind] or nil
@@ -304,7 +304,8 @@ end
 -- rotation or the gear plan was made for another weapon. slot: the profile
 -- that asked (an answer can arrive after a switch), else the one in use.
 -- talents: the talents it was asked with (Advisor.Assumed), nil when not known.
-function Store:SaveResult(kind, result, weapon, slot, talents)
+-- bare: true when it was asked with no talent point at all.
+function Store:SaveResult(kind, result, weapon, slot, talents, bare)
   local c = self:Char(slot)
   if not c then return end
   local p = self:Profile(slot)
@@ -312,7 +313,7 @@ function Store:SaveResult(kind, result, weapon, slot, talents)
   c.results[kind] = {
     data = result.data, text = result.text, model = result.model, tokens = result.tokens,
     at = time(), profile = { spec = p.spec, goal = p.goal, role = p.role }, weapon = weapon,
-    talents = talents,
+    talents = talents, bare = bare or nil,
   }
 end
 

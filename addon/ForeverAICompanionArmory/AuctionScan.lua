@@ -283,6 +283,29 @@ local function isLighter(info, heaviest)
   return heaviest ~= nil and armor ~= nil and armor < heaviest
 end
 
+-- The type of an armor piece lighter than the character's heaviest, by name,
+-- or nil: for the note on tooltips and rows. It follows the same choice as
+-- the searches: with "Only my heaviest armor" off, lighter armor is not remarked on.
+function Scan.LighterType(link)
+  if not ns.Store:HeaviestArmor() then return nil end
+  local info = itemInfo(link)
+  local slots = info.equipLoc and ns.Items.SLOTS_FOR[info.equipLoc]
+  if not slots or not Scan.IsArmor(slots[1]) or not isLighter(info, Scan.KnownArmor()) then return nil end
+  return Scan.ArmorName(armorType(info))
+end
+
+-- The app's words for the armor types ("cloth" to "plate"), and back.
+local ARMOR_WORDS = { "cloth", "leather", "mail", "plate" }
+function Scan.HeaviestWord()
+  return ARMOR_WORDS[Scan.KnownArmor() or 0]
+end
+function Scan.ArmorFromWord(word)
+  for armor, w in ipairs(ARMOR_WORDS) do
+    if w == word then return Scan.ArmorName(armor) end
+  end
+  return nil
+end
+
 local function keyText(key)
   return string.format("%d:%d:%d", num(key.itemID) or 0, num(key.itemSuffix) or 0, num(key.itemLevel) or 0)
 end
@@ -618,24 +641,31 @@ end
 local function carriers(link, cmp, equipLoc, weights)
   local item = ns.Items.Stats(link)
   if not item or not cmp.slot then return nil end
-  local worn = {}
-  local function add(wornLink)
+  -- What each stat of the worn items comes to, and what it is worth there: a
+  -- weapon's damage counts by the hand that holds it (Items.Weight).
+  local worn, worth = {}, {}
+  local function add(slot)
+    local wornLink = ns.Items.Equipped(slot)
     local s = wornLink and ns.Items.Stats(wornLink)
     for k, v in pairs(s and s.stats or {}) do
-      if type(v) == "number" then worn[k] = (worn[k] or 0) + v end
+      if type(v) == "number" then
+        worn[k] = (worn[k] or 0) + v
+        worth[k] = (worth[k] or 0) + v * (ns.Items.Weight(weights, k, slot) or 0)
+      end
     end
   end
-  add(ns.Items.Equipped(cmp.slot))
-  if equipLoc == "INVTYPE_2HWEAPON" then add(ns.Items.Equipped("offHand")) end
+  add(cmp.slot)
+  if equipLoc == "INVTYPE_2HWEAPON" then add("offHand") end
   local parts = {}
   local keys = {}
   for k in pairs(item.stats) do keys[k] = true end
   for k in pairs(worn) do keys[k] = true end
   for k in pairs(keys) do
-    local w = weights[k]
-    if type(w) == "number" and w ~= 0 then
-      local d = (type(item.stats[k]) == "number" and item.stats[k] or 0) - (worn[k] or 0)
-      if d ~= 0 then parts[#parts + 1] = { k, d, w * d } end
+    local w = ns.Items.Weight(weights, k, cmp.slot)
+    if w and w ~= 0 then
+      local has = type(item.stats[k]) == "number" and item.stats[k] or 0
+      local d = has - (worn[k] or 0)
+      if d ~= 0 then parts[#parts + 1] = { k, d, w * has - (worth[k] or 0) } end
     end
   end
   table.sort(parts, function(a, b)
@@ -666,6 +696,9 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
   local cmp = ns.Items.Compare(link, weights, info.equipLoc)
   if not cmp then return count(stats.notScored, "noWeights") end
   if cmp.blocked then return count(stats.notScored, "twoHand") end
+  if cmp.wait then return count(stats.notScored, "notLoaded") end
+  -- What is worn already is no gain and no loss.
+  local gain = cmp.worn and 0 or cmp.delta
   local carry, lose = carriers(link, cmp, info.equipLoc, weights)
   local keyInfo = C_AuctionHouse.GetItemKeyInfo and safe(C_AuctionHouse.GetItemKeyInfo, e.key)
   keyInfo = type(keyInfo) == "table" and keyInfo or {}
@@ -673,8 +706,8 @@ function Scan:ScoreOne(e, info, req, weights, stats, results)
     id = e.id, link = link, how = how, key = e.key, suffix = e.suffix, equipLoc = info.equipLoc,
     name = type(keyInfo.itemName) == "string" and keyInfo.itemName or info.name,
     q = num(keyInfo.quality) or info.quality, icon = keyInfo.iconFileID or info.icon,
-    req = req, price = e.price, score = cmp.score, gain = cmp.delta, soon = req ~= nil and req > self.run.level or e.part == "soon",
-    worn = cmp.score - cmp.delta, carry = carry, lose = lose,
+    req = req, price = e.price, score = cmp.score, gain = gain, soon = req ~= nil and req > self.run.level or e.part == "soon",
+    worn = cmp.score - gain, carry = carry, lose = lose,
   }
   -- A link the game made carries the suffix's name; the key's name may not.
   local linked = type(link) == "string" and link:match("|h%[(.-)%]|h")
@@ -926,16 +959,46 @@ function Scan.NothingText(list, armor)
   if list.behind then
     return string.format(L.AHS_NOTHING_BETTER, list.found, tostring(list.behind.name or "?"), Util.fmt(math.abs(list.behind.gain), 1))
   end
+  -- Found then, but nothing to compare now: off-hand items with a two-hander worn.
+  if (num(list.found) or 0) > 0 then return L.AHS_NOTHING_NOW end
   if armor then return string.format(L.AHS_NOTHING_FOUND_ARMOR, Scan.ArmorName(armor)) end
   return L.AHS_NOTHING_FOUND
+end
+
+-- A kept result with today's weights and against what is worn today, scored
+-- from its link, so that its gain agrees with the rows around it. Without a
+-- gain when it cannot be compared now (an off-hand item while a two-hander is
+-- worn); what is worn by now is a gain of 0. While the game has not loaded it,
+-- or what is worn, the search's own numbers stay, marked "old".
+local function rescore(r, weights)
+  local out = {}
+  for k, v in pairs(r) do out[k] = v end
+  local item = type(r.link) == "string" and ns.Items.Stats(r.link)
+  local cmp = item and ns.Items.Compare(r.link, weights, item.equipLoc)
+  if not item or cmp and cmp.wait then
+    out.old = true
+    return out
+  end
+  out.score, out.gain, out.worn, out.carry, out.lose = cmp and cmp.score, cmp and (cmp.worn and 0 or cmp.delta), nil, nil, nil
+  if out.gain then
+    out.worn = cmp.score - out.gain
+    out.carry, out.lose = carriers(r.link, cmp, item.equipLoc, weights)
+  end
+  out.cmp = cmp
+  return out
 end
 
 -- What a kept search shows under the player's choice now, and how many of
 -- its items that hides: a search made with every armor type (or before the
 -- choice existed) is held to the same rule when it is shown. exclude: item
 -- ids not counted as hidden (the AI's own picks, shown on their own rows).
+-- The items are scored anew (rescore).
 function Scan.Shown(kept, slot, exclude)
-  local results = type(kept) == "table" and type(kept.results) == "table" and kept.results or {}
+  local results = {}
+  local weights = ns.Store:Weights()
+  for i, r in ipairs(type(kept) == "table" and type(kept.results) == "table" and kept.results or {}) do
+    results[i] = weights and rescore(r, weights) or r
+  end
   local heaviest = Scan.IsArmor(slot) and ns.Store:HeaviestArmor() and Scan.KnownArmor() or nil
   if not heaviest then return results, 0 end
   local out, hidden = {}, 0

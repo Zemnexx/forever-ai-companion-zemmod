@@ -4,7 +4,7 @@
 // rotations as steps to follow, what each stat is worth, and a table of every
 // ability's value per use, per second and per point of resource.
 import { num, round, str, text, texts, list } from './json.js';
-import { abilityTable, fitActions, normalizeModel, simulate, statWeights, survival } from './sim/engine.js';
+import { abilityTable, fitActions, normalizeModel, simulate, statWeights, survival, weaponSpeed } from './sim/engine.js';
 import { accountTalents, shapeTalents } from './accounting.js';
 import { checkTooltips, shapeCheck } from './tooltips.js';
 
@@ -220,7 +220,11 @@ export function runModel(rawModel, { iterations = 300, seed = 1, weights = true,
   if (otherSim.rotations.length) out.other = { fight, sim: otherSim };
   // sim.best is a place in sim.rotations; each result's `index` is its
   // rotation's place in the model.
-  if (weights) out.weights = statWeights(model, { rotation: sim.rotations[sim.best].index, iterations, seed, metric });
+  if (weights) {
+    const best = { rotation: sim.rotations[sim.best].index, iterations, seed, metric };
+    out.weights = statWeights(model, best);
+    out.speed = weaponSpeed(model, best);
+  }
   out.table = abilityTable(model, { metric });
   if (tank) {
     out.tank = true;
@@ -635,6 +639,17 @@ function shapeOther(run, entryOf, isKept) {
   return out;
 }
 
+// What another weapon speed is worth at the same damage per second, as the
+// addon says it and the gear plan gets it: "better" is "slower" or "faster",
+// "seconds" the difference tried, "value" what it added in the metric, and
+// "asDps" the weapon DPS that would add as much. Never part of the weights.
+function shapeSpeed(run) {
+  const s = run.speed;
+  if (!s) return undefined;
+  const perDps = run.weights?.perPoint?.mainHandDps;
+  return { better: s.better, seconds: s.seconds, value: round(s.value, 1), asDps: perDps > 0 ? round(s.value / perDps, 1) : undefined };
+}
+
 // The data the addon gets. raw: the AI's parsed answer ({ summary,
 // assumptions, notes, model }); run: runModel()'s result for raw.model.
 // talents: the names of the talents the character has (accounting.js), which
@@ -686,7 +701,7 @@ export function shapeRotation(raw, run, { spells = [], auras = [], talents = [],
     const normalized = {};
     for (const [stat, v] of Object.entries(worth)) perPoint[stat] = round(v, 3);
     for (const [stat, v] of Object.entries(run.weights.normalized || {})) if (stat in worth) normalized[stat] = round(v, 2);
-    data.weights = { reference: run.weights.reference, perPoint, normalized };
+    data.weights = { reference: run.weights.reference, perPoint, normalized, speed: shapeSpeed(run) };
   }
   const rows = list(run.table).filter((row) => row.perUse > 0)
     .sort((a, b) => b.perSecond - a.perSecond).slice(0, MAX_TABLE);
@@ -842,6 +857,8 @@ export function keepFromRun(run, { rawModel = null } = {}) {
   const weights = run.weights ? { metric: run.weights.metric, reference: run.weights.reference, perPoint: measured(run.weights.perPoint) } : null;
   const worth = run.tank ? shapeSurvival(run.survival)?.worth : undefined;
   if (weights && worth) weights.survival = worth;
+  const speed = shapeSpeed(run);
+  if (weights && speed) weights.speed = speed;
   const { model } = run;
   return {
     model: { ...model, rotations: winners.map(({ rotation, won: w }) => ({ name: rotation.name, actions: withNotes(rotation, rawModel, list(model.abilities)), won: w })) },
