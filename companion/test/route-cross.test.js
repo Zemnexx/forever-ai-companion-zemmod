@@ -461,9 +461,9 @@ test('the whole plan is weighed: a fresh plan far better than the kept one repla
   assert.match(es.changed, /^Cambios desde el último plan: un plan mejor: unos [\d.,]+ PX\/hora frente a [\d.,]+; añadidas /);
 });
 
-test('the whole plan is weighed: a fresh plan about 10% better does not replace the last plan', () => {
-  // Less across the sea: the fresh plan crosses for about 15% more by the
-  // one rate. (Plans of 80 minutes at most: the last plan's leave no room
+test('the whole plan is weighed: a fresh plan better by less than PLAN_MARGIN does not replace the last plan', () => {
+  // Less across the sea: the fresh plan crosses for about 4% more, each
+  // over its own length. (Plans of 80 minutes at most: the last plan's leave no room
   // for the crossing, so the plan that keeps them stays as it was.)
   const out = json(`ns.Route.PLAN_MAX_MINUTES = 80
     for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.6); XP[8200 + i] = math.floor(XP[8200 + i] * 0.6) end` + LAST_PLAN + `
@@ -476,7 +476,7 @@ test('the whole plan is weighed: a fresh plan about 10% better does not replace 
     a.lastRate = ns.Route.PlanRate(old, LENGTH)
     RESULT = ns.Json.Encode(a)`, {}, LOCK);
   const [fresh, kept] = out.rates;
-  assert.ok(fresh > kept * 1.05 && fresh <= kept * 1.25, `${fresh} against ${kept}`);
+  assert.ok(fresh > kept * 1.02 && fresh <= kept * 1.05, `${fresh} against ${kept}`);
   assert.equal(kept, out.lastRate, 'the kept plan keeps its rate');
   assert.equal(out.better, false);
   assert.equal(out.rate, out.oldRate, 'and its own experience per hour');
@@ -518,6 +518,8 @@ test('an idle replan, five times over, gives the same steps and rate, with nothi
 const FULL = `ns.Route.FILL_SHARE = 0
   ns.Route.PLAN_MAX_MINUTES = 120
   ns.Route.BATCH_ZONES = 0
+  ns.Route.EXCHANGE_ROUNDS, ns.Route.WALKED_TRIES = 0, 0 -- the swap loop alone (the exchange once the plan is full: route-room.test.js)
+  SANITY_OFF("room", "left")
 `;
 test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2 for Errand 2, at the same spot', () => {
   const out = json(FULL + `ns.Route.CROSSINGS = {}

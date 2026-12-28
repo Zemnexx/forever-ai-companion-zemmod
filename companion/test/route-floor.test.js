@@ -419,6 +419,7 @@ test('the last plan\'s quests: one worth far less than the rest is dropped (said
     -- First with no bar (FILL_SHARE 0) nor the lone-quest rule: the plan tours the thin pool.
     -- Desolace's quest gives 100 (the game's own number) and its kills, for the longest way.
     ns.QuestHelp.NoteXp(305, 100, 53)
+    ns.Route.PLAN_MARGIN = 100 -- (the kept plan alone, never a fresh one in its place)
     local share = ns.Route.FILL_SHARE
     ns.Route.FILL_SHARE = 0
     LONE_RULE_OFF()
@@ -459,7 +460,10 @@ const HUBS = `
 `;
 
 test('the bar from plan to plan: the four hubs planned; the far hand-in it leaves out of a group stays out of the next plan, which keeps the group\'s other quests', () => {
+  // (The fill alone.)
   const out = json(FLIGHTS + `
+    ns.Route.WALKED_TRIES = 0
+    SANITY_OFF("left")
     local r = PLAN(true)
     local a = { first = QIDS(r), groups = {} }
     for _, s in ipairs(ns.Route.lastBuild.stops) do if s.id == "p111" or s.id == "p120" then a.groups[s.id] = s.group or false end end
@@ -472,6 +476,13 @@ test('the bar from plan to plan: the four hubs planned; the far hand-in it leave
   // (Kept whole, the group would bring it back: "added Ashen to Gadgetzan (room in the horizon)".)
   assert.deepEqual(out.second, out.first);
   assert.equal(out.changed, false);
+  // Over the order walked its hand-in is no ride of its own: the plan comes to Gadgetzan later. So it goes in, and stays.
+  const walked = json(FLIGHTS + `
+    local a = { first = QIDS(PLAN(true)) }
+    a.second = QIDS(PLAN(true))
+    RESULT = ns.Json.Encode(a)`, {}, WORLD + HUBS);
+  assert.deepEqual([...walked.first].sort(), [...out.first, 120].sort());
+  assert.deepEqual(walked.second, walked.first);
 });
 
 // At the Crossroads: three quests of a camp in the log, by the character.
@@ -574,6 +585,8 @@ test('hub chaining, no hub left: the lone quests far away go in after all, the b
     r = PLAN(true)
     HAND_IN(r, { 301, 302 })
     GO(1440, 0.52, 0.5)
+    -- (Afresh: the last plan's own lone quests would be kept, richer per hour than all of them.)
+    ns.Core:CharData().route = nil
     r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, mark = r.loneFar or false, xp = r.xp,

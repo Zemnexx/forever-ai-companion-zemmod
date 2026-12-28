@@ -127,6 +127,9 @@ export function runLua(script, globals = {}, addonFiles = ['Json.lua', 'Uplink.l
     ${script}`;
   const status = lauxlib.luaL_dostring(L, to_luastring(harness));
   if (status !== 0) throw new Error(lua.lua_tojsstring(L, -1));
+  // (A plan the route tests' own check found wrong: route-game.js, SANITY.)
+  lua.lua_getglobal(L, to_luastring('SANITY_FOUND'));
+  if (lua.lua_isstring(L, -1)) throw new Error(`a wrong plan: ${lua.lua_tojsstring(L, -1)}`);
   lua.lua_getglobal(L, to_luastring('RESULT'));
   return lua.lua_tojsstring(L, -1);
 }

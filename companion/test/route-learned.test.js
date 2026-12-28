@@ -90,7 +90,7 @@ test('a fresh plan between 10% and 25% better replaces the order under a new ste
     RESULT = ns.Json.Encode(a)`, {}, WORLD(12, ashen, true));
   // Two quests by the character (their kills counted too): the far errand adds about 13%.
   const between = run(2);
-  assert.deepEqual(between.margins, [0.1, 0.25]);
+  assert.deepEqual(between.margins, [0.1, 0.05]);
   const gain = between.check.fresh / between.check.kept;
   assert.ok(gain > 1.10 && gain <= 1.25, String(gain));
   assert.equal(between.replaced, true);

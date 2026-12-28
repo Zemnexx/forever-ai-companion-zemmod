@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.36.0 (addon 1.42.0)
+
+### Fixed: a full plan left out the quests beside the character for a trip overseas
+
+A level 8 orc in Durotar had six quests for the coast and the Echo Isles in the log. The plan had "no room in 55 stops" for them and took the zeppelin to Tirisfal Glades instead. The last plan already had that trip, a new plan replaced it only when 25% better, and a full plan never made room for better quests picked up since.
+
+- **A full plan makes room.** Quests worth less go for quests worth more, weighed over the order the plan is really walked in. The last plan holds its place only against a new one less than 5% better.
+- **Below level 20 the nearest work comes first,** then a long way on this side, and a trip over the sea only when nothing nearer is worth it. Until now that rule only held once a plan had its 45 minutes.
+- **A quest you have begun stays in** while the rest of its work is beside you.
+- **A follow-up is never planned without the quest that opens it.** A quest left out, skipped, failed or abandoned takes its follow-ups along, and the route says so.
+- **Time limits are known.** A quest with a timer (16 in Questie's data; Need for a Cure: 45 minutes) is done in one run from its giver to its hand-in, and only planned when that takes at most 60% of the limit. Its row says "timed: 45 min". One already in your log goes first, as the addon can't see how much time is left.
+- **A finished quest is handed in when you first pass its taker,** not on a later visit, when it costs at most 100 yards more than coming back.
+- **Fixed: no plan at all below level 20,** only an error, when a finished quest could be handed in near the route (since addon 1.40.0).
+- **Plans keep to three hours and two sea crossings.** A quest whose place nobody knows comes last, and its way is counted in full, so fewer of those are planned.
+- On a stand-in with real quest data the plan above stays in Durotar: 105 minutes at 10,566 XP an hour, before 143 at 9,556. Of 23 first plans from level 1 to 58, 17 give more XP an hour than before (up to 9%), 3 the same and 3 less (one of those lasts 161 minutes instead of 68, at 8% less an hour).
+- The tests now check every plan they make for mistakes like these and play random situations, and low-level plans are tested with all of the game's rules (two were off). In about 1,650 random plans each: a follow-up nobody offers yet in 138 before and none now, over three hours 38 and none, more than two crossings 29 and none, an error 3 and none.
+- Limits: time limits are read from Questie's English quest text. A re-sort on the way (after a skipped quest, or one done out of order) can still make the way a few minutes longer than the plan's own order, and in 3 of 2,142 more random plans it crossed the sea a third time.
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.41.0)
 
 ### Changed: quests with work in the same place are picked up before that work

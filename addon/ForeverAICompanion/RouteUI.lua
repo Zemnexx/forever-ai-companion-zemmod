@@ -581,6 +581,7 @@ local function rowSub(row)
   local parts = {}
   if row.together == "first" then parts[#parts + 1] = string.format(L.ROUTE_PASS_FIRST, row.pass or "?", row.passN or 2)
   elseif row.together == "more" then parts[#parts + 1] = L.ROUTE_PASS_MORE end
+  if row.timed then parts[#parts + 1] = row.timed end
   if row.place then parts[#parts + 1] = row.place end
   if row.shared then parts[#parts + 1] = row.shared end
   if row.predicted then parts[#parts + 1] = row.predicted end
@@ -590,7 +591,10 @@ local function rowSub(row)
   if row.wait then parts[#parts + 1] = row.wait end
   if row.addedLooked then parts[#parts + 1] = L.ROUTE_ADDED_LOOKED
   elseif row.added then parts[#parts + 1] = L.ROUTE_ADDED end
-  if row.skippedWith then parts[#parts + 1] = row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP end
+  if row.skippedWith then
+    parts[#parts + 1] = row.skippedWith == "opener" and L.ROUTE_GONE_OPENER_OUT
+      or row.skippedWith == "objective" and L.ROUTE_SKIPPED_WITH_OBJECTIVE or L.ROUTE_SKIPPED_WITH_PICKUP
+  end
   return table.concat(parts, " · ")
 end
 RouteUI.RowSub = rowSub

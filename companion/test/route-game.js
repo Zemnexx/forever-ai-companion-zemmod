@@ -443,6 +443,383 @@ export const WORLD = `
 
 export const ROUTE_PRELUDE = FAKE_UI + DRIVE + WORLD;
 
+// For the tests of what a plan holds to (route-openers, route-random...): an
+// empty world, a level 15 character in the middle of the Barrens (one map
+// unit is 40 yd), the rules as in the game (REAL_RULES), and JOB: a quest to
+// pick up, its giver at 'at' ({ x, y }), 'count' creatures to kill at
+// 'work' (nil: a delivery; same: those of that quest instead), handed in at
+// 'back' (nil: to its giver); xp; after: the quest that opens it; text: its
+// objectives text; map: 1413; level: 15.
+export const JOBS = `
+  for k in pairs(QUESTS) do QUESTS[k] = nil end
+  LOG, COMPLETE, NEXT_WAYPOINT, UIMAP, ONMAP, OBJECTIVES = {}, {}, {}, {}, {}, {}
+  LEVEL = 15
+  MAP, POS, ZONE, SUBZONE = 1413, { 0.5, 0.5 }, "The Barrens", ""
+  XPS = {}
+  LibQuestieDB.Support = { Get = function(n) return n == "QuestXP" and { db = XPS } or nil end }
+  GetQuestLogRewardXP = function(id) return XPS[id] and XPS[id][2] or nil end
+  function JOB(id, name, at, work, xp, o)
+    o = o or {}
+    local area = AREA_OF[o.map or 1413]
+    local function npc(k, title, p) NPCS[k] = { name = title .. " " .. id, friendlyToFaction = "H", spawns = { [area] = { p } } } end
+    npc(40000 + id, "Giver", at)
+    npc(45000 + id, "Ender", o.back or at)
+    local row = { finishedBy = { { 45000 + id } }, objectivesText = o.text, preQuestSingle = o.after and { o.after } or nil }
+    if work and not o.same then
+      local points = {}
+      for i = 0, 11 do points[#points + 1] = { work[1] + i % 4 * 0.3, work[2] + math.floor(i / 4) * 0.3 } end
+      NPCS[50000 + id] = { name = "Beast " .. id, minLevel = 1, maxLevel = 1, spawns = { [area] = points } }
+    end
+    if work then
+      row.objectives = { { { 50000 + (o.same or id) } } }
+      row.objectivesText = o.text or ("Kill " .. (o.count or 10) .. " Beast " .. (o.same or id))
+    end
+    QUESTS[id] = QUEST_ROW(name, area, o.level or 15, 40000 + id, row)
+    XPS[id] = { o.level or 15, xp }
+  end
+  function IN_LOG(id) LOG[#LOG + 1] = { id = id, title = QUESTS[id].name, level = XPS[id][1] } end
+  function REAL_RULES()
+    LONE_RULE_ON()
+    C_QuestLog.GetMaxNumQuestsCanAccept = function() return 40 end
+  end
+  -- The stops still to do, in order: "p1 o1 t1"; and the state of one's step.
+  function LINE(r)
+    local out = {}
+    for _, s in ipairs(ns.Route.StopsOf({ steps = r.steps, r = r })) do out[#out + 1] = s.id end
+    return table.concat(out, " ")
+  end
+  function STEP(r, id) for i, st in ipairs(r.steps) do if st.stop == id then return st, i end end end
+`;
+
+// Every plan is checked as it is made (Route:NewPlan, and the orders that
+// replace its own: an AI's answer, a re-sort), whatever the test is about.
+// What is wrong goes into SANITY_FOUND, and runLua fails the test with it:
+//   opener   a follow-up without the hand-in that opens it before it, nor done
+//   whole    a quest without its hand-in or its work, though they were offered
+//   order    a quest's stops not pick-up, work, hand-in
+//   timed    a quest with a time limit that takes more than TIMED_SHARE of it
+//            from its pick-up on, or one in the log not before all else
+//   level    a pick-up before the level it is planned for
+//   tail     one with no known place before others that have one and don't need it
+//   size     more than CROSS_MAX crossings, MAX_STOPS stops or MAX_STEPS steps, or
+//            minutes past the plan's most
+//   room     left out for want of room, though worth KEEP_MARGIN more per
+//            minute than what it could replace, and the whole plan better for it
+//   left     left out with room for it, though worth KEEP_MARGIN more per
+//            minute than the plan, its stops put where they cost least
+// The last two are worked out here on the plan's own order, by its own time
+// model: the other plan is built (the weakest quests out with what only they
+// open, a group's work done again without them) and weighed whole.
+// A test that makes such a plan on purpose says so: SANITY_OFF("room", ...);
+// SANITY_TAKE() gives what was found so far, and forgets it.
+export const SANITY = `
+  SANITY = { off = {}, found = {}, plans = 0 }
+  function SANITY_OFF(...) for _, name in ipairs({ ... }) do SANITY.off[name] = true end end
+  function SANITY_TAKE()
+    local found = SANITY.found
+    SANITY.found, SANITY_FOUND = {}, nil
+    return found
+  end
+  do
+    local R, RANK = ns.Route, { pickup = 1, objective = 2, turnin = 3 }
+    local function bad(name, text, ...)
+      if SANITY.off[name] or #SANITY.found >= 8 then return end
+      SANITY.found[#SANITY.found + 1] = name .. ": " .. string.format(text, ...)
+      SANITY_FOUND = table.concat(SANITY.found, "; ")
+    end
+    local function done(q)
+      return C_QuestLog.IsQuestFlaggedCompleted(q) == true or R.HandedIn(q, (R.Log())) ~= nil
+    end
+    local function limit(q) return ns.QuestHelp.TimeLimit and ns.QuestHelp.TimeLimit(q) or nil end
+    local function orders(r, where, offered)
+      -- (at: the stops to do or done; there: those the player skipped too.)
+      local seq, at, there, have = {}, {}, {}, {}
+      for i, st in ipairs(r.steps) do
+        local s = st.stop and r.stops[st.stop]
+        if s and (st.state == nil or st.state == "done") then at[s.id] = i end
+        if s and st.state ~= "gone" then there[s.id] = true end
+        if s and st.state == nil then
+          seq[#seq + 1] = s
+          have[s.q] = have[s.q] or {}
+          have[s.q][s.kind] = i
+        end
+      end
+      for i, s in ipairs(seq) do
+        local o = s.kind == "pickup" and s.afterTurnin and (s.opener or tonumber(s.afterTurnin:sub(2)))
+        if o and not done(o) and not (at[s.afterTurnin] and at[s.afterTurnin] < at[s.id]) then
+          bad("opener", "%s picks up %s %s, %s is not handed in before it", where, s.q, tostring(s.title), o)
+        end
+      end
+      for q, h in pairs(have) do
+        -- (Not one dropped from the log since the plan and found again by a look: what was offered was the other.)
+        local known = offered["p" .. q] or not h.pickup
+        for id, kind in pairs(known and { ["t" .. q] = "turnin", ["o" .. q] = "objective" } or {}) do
+          if offered[id] and not there[id] and not (kind == "objective" and not h.pickup) then bad("whole", "%s has %s without its %s", where, q, kind) end
+        end
+        if (h.pickup or 0) > (h.objective or math.huge) or (h.pickup or 0) > (h.turnin or math.huge) or (h.objective or 0) > (h.turnin or math.huge) then
+          bad("order", "%s has the stops of %s in the wrong order", where, q)
+        end
+      end
+      local late, first = {}, nil
+      for _, s in ipairs(seq) do
+        late[s.id] = R.TailAt({ s }) == 1 or (first and s.atLevel ~= nil)
+        for _, o in ipairs(first and seq or {}) do
+          if late[o.id] and o ~= s and ((o.q == s.q and RANK[o.kind] < RANK[s.kind]) or o.id == s.afterTurnin
+            or (s.group and s.group == o.group and o.kind == "pickup" and s.kind == "objective")) then late[s.id] = true end
+        end
+        if late[s.id] then first = first or s.id elseif first then bad("tail", "%s goes to %s after %s, that has no known place", where, s.id, first) break end
+      end
+      return seq
+    end
+    local function timed(r, where, seq, ctx)
+      local clear = true
+      for i, s in ipairs(seq) do
+        local max = limit(s.q)
+        if max and s.kind == "pickup" then
+          local m = 0
+          for k = i + 1, #seq do
+            m = m + R.LegMinutes(ctx, seq[k - 1], seq[k]) + (seq[k].minutes or 0)
+            if seq[k].q == s.q and seq[k].kind == "turnin" and m > max * 0.6 + 1e-6 then
+              bad("timed", "%s takes %.1f min from the pick-up of %s to its hand-in, its limit is %d", where, m, s.q, max)
+            end
+          end
+        end
+        local first = i
+        while first > 1 and seq[first - 1].q == s.q do first = first - 1 end
+        if max and s.timed and s.kind ~= "pickup" and seq[first].kind ~= "pickup" and not clear then
+          local picked = false
+          for k = 1, i do if seq[k].q == s.q and seq[k].kind == "pickup" then picked = true end end
+          if not picked then bad("timed", "%s has %s, its timer running, after another quest", where, s.q) end
+        end
+        if not s.inside and not (max and (s.kind ~= "pickup" and s.timed)) then clear = false end
+      end
+    end
+    -- An order's experience per minute (over the plan's least at least), its minutes and experience,
+    -- the work of each of its groups done among those of it that are there.
+    local shared
+    local function weigh(r, seq, ctx)
+      local steps, stops = {}, {}
+      seq = shared(seq)
+      for i, s in ipairs(seq) do steps[i] = { kind = s.kind, stop = s.id }; stops[s.id] = s end
+      local m, xp = R.OrderMinutes(steps, { stops = stops, at = r.at, rested = r.rested }, ctx, nil, r.at)
+      return xp / math.max(m, r.minMinutes or R.PLAN_MIN_MINUTES, 0.5), m, xp
+    end
+    -- The order seq with the stops of 'units' in it, each where it adds the least; nil when one can't go in.
+    local function with(r, seq, units, ctx)
+      local out, list = {}, {}
+      for i, s in ipairs(seq) do out[i] = s end
+      for _, u in ipairs(units) do
+        local own = {}
+        for i, s in ipairs(u.stops) do own[i] = s end
+        table.sort(own, function(a, b) if RANK[a.kind] ~= RANK[b.kind] then return RANK[a.kind] < RANK[b.kind] end return a.id < b.id end)
+        for _, s in ipairs(own) do list[#list + 1] = s end
+      end
+      for _, s in ipairs(list) do
+        local lo, open, hi, tail = 1, s.afterTurnin == nil, #out + 1, R.TailAt(out)
+        for i, o in ipairs(out) do
+          if (o.q == s.q and RANK[o.kind] < RANK[s.kind]) or o.id == s.afterTurnin
+            or (s.group and o.group == s.group and s.kind == "objective" and o.kind == "pickup") then lo = i + 1 end
+          if o.id == s.afterTurnin then open = true end
+        end
+        if s.kind == "pickup" and s.atLevel then lo = math.max(lo, R.GateAt(out, s) or math.huge) end
+        if not open then return nil end
+        -- (One with no place comes last, only what needs it behind it.)
+        if R.TailAt({ s }) == 1 then lo = hi elseif lo <= tail then hi = tail end
+        local best, bestD
+        for k = lo, hi do
+          local a, b = out[k - 1] or r.at, out[k]
+          local d = R.LegMinutes(ctx, a, s) + (b and R.LegMinutes(ctx, s, b) - R.LegMinutes(ctx, a, b) or 0)
+          if not (b and b.timed and b.kind ~= "pickup") and (not bestD or d < bestD) then best, bestD = k, d end
+        end
+        if not best then return nil end
+        table.insert(out, best, s)
+      end
+      return out
+    end
+    local function without(seq, gone)
+      local out = {}
+      for _, s in ipairs(seq) do if not gone[s.q] then out[#out + 1] = s end end
+      return out
+    end
+    function shared(seq)
+      local by, out, work = {}, {}, R.lastBuild.work
+      for i, s in ipairs(seq) do
+        out[i] = s
+        if s.group and s.kind == "objective" then
+          by[s.group] = by[s.group] or { objs = {}, qs = {}, n = 0 }
+          local g = by[s.group]
+          g.objs[#g.objs + 1] = s
+          if not g.qs[s.q] then g.qs[s.q], g.n = true, g.n + 1 end
+        end
+      end
+      for _, g in pairs(by) do
+        local redo = R.GroupWork(R.GroupObjectives(g.objs, work), work, g.n < 2)
+        for i, s in ipairs(out) do
+          if redo[s] then out[i] = setmetatable({ minutes = redo[s].m, killXp = redo[s].k }, { __index = s }) end
+        end
+      end
+      return out
+    end
+    local function closure(seq, gone)
+      for _, s in ipairs(seq) do
+        local o = s.kind == "pickup" and s.afterTurnin and (s.opener or tonumber(s.afterTurnin:sub(2)))
+        if o and gone[o] then gone[s.q] = true end
+      end
+      return gone
+    end
+    local function better(r, seq, ctx)
+      local lb = R.lastBuild
+      if not (lb and lb.open and lb.work) or #seq == 0 then return end
+      local horizon = r.horizonMax or R.PLAN_MAX_MINUTES
+      local flights = {}
+      for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
+      local now, minutes = weigh(r, seq, ctx)
+      local crossed, zones = R.CrossingsOf(seq, r.at), {}
+      for _, s in ipairs(seq) do if s.zone then zones[s.zone] = true end end
+      local function room(list)
+        local _, m = weigh(r, list, ctx)
+        if #list > R.MAX_STOPS or m > math.max(horizon, minutes) + 1e-6 then return false end
+        local byId = {}
+        for _, s in ipairs(list) do byId[s.id] = s end
+        return #R.StopsOf({ steps = R.StepsFor(list, r.at, flights, ctx), r = { stops = byId } }) == #list
+      end
+      local function holds(list) return R.CrossingsOf(list, r.at) <= crossed and not R.GateBroken(list) end
+      local _, m1, xp1 = weigh(r, seq, ctx)
+      -- What could go: each quest, and all the plan has in a zone, the weakest first.
+      local sets
+      local function weakest()
+        local out, seen, zone = {}, {}, {}
+        local function add(gone, key)
+          local _, m2, xp2 = weigh(r, without(seq, closure(seq, gone)), ctx)
+          out[#out + 1] = { gone = gone, key = key, r = (xp1 - xp2) / math.max(m1 - m2, 0.5) }
+        end
+        for _, s in ipairs(seq) do
+          if not seen[s.q] and not (s.timed and s.kind ~= "pickup") then
+            seen[s.q] = true
+            add({ [s.q] = true }, tostring(s.q))
+            if s.zone then zone[s.zone] = zone[s.zone] or {}; zone[s.zone][s.q] = true end
+          end
+        end
+        for z, gone in pairs(zone) do add(gone, z) end
+        table.sort(out, function(a, b) if a.r ~= b.r then return a.r < b.r end return a.key < b.key end)
+        return out
+      end
+      -- What could come: each unit left out, with a follow-up it opens, and with those that have work by its work.
+      local function worth(u)
+        local m = 0
+        for _, s in ipairs(u.stops) do m = m + (s.minutes or 0) end
+        return ((u.xp or 0) + (u.kill or 0)) / math.max(m, 0.5)
+      end
+      local cands, known, workAt = {}, {}, {}
+      for _, u in ipairs(lb.open) do
+        for _, s in ipairs(u.stops) do
+          if s.kind == "objective" and not workAt[u] and not u.split and with(r, seq, { u }, ctx) then workAt[u] = s end
+        end
+      end
+      for _, u in ipairs(lb.open) do
+        if not u.split then
+          cands[#cands + 1] = { u }
+          for _, v in ipairs(lb.open) do
+            if v.after == "t" .. tostring(u.stops[1].q) and not v.split then cands[#cands + 1] = { u, v } end
+          end
+          local near = {}
+          for _, v in ipairs(workAt[u] and lb.open or {}) do
+            local d = workAt[v] and R.Measured(workAt[u], workAt[v])
+            if d and d <= 600 then near[#near + 1] = v end
+          end
+          table.sort(near, function(a, b) if worth(a) ~= worth(b) then return worth(a) > worth(b) end return a.key < b.key end)
+          for k = #near, 7, -1 do near[k] = nil end
+          table.sort(near, function(a, b) return a.key < b.key end)
+          local key = {}
+          for i, v in ipairs(near) do key[i] = v.key end
+          key = table.concat(key, "+")
+          if #near > 1 and not known[key] then known[key] = true; cands[#cands + 1] = near end
+        end
+      end
+      for _, c in ipairs(cands) do
+        local list, key, travel, away = {}, {}, 0, false
+        for i, u in ipairs(c) do
+          key[i] = u.key
+          for _, s in ipairs(u.stops) do
+            list[#list + 1] = s
+            travel = travel - (s.minutes or 0)
+            if not (s.zone and zones[s.zone]) then away = true end
+          end
+        end
+        key = table.concat(key, "+")
+        local alt = with(r, seq, c, ctx)
+        local rate2, m2, xp2 = 0, 0, 0
+        if alt then rate2, m2, xp2 = weigh(r, alt, ctx) end
+        local ratio = alt and (xp2 - xp1) / math.max(m2 - m1, 0.5) or 0
+        travel = travel + m2 - m1
+        -- (Below LEVEL_GATE_BELOW a far trip waits, whatever it is worth.)
+        if alt and away and (lb.level or 60) < R.LEVEL_GATE_BELOW and travel >= R.FAR_TRIP_MIN then alt = nil end
+        if alt and room(alt) then
+          if holds(alt) and ratio > now * (1 + R.KEEP_MARGIN) and rate2 > now * 1.02 then
+            bad("left", "%s is not in the plan, %.0f xp/min against its %.0f, with room for it", key, ratio, now)
+          end
+        elseif alt then
+          sets = sets or weakest()
+          local gone, names = {}, {}
+          for _, w in ipairs(sets) do
+            if ratio <= w.r * (1 + R.KEEP_MARGIN) then break end
+            local needed, new = false, false
+            for _, s in ipairs(list) do
+              local o = s.afterTurnin and tonumber(s.afterTurnin:sub(2))
+              if o and w.gone[o] then needed = true end
+            end
+            for q in pairs(w.gone) do if not gone[q] then new = true end end
+            if new and not needed then
+              for q in pairs(w.gone) do gone[q] = true end
+              names[#names + 1] = w.key
+              local other = with(r, without(seq, closure(seq, gone)), c, ctx)
+              if other and room(other) then
+                local rate3 = weigh(r, other, ctx)
+                if holds(other) and rate3 > now * 1.015 then
+                  bad("room", "%s is not in the plan, %.0f xp/min; for %s the plan gives %.0f instead of %.0f", key, ratio, table.concat(names, "+"), rate3, now)
+                end
+                break
+              end
+            end
+          end
+        end
+      end
+    end
+    function SANITY_CHECK(r, where, whole)
+      if type(r) ~= "table" or type(r.steps) ~= "table" or type(r.stops) ~= "table" then return end
+      SANITY.plans = SANITY.plans + 1
+      local seq = orders(r, where, R.lastBuild and R.lastBuild.offered or {})
+      local ctx = R.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
+      timed(r, where, seq, ctx)
+      -- (One that waits as the last work, nothing left to give its level, is no mistake.)
+      local early = R.GateBroken(seq)
+      if early and not early.waitLevel then bad("level", "%s picks up %s before its level", where, tostring(early.id)) end
+      if #seq > R.MAX_STOPS then bad("size", "%s has %d stops", where, #seq) end
+      if not whole then return end
+      if #r.steps > R.MAX_STEPS then bad("size", "%s has %d steps", where, #r.steps) end
+      if R.CrossingsOf(seq, r.at) > R.CROSS_MAX then bad("size", "%s crosses the sea %d times", where, R.CrossingsOf(seq, r.at)) end
+      if (r.minutes or 0) > (r.horizonMax or R.PLAN_MAX_MINUTES) + 5 then bad("size", "%s takes %d min", where, r.minutes) end
+      if not (SANITY.off.room and SANITY.off.left) then better(r, seq, ctx) end
+    end
+    local newPlan, resort, onResult = R.NewPlan, R.Resort, R.OnResult
+    function R.NewPlan(self, built, yield, opts)
+      local r, lb = newPlan(self, built, yield, opts)
+      if not (opts and opts.dryRun) then SANITY_CHECK(r, "the plan", true) end
+      return r, lb
+    end
+    function R.Resort(self, ...)
+      local out = resort(self, ...)
+      if out then SANITY_CHECK(self:Current(), "the re-sorted plan") end
+      return out
+    end
+    function R.OnResult(self, ...)
+      local out = onResult(self, ...)
+      SANITY_CHECK(self:Current(), "the plan after an answer")
+      return out
+    end
+  end
+`;
+
 // Starts the addon (the lone-quest rule off: LONE_RULE_ON turns it on), builds QuestHelp's index, and learns the flight points
 // (as a flight master's map would have shown them). The game's flight network
 // (FlightData.lua) uses the game's ids, which the stand-in's flight points
@@ -457,6 +834,7 @@ export const BOOT = `
   ns.QuestHelp.START_DELAY = 0
   REAL_CHEAP_MIN, REAL_LAST_LEVELS = REAL_CHEAP_MIN or ns.Route.CHEAP_MIN, REAL_LAST_LEVELS or ns.Route.LAST_CHANCE_LEVELS
   LONE_RULE_OFF()
+  ${SANITY}
   START()
   RUN_FRAMES(200)
   ns.Core:CharData().flights = { [1414] = { name = "Kalimdor", seenAt = "2026-12-01 10:00",

@@ -4093,6 +4093,42 @@ function QuestHelp.CountIn(text, name, only)
   return nil
 end
 
+-- Quests with a time limit: from the pick-up on the game counts down, and
+-- at 0 the quest fails. QuestieDB has no field for it, so TimeLimit(id)
+-- reads it from the quest's text (its English one: "within 15 minutes", "in
+-- under 10 minutes"), or from TIMED for a quest whose text doesn't say;
+-- TIMED_UNKNOWN for a text that names a limit but not how long. In minutes,
+-- or nil.
+QuestHelp.TIMED = { [812] = 45 } -- Need for a Cure
+QuestHelp.TIMED_UNKNOWN = 30
+QuestHelp.TIMED_BEFORE = { within = true, under = true, ["in"] = true, have = true }
+QuestHelp.TIMED_SAYS = { "time limit", "before time runs out", "before the timer runs out" }
+QuestHelp.NUMBER_WORDS = { an = 1, one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10,
+  twelve = 12, fifteen = 15, twenty = 20, thirty = 30, forty = 40, sixty = 60 }
+local timeLimits = {}
+function QuestHelp.TimeLimit(id)
+  if QuestHelp.TIMED[id] then return QuestHelp.TIMED[id] end
+  if timeLimits[id] == nil then
+    local db = database()
+    if not db or not num(id) then return nil end
+    timeLimits[id] = QuestHelp.LimitIn(get(db.quest, id, "objectivesText")) or false
+  end
+  return timeLimits[id] or nil
+end
+function QuestHelp.LimitIn(text)
+  if type(text) == "table" then text = table.concat(text, " ") end
+  if type(text) ~= "string" then return nil end
+  text = text:lower():gsub("%s+", " ")
+  for unit, minutes in pairs({ minute = 1, hour = 60 }) do
+    for before, n in text:gmatch("(%a+) (%w+) " .. unit) do
+      n = tonumber(n) or QuestHelp.NUMBER_WORDS[n]
+      if n and n > 0 and QuestHelp.TIMED_BEFORE[before] then return n * minutes end
+    end
+  end
+  for _, says in ipairs(QuestHelp.TIMED_SAYS) do if text:find(says, 1, true) then return QuestHelp.TIMED_UNKNOWN end end
+  return nil
+end
+
 -- Whether QuestieDB's item entity is there (LibQuestieDB.Item or ItemDB):
 -- without it, an item to collect has no source and no place.
 function QuestHelp.HasItemEntity()

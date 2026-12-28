@@ -3,6 +3,9 @@
 //     character or a stop on the way is done then rather than on the way back
 //     (Route.Beside): in the plan, on a re-sort, in the AI's order, and when
 //     the character comes near while walking (Route:CheckBeside);
+//   - so is any hand-in whose work is done by then, once the plan's quests
+//     are settled (Route.HandInsUp), and one whose taker the character
+//     comes near;
 //   - below level 20, a plan that has its least goes on a far trip (across
 //     the sea, or a long way to another zone) only when that doesn't slow it
 //     down (Route.FAR_TRIP_SHARE).
@@ -10,7 +13,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
-import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
+import { BOOT, JOBS, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
@@ -93,6 +96,47 @@ const WALK = CAMPS + `
   OFFER(300, "Between", 48, 50, 26, 50)
 `;
 
+test('a settled order: a hand-in is done where the way passes its taker, its work done by then, not on a later visit; nothing else moves, and a move that upsets another is undone alone', () => {
+  const out = json(STOPS + `
+    local ctx = R.TimeContext({}, 7, nil, {}, 7)
+    -- The hub at 50: the work of 1, 2 and 4 west of it, that of 3 east; 2 and 4 handed in only after 3.
+    local function HUB(x2)
+      return { S("o1", 40, 50), S("o2", 38, 50), S("o4", 39, 50), S("t1", 50, 50), S("p3", 50, 50), S("p5", 62, 51), S("o3", 62, 50), S("t3", 50, 50), S("t4", 50, 51), S("t2", x2 or 50, 50),
+        S("o5", 40, 49), S("t5", 50, 50) }
+    end
+    local function UP(seq, most)
+      local r = { stops = {}, at = P(1440, 45, 50) }
+      for _, s in ipairs(seq) do r.stops[s.id] = s end
+      local given, out = R.StepsFor(seq, r.at, {}, ctx), {}
+      local steps = R.HandInsUp(given, r, r.at, {}, ctx, nil, most)
+      for _, st in ipairs(steps) do if st.stop then out[#out + 1] = st.stop end end
+      return out, steps == given, (R.OrderMinutes(given, r, ctx, nil, r.at))
+    end
+    local a = {}
+    a.up = UP(HUB())
+    -- (What the plan's quests are chosen over: only what is complete now.)
+    a.now = select(2, R.Beside(HUB(), P(1440, 45, 50), ctx))
+    -- 120 yd west, on the way to the last work: 240 there and back before, more than BESIDE_ALLOW.
+    a.off = UP(HUB(47))
+    -- No minute more than given.
+    local _, _, minutes = UP(HUB())
+    _, a.kept = UP(HUB(), minutes - 1)
+    -- One that would upset another (here: said to): that one stays, the other goes.
+    local broken = R.GateBroken
+    function R.GateBroken(seq)
+      for i, s in ipairs(seq) do if s.id == "t2" and i < 10 then return s end end
+      return broken(seq)
+    end
+    a.one = UP(HUB())
+    R.GateBroken = broken
+    RESULT = ns.Json.Encode(a)`);
+  assert.deepEqual(out.up, ['o1', 'o2', 'o4', 't1', 't2', 't4', 'p3', 'p5', 'o3', 't3', 'o5', 't5'], out.up.join());
+  assert.equal(out.now, false);
+  assert.deepEqual(out.off, ['o1', 'o2', 'o4', 't1', 't4', 'p3', 'p5', 'o3', 't3', 't2', 'o5', 't5'], out.off.join());
+  assert.equal(out.kept, true);
+  assert.deepEqual(out.one, ['o1', 'o2', 'o4', 't1', 't4', 'p3', 'p5', 'o3', 't3', 't2', 'o5', 't5'], out.one.join());
+});
+
 test('walking past a giver of the plan: its pick-up moves up once, nothing else moves, and it stays up; the AI\'s order too', () => {
   const out = json(`
     local r = PLAN(true)
@@ -126,6 +170,26 @@ test('walking past a giver of the plan: its pick-up moves up once, nothing else 
   assert.equal(out.source, 'ai');
   assert.equal(out.ai[0], 'p300', out.ai.join());
   assert.equal(out.ai.length, out.first.length);
+});
+
+test('walking past the taker of a quest whose work was done on the way: it is handed in first; one still to do waits', () => {
+  const out = json(`
+    REAL_RULES()
+    local r, a = PLAN(true), {}
+    a.plan = LINE(r)
+    for _, id in ipairs({ 111, 112 }) do ACCEPT(id, QUESTS[id].name, 15) end
+    COMPLETE[111] = true
+    FIRE("QUEST_LOG_UPDATE")
+    RUN_FRAMES(50)
+    a.done = LINE(r)
+    GO(1413, 0.545, 0.54)
+    RUN_FRAMES(700)
+    a.near, a.trigger = LINE(r), r.resorted and r.resorted.trigger
+    RESULT = ns.Json.Encode(a)`, {}, JOBS + `
+    JOB(111, "First", { 50, 50 }, { 54, 50 }, 3000, { back = { 54, 55 } })
+    JOB(112, "Second", { 50, 50 }, { 57, 50 }, 3000, { back = { 54, 55 } })
+  `);
+  assert.deepEqual(out, { plan: 'p111 p112 o111 o112 t111 t112', done: 'o112 t111 t112', near: 't111 o112 t112', trigger: 'beside' });
 });
 
 // Level 15 in the Barrens: a hub of six by the character (over 45 minutes),

@@ -303,7 +303,8 @@ test('game to app and back: "Plan again" sends the stops, the AI\'s order comes 
     RESULT = ns.Json.Encode({ order = KINDS(r), source = r.source, advice = v.advice, sourceText = v.source,
       why = v.rows[4].why, dropped = r.dropped, ai = r.ai })
   `, { SAVED: sent.saved, INBOX: inbox }, ROUTE_FILES, ROUTE_PRELUDE));
-  assert.equal(got.order, 'pickup:p100,turnin:t6571,turnin:t100,fly:1>2,pickup:p851,objective:o850,turnin:t850,turnin:t851');
+  // (Its own but for t851: the taker of that delivery stands beside its giver, so it is done there, not after the camp.)
+  assert.equal(got.order, 'pickup:p100,turnin:t6571,turnin:t100,fly:1>2,pickup:p851,turnin:t851,objective:o850,turnin:t850');
   assert.equal(got.source, 'ai');
   assert.equal(got.ai.state, 'done');
   assert.equal(got.advice, 'Advice: After this, head to Stonetalon.');

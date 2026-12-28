@@ -1,0 +1,189 @@
+// Random situations: quests strewn over five places on both sides of the
+// sea (chains, shared work, deliveries, time limits, levels still to come, work
+// nobody knows the place of, complete ones worth little), and a character who
+// follows the plan by the game's own events, but not always: a step passed
+// over, a quest skipped, dropped, or picked up that the plan didn't have, a
+// ride elsewhere. Then plan again. Whatever comes, no plan is wrong by the
+// tests' own check (route-game.js, SANITY) and nothing fails. The seeds are
+// fixed: the same worlds each time.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { runLua } from './helpers.js';
+import { BOOT, JOBS, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
+
+const WORLD = `
+  -- (Numbers of its own, the same on every machine.)
+  local state = SEED * 7919.0
+  function RND(a, b)
+    state = (state * 16807.0 + 11) % 2147483647.0
+    return a + math.floor(state % (b - a + 1))
+  end
+  MAPS[1411] = { name = "Durotar", mapType = 3, parentMapID = 1414, ox = 8000, oy = 8000 }
+  MAPS[1434] = { name = "Stranglethorn Vale", mapType = 3, parentMapID = 1415, ox = 0, oy = 16000, c = 0 }
+  AREAS[14], AREAS[33] = "Durotar", "Stranglethorn Vale"
+  AREA_OF[1411], AREA_OF[1434] = 14, 33
+  LEVEL, CUR_XP = LOW and 12 or 30, 0
+  UnitXP = function() return CUR_XP end
+  UnitXPMax = function() return LEVEL * 900 end
+  local HUBS = { { 1413, 50, 50 }, { 1413, 72, 34 }, { 1411, 40, 45 }, { 1434, 32, 35 }, { 1434, 30, 68 } }
+  IDS = {}
+  local function near(h, far) return { h[2] + RND(-far, far) / 10, h[3] + RND(-far, far) / 10 } end
+  for h, hub in ipairs(HUBS) do
+    local last, lastWork
+    for i = 1, RND(2, 5) do
+      local id = h * 100 + 40 + i
+      local count = RND(4, 22)
+      local o = { map = hub[1], count = count, level = LEVEL + RND(-2, 3) }
+      local work = RND(1, 7) > 1 and near(hub, 120) or nil
+      if last and RND(1, 3) == 1 then o.after = last end
+      if work and lastWork and RND(1, 5) == 1 then o.same = lastWork end
+      if RND(1, 4) == 1 then o.back = near(hub, 100) end
+      if work and not o.same and RND(1, 12) == 1 then o.text = "Kill " .. count .. " Beast " .. id .. " within 25 minutes." end
+      JOB(id, "Job " .. id, near(hub, 20), work, LEVEL * RND(30, 160), o)
+      IDS[#IDS + 1] = { id = id, hub = hub, after = o.after }
+      last, lastWork = id, work and not o.same and id or lastWork
+      -- In the log: some, some of those with work of no known place.
+      if not o.after and RND(1, 4) == 1 then
+        IN_LOG(id)
+        if work and not o.same and RND(1, 3) == 1 then NPCS[50000 + id].spawns = {} end
+      end
+    end
+    -- And one complete, worth little, handed in at the place.
+    if RND(1, 2) == 1 then
+      JOB(h * 100 + 60, "Done " .. h, near(hub, 60), near(hub, 60), LEVEL * RND(3, 40), { map = hub[1], level = LEVEL, back = near(hub, 30) })
+      IN_LOG(h * 100 + 60)
+      COMPLETE[h * 100 + 60] = true
+    end
+  end
+`;
+
+const PLAY = `
+  local R, rnd, found = ns.Route, RND, {}
+  SANITY_OFF("room", "left") -- (whether it could be better: the tests of the exchange)
+  -- (The order as it stands, half done: a timed quest's pick-up is done, so what the plan has before its work no longer shows why.)
+  local function look(tag, r)
+    if R.lastError then found[#found + 1] = tag .. ": " .. tostring(R.lastError); R.lastError = nil end
+    SANITY.off.timed = true
+    if r then SANITY_CHECK(r, "it") else found[#found + 1] = tag .. ": no plan" end
+    SANITY.off.timed = nil
+    for _, x in ipairs(SANITY_TAKE()) do found[#found + 1] = tag .. ": " .. x end
+  end
+  -- A plan: that no hand-in is passed by, its work done, for a later visit
+  -- (its taker within 50 yd, so a detour there is within BESIDE_ALLOW).
+  local function plan(tag)
+    local r = PLAN(false)
+    look(tag, r)
+    local seq = r and R.StopsOf({ steps = r.steps, r = r }) or {}
+    for j, s in ipairs(seq) do
+      local from, beside = 1, nil
+      for i = 1, j - 1 do if seq[i].q == s.q then from = i + 1 end end
+      for i = from, s.kind == "turnin" and not s.timed and j - 1 or 0 do
+        local d = R.Measured(seq[i], s)
+        if d and d <= 50 then beside = beside or seq[i].id
+        elseif d and d > R.BESIDE_YARDS and beside then
+          found[#found + 1] = tag .. ": passes the taker of " .. s.q .. " at " .. beside .. ", and hands it in later"
+          break
+        end
+      end
+    end
+  end
+  local function inlog(q) for _, e in ipairs(LOG) do if e.id == q then return e end end end
+  local function earn(xp)
+    CUR_XP = CUR_XP + (xp or 0)
+    while CUR_XP >= UnitXPMax() do CUR_XP = CUR_XP - UnitXPMax(); LEVEL = LEVEL + 1; FIRE("PLAYER_LEVEL_UP", LEVEL) end
+  end
+  local function go(s) GO(s.map, s.x / 100, s.y / 100, s.zone) end
+  -- One step as the game tells it.
+  local function play(s)
+    if s.x and s.map then go(s) end
+    if s.kind == "pickup" then
+      if not inlog(s.q) then ACCEPT(s.q, s.title, s.lvl) end
+    elseif s.kind == "objective" then
+      COMPLETE[s.q] = true
+      earn(s.killXp)
+      FIRE("QUEST_LOG_UPDATE")
+    else
+      TURN_IN(s.q)
+      COMPLETE[s.q] = nil
+      earn(s.xp)
+    end
+    RUN_FRAMES(rnd(1, 20))
+  end
+  -- The next step that can be done, now and then not the first.
+  local function nextOf(r, passed)
+    for i, st in ipairs(r.steps) do
+      local s = st.stop and not st.state and not passed[st.stop] and r.stops[st.stop]
+      if s then
+        local ok = s.kind == "pickup" and (not s.afterTurnin or DONE_SET[tonumber(s.afterTurnin:sub(2))])
+          or s.kind == "objective" and inlog(s.q) or s.kind == "turnin" and inlog(s.q) and (COMPLETE[s.q] or not r.stops["o" .. s.q])
+        if ok and rnd(1, 15) > 1 then return s end
+        passed[st.stop] = true
+      end
+    end
+  end
+  R:SetOption("levelCap", rnd(1, 3))
+  plan("first plan")
+  for turn = 1, TURNS do
+    local r, what, passed, todo = R:Current(), {}, {}, 0
+    if not r then break end
+    for _, st in ipairs(r.steps) do if st.stop and not st.state then todo = todo + 1 end end
+    for _ = 1, rnd(0, math.floor(todo * 0.6)) do
+      local s = nextOf(R:Current(), passed)
+      if not s then break end
+      passed[s.id] = true
+      play(s)
+    end
+    look(turn .. " on the way", R:Current())
+    if rnd(1, 3) == 1 and #LOG > 0 then
+      local e = LOG[rnd(1, #LOG)]
+      what[#what + 1] = "dropped " .. e.id
+      COMPLETE[e.id] = nil
+      ABANDON(e.id)
+      RUN_FRAMES(20)
+      look(turn .. " " .. what[#what], R:Current())
+    end
+    if rnd(1, 3) == 1 then
+      local open = {}
+      for i, st in ipairs(R:Current().steps) do if st.stop and not st.state then open[#open + 1] = i end end
+      if #open > 0 then
+        local i = open[rnd(1, #open)]
+        what[#what + 1] = "skipped " .. R:Current().steps[i].stop
+        R:Skip(i)
+        RUN_FRAMES(20)
+        look(turn .. " " .. what[#what], R:Current())
+      end
+    end
+    -- Picked up though the plan may not have it.
+    for _ = 1, rnd(0, 2) do
+      local e = IDS[rnd(1, #IDS)]
+      if not inlog(e.id) and not DONE_SET[e.id] and (not e.after or DONE_SET[e.after]) then
+        what[#what + 1] = "picked up " .. e.id
+        ACCEPT(e.id, QUESTS[e.id].name, XPS[e.id][1])
+        RUN_FRAMES(20)
+      end
+    end
+    if rnd(1, 3) == 1 then
+      local h = IDS[rnd(1, #IDS)].hub
+      GO(h[1], h[2] / 100, h[3] / 100)
+      what[#what + 1] = "gone to " .. ZONE
+    end
+    if rnd(1, 3) == 1 then R:Resort("manual"); what[#what + 1] = "sorted again" end
+    look(turn .. " " .. table.concat(what, ", "), R:Current())
+    if rnd(1, 5) == 1 then ns.Core:CharData().route = nil; what[#what + 1] = "a fresh one" end
+    plan("plan " .. turn + 1 .. " (" .. table.concat(what, ", ") .. ")")
+  end
+  RESULT = ns.Json.Encode({ found = found, plans = SANITY.plans })`;
+
+const run = (seed, low, turns = 1) => JSON.parse(runLua(`SEED, LOW, TURNS = ${seed}, ${low}, ${turns}\n${JOBS}${WORLD}`
+  + BOOT + 'REAL_RULES()\n' + PLAY, {}, ROUTE_FILES, ROUTE_PRELUDE));
+
+// (Each plays two plans and what lies between: about 2 seconds.)
+for (const [low, seeds] of [[true, [28, 36, 37]], [false, [21, 33, 60]]]) {
+  test(`random situations ${low ? 'below' : 'above'} level 20: no plan is wrong, whatever the character does`, () => {
+    for (const seed of seeds) {
+      const out = run(seed, low);
+      assert.deepEqual(out.found, [], `seed ${seed}`);
+      assert.ok(out.plans >= 4, `seed ${seed}: ${out.plans}`);
+    }
+  });
+}
