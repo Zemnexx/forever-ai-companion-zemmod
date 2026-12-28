@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.36.0 (addon 1.45.0)
+
+### Fixed: finished quests in the log kept good quests out of the plan
+
+Past its 45 minutes a plan only takes quests that earn at least three quarters of its own experience per minute. A hand-in earns a lot in little time, so a log full of finished quests raised that bar. A level 9 orc with eight of them had Lost But Not Forgotten left out, right beside the way: worth 163 XP a minute, the bar 172.
+
+- **The bar is no higher than what the plan's new work earns.** Finished quests that only need handing in no longer raise it above that. Without any in the log, a plan is exactly what it was.
+- A far trip below level 20 still has to beat all the plan earns, hand-ins included.
+- On the stand-in the orc's plan now takes the quest: 61 minutes and 14,008 XP instead of 51 and 12,178. Played on, plan after plan for about four hours, the orc earns 180 XP a minute instead of 171. Over 162 such runs (18 characters from level 1 to 58, each with three level limits and up to 10 finished quests) the gain is small: 0.4% on average, and nothing changes in 116 of them.
+- The reason a quest is left out for names the new bar: "less than the plan's new work (138)".
+
+### Fixed: a third trip over the sea
+
+A quest that waits for a level is done after the work that brings it. When that work was across the sea, the route could go back for the quest and then over once more.
+
+- **Now the quest waits** until the route is back on its side, or for the end of the plan. When even that is a crossing too many it stays out of the plan, and the view says why.
+- When the route is sorted again, an order within the two crossings is used before one that keeps more stops.
+- 187 random runs with 5,644 plans: no error, no quest nobody offers yet, none over three hours, and none over the sea a third time.
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.44.0)
 
 ### Changed: a plan comes back to an area less often

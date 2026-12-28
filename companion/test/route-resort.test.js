@@ -3,11 +3,11 @@
 // is chosen among several (Route:NewPlan), or the AI's; the local order from
 // where the character stands goes block by block, so sorting again right
 // after planning could take minutes more, cross the sea a third time, or
-// need more steps than there are and lose a quest. Both are weighed: more
-// stops kept, then the crossings, then the minutes, the order in use staying
-// within RESORT_KEEP, the AI's within what its travel may be when it is taken
-// (Route.TravelMargin). Gone elsewhere, the local one is the rule. The player
-// is told only when the stops come in another order.
+// need more steps than there are and lose a quest. Both are weighed: the
+// crossings past CROSS_MAX, then the stops kept, then the minutes, the order
+// in use staying within RESORT_KEEP, the AI's within what its travel may be
+// when it is taken (Route.TravelMargin). Gone elsewhere, the local one is the
+// rule. The player is told only when the stops come in another order.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -141,7 +141,7 @@ test('sorted again, a route loses no quest for want of steps (MAX_STEPS) where t
   assert.deepEqual(out.elsewhere, out.use);
 });
 
-test('which order a re-sort uses: more stops, then no more crossings than CROSS_MAX (or fewer), then the minutes, the order in use staying within RESORT_KEEP; gone elsewhere, not for its minutes', () => {
+test('which order a re-sort uses: no more crossings than CROSS_MAX (or fewer), even with fewer stops, then more stops, then the minutes, the order in use staying within RESORT_KEEP; gone elsewhere, not for its minutes', () => {
   const out = json(CAMPS, `
     -- (Orders with nothing but their numbers.)
     R.StopsOf, R.CrossingsOf, R.OrderMinutes = function(o) return o.steps end, function(o) return o.sea end, function(o) return o.minutes end
@@ -155,8 +155,9 @@ test('which order a re-sort uses: more stops, then no more crossings than CROSS_
       { order(9, 1, 40), order(6, 1, 20) }, { order(6, 1, 20), order(9, 1, 40) },
       { order(9, 2, 40), order(9, 3, 20) }, { order(9, 3, 20), order(9, 2, 40) }, { order(9, 4, 40), order(9, 5, 20) },
       { order(9, 1, 20), order(9, 1, 40), true }, { order(9, 1, 40), order(6, 1, 20), true }, { order(9, 2, 40), order(9, 3, 20), true },
+      { order(6, 2, 40), order(9, 3, 20) }, { order(9, 3, 20), order(6, 2, 40) }, { order(6, 2, 40), order(9, 3, 20), true }, { order(6, 0, 20), order(9, 2, 40) },
     }) do a[i] = R.KeepsInUse(c[1], c[2], {}, {}, {}, c[3]) end`);
-  assert.deepEqual(out, [true, false, true, true, false, true, false, true, false, true, true]);
+  assert.deepEqual(out, [true, false, true, true, false, true, false, true, false, true, true, true, false, true, false]);
 });
 
 test('a quest that joins, picked up or found by a look, goes into the order in use where it costs least: the AI\'s reasons stay, its directions where the step before is the same; a step done out of order, the route goes on from there', () => {

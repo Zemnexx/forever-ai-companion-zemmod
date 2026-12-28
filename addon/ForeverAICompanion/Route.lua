@@ -1380,8 +1380,10 @@ Route.ZoneNames = continentZoneNames
 -- to it: the fill (insertUnit), its reordering, the last plan's order kept,
 -- the local order (a re-sort's too), and any order given as stops, the AI's
 -- (Route.GateOrder, in stepsFor and Route.CheckAnswer). One that can't be
--- kept to goes, whole. Only quests of no kind (an elite or dungeon quest has
--- its own rule), never one in the log, and nothing with no limit set.
+-- kept to goes, whole, and so does one whose level comes across the sea when
+-- going back for it crosses more often than CROSS_MAX. Only quests of no kind
+-- (an elite or dungeon quest has its own rule), never one in the log, and
+-- nothing with no limit set.
 -- While the plan is played (s.held: a kept plan's) GATE_SLACK of a level's
 -- experience may be missing for the limit, the player's wish, so a few kills
 -- less than reckoned change nothing. For the required level, the game's
@@ -2460,6 +2462,12 @@ Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at 
 -- hub and the next zone's two quests made 60 at 53,400). Also the bar of the
 -- close-by pass, the hand-ins close to a stop and the looks on the way
 -- (Route.PlanBar).
+-- Finished quests of the log lift that rate: all they need is handing in.
+-- So past PLAN_MIN_MINUTES, in a plan that holds some, the bar is no higher
+-- than what its new work earns, its experience per minute without them
+-- (Route.FinishedIn): a quest worth that much makes the plan no poorer. The
+-- lower bars (LAST_CHANCE_SHARE, the last plan's quests') stay the same part
+-- of it; a far trip's is not held to it (FAR_TRIP_SHARE).
 Route.FILL_SHARE = 0.75
 -- Last chance (the owner's rule of 2026-12-20): a quest that keeps its
 -- value can wait, the best first as above; one about to lose it can't, and
@@ -2505,8 +2513,9 @@ Route.CROSS_MAX = 2           -- crossings in one plan at most: there and back
 -- a far trip (a crossing, or FAR_TRIP_MIN minutes of travel or more to a zone
 -- it doesn't go to) only when that gives FAR_TRIP_SHARE of the plan's
 -- experience per minute so far, its rides counted: it never slows the plan
--- down. Else the plan ends on this side, and the next one, some levels
--- later, weighs it again.
+-- down. That rate counts the finished quests the plan hands in: a trip has to
+-- beat all the plan earns, not its new work alone (FILL_SHARE). Else the plan
+-- ends on this side, and the next one, some levels later, weighs it again.
 Route.FAR_TRIP_MIN = 10
 Route.FAR_TRIP_SHARE = 1
 -- A pick-up of the plan (or the hand-in of a complete quest; in the end, of
@@ -5373,6 +5382,17 @@ local function seqMinutes(ctx, seq, here)
   return m
 end
 
+-- The finished quests of the log among the stops `seq` from `here`: their
+-- experience, and the minutes handing them in adds; 0 and 0 without any.
+function Route.FinishedIn(ctx, seq, here)
+  local rest, xp = {}, 0
+  for _, s in ipairs(seq) do
+    if s.kind == "turnin" and s.complete then xp = xp + (num(s.xp) or 0) else rest[#rest + 1] = s end
+  end
+  if xp <= 0 then return 0, 0 end
+  return xp, seqMinutes(ctx, seq, here) - seqMinutes(ctx, rest, here)
+end
+
 -- Where the tail of the order `seq` starts: its first stop with no place, or
 -- past the end. There is nowhere to go to for one, so the order walked has it
 -- after all that have a place, only what needs it behind it (Route.LocalOrder).
@@ -6531,6 +6551,23 @@ function Route.Select(stops, here, opts)
   -- at least, so the first quest or two (a hand-in at the character's feet)
   -- don't set a bar nothing else can reach.
   local function planRate() return route.xp / math.max(route.minutes, minMinutes, 0.5) end
+  -- What its new work earns, taken the same way: without the finished
+  -- quests of the log (Route.FinishedIn). math.huge while the plan is under
+  -- minMinutes, or holds none.
+  local doneSeq, doneXp, doneMin
+  local function newRate()
+    if route.minutes < minMinutes - 1e-9 then return math.huge end
+    if doneSeq ~= route.seq then doneSeq, doneXp, doneMin = route.seq, Route.FinishedIn(ctx, route.seq, here) end
+    return doneXp > 0 and math.max(route.xp - doneXp, 0) / math.max(route.minutes - doneMin, minMinutes, 0.5) or math.huge
+  end
+  -- The bar at `share` of the plan's rate, no higher than the part it is of
+  -- FILL_SHARE's of what its new work earns. Returns it, `kind`, and true
+  -- when the new work is what holds.
+  local function barOf(share, kind)
+    local bar, new = share * planRate(), share / Route.FILL_SHARE * newRate()
+    if new < bar then return new, kind, true end
+    return bar, kind
+  end
   -- Last chance (Route.LAST_CHANCE_LEVELS; opts.lastChance, Route:LastChanceData):
   -- lastWhy(q): why quest q leaves the pool a level up, or nil. lastShare(c):
   -- how much of choice c's experience is such quests' (0 to 1, kept on the
@@ -6741,8 +6778,11 @@ function Route.Select(stops, here, opts)
   -- far away go in by that same bar (loneFar, the fill below). A choice with
   -- BATCH_WORK minutes or more of grind (items that seldom drop) has the
   -- plan's bar then too: hours of killing go in when they are worth it, not
-  -- to fill the minimum. Each returns the
-  -- bar and which one it is ("share", "last", "kept", "lone", "trip").
+  -- to fill the minimum. Past minMinutes these are no higher than what the
+  -- plan's new work earns (barOf); only a far trip's, and that of work begun
+  -- beside the character, are shares of the plan's whole rate. Each returns
+  -- the bar, which one it is ("share", "last", "kept", "lone", "trip"), and
+  -- true when the new work is what holds it.
   local loneFar, loneTaken, loneHubs = false, 0, {}
   -- How far choice c takes a low-level plan: 1 here (less than FAR_TRIP_MIN
   -- minutes of travel, or work in the character's zone or one the plan goes
@@ -6790,9 +6830,9 @@ function Route.Select(stops, here, opts)
     elseif farTrip(c) then
       return Route.FAR_TRIP_SHARE * planRate(), "trip"
     elseif lastPaid(c) then
-      return Route.LAST_CHANCE_SHARE * planRate(), "last"
+      return barOf(Route.LAST_CHANCE_SHARE, "last")
     end
-    return Route.FILL_SHARE * planRate(), "share"
+    return barOf(Route.FILL_SHARE, "share")
   end
   -- (A choice made only of the last plan's quests, one by one from a group
   -- that no longer fits whole (u.lastPlan, the split below): the bar those
@@ -6800,11 +6840,11 @@ function Route.Select(stops, here, opts)
   -- quest the last plan took is not dropped for a few yards' change.)
   local keepShare = Route.FILL_SHARE * (1 - Route.KEEP_MARGIN)
   local function barFor(c)
-    local bar, kind = barNow(c)
+    local bar, kind, new = barNow(c)
     local last = route.minutes >= minMinutes - 1e-9 and kind ~= "trip" and #(c.units or {}) > 0
     for _, u in ipairs(c.units or {}) do if not u.lastPlan then last = false end end
-    if last and keepShare * planRate() < bar then return keepShare * planRate(), "kept" end
-    return bar, kind
+    if last and barOf(keepShare) < bar then return barOf(keepShare, "kept") end
+    return bar, kind, new
   end
   -- The last-chance quests of a choice taken (u.lastQ = { [q] = why }), for
   -- the plan's marks (s.lastChance) and the diagnostics.
@@ -6828,7 +6868,7 @@ function Route.Select(stops, here, opts)
     if startedHere(w.out[1].v) and w.r >= Route.HERE_SHARE * planRate() - 1e-9 then return true end
     local us, work = {}, 0
     for i, p in ipairs(w.out) do us[i] = p.v; work = work + Route.UnitWork(p.v).stopMin end
-    if lastShare({ units = us }) < 1 or w.r < Route.LAST_CHANCE_SHARE * planRate() - 1e-9 then return false end
+    if lastShare({ units = us }) < 1 or w.r < barOf(Route.LAST_CHANCE_SHARE) - 1e-9 then return false end
     if w.m - work <= Route.CHEAP_MIN + 1e-9 then return true end
     local zones = {}
     for _, s in ipairs(route.seq) do if not w.drop[s] and s.zone then zones[s.zone] = true end end
@@ -6843,7 +6883,8 @@ function Route.Select(stops, here, opts)
   -- before one that may not (then the one with the most quests with work),
   -- else the most per minute. why: "sea" (n quests with work, too few to
   -- cross for; kind "back": to cross back for, the plan across), "bar" (under its bar; kind, which one:
-  -- "share" FILL_SHARE of the plan's rate, "last" last chance's, "kept" the last plan's quests'), "lone" (a
+  -- "share" FILL_SHARE of the plan's rate, "last" last chance's, "kept" the last plan's quests';
+  -- new: what the plan's new work earns is what holds it), "lone" (a
   -- lone quest far away, the plan under its least), "room" (kind "time" or
   -- "stops"). verdictOff[q]: what a quest never weighed there was left out
   -- for on the way (dropped from the last plan).
@@ -6851,18 +6892,18 @@ function Route.Select(stops, here, opts)
   local function verdictOf(c)
     local pays, n = crossPays(c)
     if not pays then return "sea", route.crossings > 0 and "back" or nil, nil, n end
-    local bar, kind = barFor(c)
+    local bar, kind, new = barFor(c)
     if bar == math.huge then return "lone" end
-    if c.ratio < bar - 1e-9 then return "bar", kind, bar end
+    if c.ratio < bar - 1e-9 then return "bar", kind, bar, nil, new end
     if not stopsFit(c) then return "room", "stops", bar end
     return "room", "time", bar
   end
   local function noteVerdict(c)
-    local why, kind, bar, n
+    local why, kind, bar, n, new
     for _, u in ipairs(c.units) do
       for q in pairs(u.qs) do
         local e = verdicts[q]
-        if not why and (not e or e.why == "sea" or c.ratio > e.ratio + 1e-9) then why, kind, bar, n = verdictOf(c) end
+        if not why and (not e or e.why == "sea" or c.ratio > e.ratio + 1e-9) then why, kind, bar, n, new = verdictOf(c) end
         if why then
           local better = not e
           if e and why == "sea" then better = e.why == "sea" and (n > e.n or (n == e.n and c.ratio > e.ratio + 1e-9))
@@ -6873,7 +6914,7 @@ function Route.Select(stops, here, opts)
             -- (need, over: the minutes and stops it lacked room for.)
             verdicts[q] = { why = why, kind = kind, ratio = c.ratio, bar = bar, n = n, quests = quests, trip = c.sea,
               need = why == "room" and math.max(0, route.minutes + c.added - horizon) or nil, over = why == "room" and math.max(0, #c.seq - Route.MAX_STOPS) or nil,
-              travel = kind == "trip" and c.detour or nil }
+              travel = kind == "trip" and c.detour or nil, new = new }
           end
         end
       end
@@ -7007,7 +7048,7 @@ function Route.Select(stops, here, opts)
             if c and farTrip(c) then c = nil end
             if c and stopsFit(c) and route.minutes + c.added <= limit then
               c.ratio = ratioOf(XP.gain(route, e.u.xp, e.u.kill), c.added)
-              if sharesPass(c, keepShare * planRate(), keepShare) then
+              if sharesPass(c, (barOf(keepShare)), keepShare) then
                 apply(ctx, route, c)
                 markLast(c)
               else
@@ -7043,14 +7084,14 @@ function Route.Select(stops, here, opts)
         if (not worst or w.r < worst.r - 1e-9 or (abs(w.r - worst.r) <= 1e-9 and w.key < worst.key)) and not keptLast(w) then worst = w end
       end
       for _, u in ipairs(units) do if u.chosen and u.prev and not u.must then eachPart(u, weigh) end end
-      if not (worst and route.minutes > 0 and route.minutes - worst.m >= minMinutes
-        and worst.r < keepShare * route.xp / route.minutes) then break end
-      local bar = keepShare * route.xp / route.minutes
+      local rate = route.minutes > 0 and keepShare * route.xp / route.minutes or 0
+      local bar = math.min(rate, (1 - Route.KEEP_MARGIN) * newRate())
+      if not (worst and route.minutes - worst.m >= minMinutes and worst.r < bar) then break end
       for i, u in ipairs(takeOut(worst.out)) do
         u.blocked = true
         for q in pairs(u.qs) do
           lowValue[q] = true
-          if i == 1 then verdictOff[q] = { why = "bar", kind = "kept", ratio = worst.r, bar = bar } end
+          if i == 1 then verdictOff[q] = { why = "bar", kind = "kept", ratio = worst.r, bar = bar, new = bar < rate or nil } end
         end
       end
       yield()
@@ -7272,7 +7313,7 @@ function Route.Select(stops, here, opts)
         noteVerdict(c)
         local u = #c.units == 1 and c.units[1]
         if u and u.group and (u.nq or 0) > 1 and not u.sifted and route.minutes >= minMinutes - 1e-9 and c.ratio < barFor(c) - 1e-9 then refused[#refused + 1] = c end
-        if lastShare(c) > 0 and c.ratio >= Route.LAST_CHANCE_SHARE * planRate() - 1e-9 then
+        if lastShare(c) > 0 and c.ratio >= barOf(Route.LAST_CHANCE_SHARE) - 1e-9 then
           local bar = barFor(c)
           for _, u in ipairs(c.units) do
             for q, s in pairs(u.qs) do
@@ -7317,7 +7358,7 @@ function Route.Select(stops, here, opts)
         -- group: the choices are weighed again, the group and it apart.)
         -- (The quests of a far trip: each by the plan's own bar, the trip's is for them together.)
         local bar, kind = barFor(c)
-        if sharesPass(c, kind == "trip" and Route.FILL_SHARE * planRate() or bar, Route.FILL_SHARE) then
+        if sharesPass(c, kind == "trip" and barOf(Route.FILL_SHARE) or bar, Route.FILL_SHARE) then
           if loneFar and route.minutes < minMinutes - 1e-9 and not c.batch and not c.handIns and c.detour > Route.CHEAP_MIN + 1e-9 then loneTaken = loneTaken + 1 end
           apply(ctx, route, c)
           markLast(c)
@@ -7592,8 +7633,8 @@ function Route.Select(stops, here, opts)
           else
             local fromYou = e.here ~= nil and e.here <= Route.NEAR_PICKUP
             for q in pairs(e.u.qs) do
-              local bar, kind = barFor(c)
-              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(bar),
+              local bar, kind, new = barFor(c)
+              nearLeft[q] = { ratio = round1(c.ratio), rate = round1(bar), new = new,
                 share = kind == "last" and Route.LAST_CHANCE_SHARE or kind == "kept" and keepShare or nil, d = floor((fromYou and e.here or e.d) + 0.5), fromYou = fromYou }
             end
           end
@@ -7872,7 +7913,7 @@ function Route.Select(stops, here, opts)
             else e = noPlace[q] or { why = "order" } end
           end
           if e.why == "level" then levelLeft[q] = s end
-          left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar),
+          left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar), new = e.new,
             n = e.n, need = round1(e.need), over = e.over, travel = e.travel and floor(e.travel + 0.5) or nil, quests = e.quests, trip = e.trip and table.concat(e.trip, " + ") or nil, group = g and g.group or nil,
             horizon = e.kind == "time" and horizon or nil, least = e.why == "lone" and minMinutes or nil, drop = dropOf[q] }
         end
@@ -7886,7 +7927,7 @@ function Route.Select(stops, here, opts)
     for _, u in ipairs(nearOnly) do
       local e
       for q in pairs(u.qs) do e = e or nearLeft[q] end
-      leftOut(u, e and { why = "bar", kind = "close", ratio = e.ratio, bar = e.rate } or { why = "near" })
+      leftOut(u, e and { why = "bar", kind = "close", ratio = e.ratio, bar = e.rate, new = e.new } or { why = "near" })
     end
     for q, s in pairs(otherQ) do leftOut({ qs = { [q] = s } }, { why = "away" }) end
     -- (Read only for the work a group shares, and it left the group: never weighed alone.)
@@ -7961,9 +8002,12 @@ function Route.Select(stops, here, opts)
     local at, cut, byId, seq = {}, {}, {}, {}
     for _, s in ipairs(walked) do at[s.id] = true end
     for _, s in ipairs(route.seq) do if not at[s.id] then cut[#cut + 1] = { u = unitOfStop[s], q = s.q } end end
-    -- (Those cut: no room in MAX_STEPS.)
+    -- (Those cut: no room in MAX_STEPS, or for their level, Route.LevelKeeps.)
     for _, u in ipairs(#cut > 0 and takeOut(withFollowUps(cut)) or {}) do
-      for q in pairs(u.qs) do verdictOff[q] = { why = u.after and not at[u.after] and "opener" or "room", kind = "stops", ratio = u.ratio } end
+      local gate = not (u.after and not at[u.after]) and Route.LevelKeeps(u.stops[1], walked, here)
+      for q in pairs(u.qs) do
+        verdictOff[q] = gate and { why = gate } or { why = u.after and not at[u.after] and "opener" or "room", kind = "stops", ratio = u.ratio }
+      end
     end
     for _, s in ipairs(route.seq) do byId[s.id] = s end
     for _, s in ipairs(walked) do seq[#seq + 1] = byId[s.id] end
@@ -8016,10 +8060,10 @@ function Route.Select(stops, here, opts)
       c = weigh(us)
       if c then apply(ctx, route, c) end
       -- (A quest planned for a level still to come: after what gives it now.)
-      local held, _, lost = Route.GateOrder(route.seq)
+      local held, _, lost = Route.GateOrder(route.seq, here)
       if held ~= route.seq then
         route.seq = held
-        route.minutes = seqMinutes(ctx, held, here) + route.extra
+        route.minutes, route.crossings = seqMinutes(ctx, held, here) + route.extra, crossingsOf(held, here)
       end
       if c and stopsFit(c) and route.minutes <= budget + 1e-9 and rateWithin() > before + 1e-9 and not lost and fits(route.seq) then
         markLast(c)
@@ -8087,8 +8131,9 @@ end
 
 -- The quests the local order cut (prune: `whole`, the stops before it,
 -- against `stops`): among the verdicts, no room for them (MAX_STEPS). And
--- those with a time limit it can't keep (timed: Route.WithTime's).
-function Route.VerdictsCut(info, whole, stops, timed)
+-- those with a time limit it can't keep (timed: Route.WithTime's). seq: the
+-- order that is left, from `start`.
+function Route.VerdictsCut(info, whole, stops, timed, seq, start)
   local cut, seen = {}, {}
   for _, q in ipairs(sortedKeys(timed)) do
     local e = timed[q]
@@ -8098,10 +8143,12 @@ function Route.VerdictsCut(info, whole, stops, timed)
     if not stops[id] and not seen[s.q] then
       seen[s.q] = true
       cut[#cut + 1] = { q = s.q, title = s.title, zone = s.zone, why = "room", kind = "stops", ratio = num(s.value) }
-      -- (The order the plan is walked in did not reach its level, or lost the quest that opens it.)
+      -- (The order the plan is walked in has no place for its level, or lost the quest that opens it.)
       local p = whole["p" .. tostring(s.q)]
-      if s.atLevel and Route.GateNeed(s) > 0 and info.levelLeft then
-        cut[#cut].why, cut[#cut].kind, info.levelLeft[s.q] = "level", nil, s
+      local gate = p and info.levelLeft and Route.LevelKeeps(p, seq, start)
+      if gate then
+        cut[#cut].why, cut[#cut].kind = gate, nil
+        if gate == "level" then info.levelLeft[s.q] = s end
       elseif p and p.afterTurnin and not stops[p.afterTurnin] and not completed(p.opener) then
         cut[#cut].why, cut[#cut].kind = "opener", nil
       end
@@ -8584,37 +8631,52 @@ end
 
 -- The stops `seq` in their order, but each pick-up planned for a level still
 -- to come (s.atLevel) after the experience it needs, and what needs it after
--- it; a quest whose experience the rest never gives goes whole. Returns the
--- list, how many stops moved, and the quests gone ({ [q] = true }) or nil.
--- The same list when none comes too early.
-function Route.GateOrder(seq)
+-- it; a quest whose experience the rest never gives goes whole. None takes
+-- the order (from `start`, when given) over the sea more often than
+-- CROSS_MAX, or than `seq` when that crosses more: one whose level comes
+-- across the sea from it waits until the order is back there, or for its
+-- end, and goes whole when even that is a crossing too many. Returns the
+-- list, how many stops moved, and the quests gone ({ [q] = true }) or nil:
+-- never one of the log, nor others than what they open and what needs their
+-- experience. The same list when none comes too early.
+function Route.GateOrder(seq, start)
   if not Route.GateBroken(seq) then return seq, 0, nil end
   for _, s in ipairs(seq) do s.waitLevel = nil end
-  local gone
+  local gone, sea = nil, start and math.max(Route.CROSS_MAX, crossingsOf(seq, start)) or math.huge
   while true do
-    local from, ids, prereq = {}, {}, nil
+    local from, ids = {}, {}
     for _, s in ipairs(seq) do
       if not (gone and gone[s.q]) then from[#from + 1] = s; ids[s.id] = true end
     end
-    prereq = prerequisites(from, true)
-    local out, done, waiting = {}, {}, {}
-    local function ready(s)
+    local prereq = prerequisites(from, true)
+    -- (at: how far in `from`.)
+    local out, done, waiting, at = {}, {}, {}, 0
+    local function free(s)
       for _, id in ipairs(prereq(s)) do if ids[id] and not done[id] then return false end end
-      return Route.GateAt(out, s) ~= nil
+      return true
     end
+    local function ready(s) return free(s) and Route.GateAt(out, s) ~= nil end
     local function take(s) out[#out + 1] = s; done[s.id] = true end
+    -- Does the order stay within `sea` crossings with pick-up w next, then
+    -- what waits for no other pick-up, then all still to come?
+    local function near(w)
+      if sea == math.huge or w.kind ~= "pickup" then return true end
+      local list, held = {}, {}
+      for i, s in ipairs(out) do list[i] = s end
+      list[#list + 1] = w
+      for _, o in ipairs(waiting) do if o ~= w and o.kind == "pickup" then held[o.q] = true end end
+      for _, o in ipairs(waiting) do if o ~= w and not held[o.q] then list[#list + 1] = o end end
+      for i = at + 1, #from do list[#list + 1] = from[i] end
+      return crossingsOf(list, start) <= sea
+    end
     -- The first of those waiting that may wait for its required level at the end.
     local function last()
       local earned = Route.Earned(out)
       for i, w in ipairs(waiting) do
-        if Route.GateWaits(w, earned[#earned]) then
-          local ok = true
-          for _, id in ipairs(prereq(w)) do if ids[id] and not done[id] then ok = false end end
-          if ok then
-            w.waitLevel = true
-            take(table.remove(waiting, i))
-            return true
-          end
+        if Route.GateWaits(w, earned[#earned]) and free(w) and near(w) then
+          w.waitLevel = true
+          take(table.remove(waiting, i))
+          return true
         end
       end
       return false
@@ -8625,7 +8687,7 @@ function Route.GateOrder(seq)
       while again do
         again = false
         for i, w in ipairs(waiting) do
-          if ready(w) then
+          if ready(w) and near(w) then
             take(table.remove(waiting, i))
             again = true
             break
@@ -8633,7 +8695,8 @@ function Route.GateOrder(seq)
         end
       end
     end
-    for _, s in ipairs(from) do
+    for i, s in ipairs(from) do
+      at = i
       if ready(s) then take(s) else waiting[#waiting + 1] = s end
       flush()
     end
@@ -8643,12 +8706,29 @@ function Route.GateOrder(seq)
       for i, s in ipairs(out) do if s ~= from[i] then moved = moved + 1 end end
       return out, moved, gone
     end
-    -- (Their experience may be another's: worked out again without them,
-    -- nor what only they open.)
-    gone = gone or {}
-    for _, s in ipairs(waiting) do gone[s.q] = true end
-    gone = Route.Orphans(seq, gone)
+    -- Who goes: the pick-ups that only wait for their level, or that the sea
+    -- keeps; all that wait, when it is for each other.
+    local left = {}
+    for _, w in ipairs(waiting) do if w.kind == "pickup" and free(w) then left[w.q] = true end end
+    if not next(left) then for _, w in ipairs(waiting) do left[w.q] = true end end
+    -- (Their experience may be another's, and others of their group no longer
+    -- wait: worked out again without them, nor what only they open.)
+    for q in pairs(gone or {}) do left[q] = true end
+    gone = Route.Orphans(seq, left)
   end
+end
+
+-- Is it the level that keeps the quest of pick-up s out of the order `seq`
+-- from `start` (Route.GateOrder)? "level": it never comes in it; "crossings":
+-- going for it then crosses the sea more often than CROSS_MAX; else nil.
+function Route.LevelKeeps(s, seq, start)
+  local need, earned = Route.GateNeed(s), Route.Earned(seq)
+  if need <= 0 then return nil end
+  if earned[#earned] < need then return "level" end
+  local list = {}
+  for i, o in ipairs(seq) do list[i] = o end
+  list[#list + 1] = s
+  return crossingsOf(list, start) > Route.CROSS_MAX and "crossings" or nil
 end
 
 -- Quests with a time limit (s.timed: its minutes, QuestHelp.TimeLimit): from
@@ -9407,7 +9487,7 @@ local PRIORITY = { turnin = 1, pickup = 2, objective = 3 }
 -- never without the hand-in that opens it (Route.WithOpeners); a timed
 -- quest's stops together (Route.TimedOrder).
 local function stepsFor(seq, start, flights, ctx, hearthUsed)
-  local function settled(list) return Route.WithOpeners(Route.TimedOrder((Route.GateOrder(Route.WithOpeners(list))), start, ctx)) end
+  local function settled(list) return Route.WithOpeners(Route.TimedOrder((Route.GateOrder(Route.WithOpeners(list), start)), start, ctx)) end
   seq = settled(seq)
   local function build(list)
     local steps, state, cur = {}, { hearthUsed = hearthUsed or false }, start
@@ -9634,8 +9714,8 @@ end
 -- several (Route:NewPlan), the AI's has its reasons, and the local order from
 -- here goes block by block. So a re-sort weighs both over the same stops,
 -- from where the character stands: the one in use stays unless the new one
--- keeps more stops, crosses the sea less often when it is too often
--- (CROSS_MAX), or is more than RESORT_KEEP minutes quicker, the AI's more
+-- crosses the sea less often when it is too often (CROSS_MAX), keeps more
+-- stops, or is more than RESORT_KEEP minutes quicker, the AI's more
 -- than its travel may be when it is taken (Route.TravelMargin). (Not when
 -- the player went elsewhere: the new one is the rule there, but for stops
 -- lost or too many crossings.)
@@ -9673,8 +9753,8 @@ function Route.KeepsInUse(use, new, r, start, ctx, elsewhere)
   end
   local n, sea, minutes = look(use)
   local newN, newSea, newMinutes, seq = look(new)
-  if n ~= newN then return n > newN end
   if sea ~= newSea then return sea < newSea end
+  if n ~= newN then return n > newN end
   local more = Route.AiOrder(r) and Route.TravelMargin(Route.TravelMinutes(seq, start, ctx)) or Route.RESORT_KEEP
   return not elsewhere and minutes <= newMinutes + more
 end
@@ -10195,7 +10275,8 @@ function Route.CheckAnswer(data, r, removed, over)
     for _, st in ipairs(steps) do
       if st.stop then seq[#seq + 1] = r.stops[st.stop]; stepOf[st.stop] = st end
     end
-    local order, late, gone = Route.GateOrder(seq)
+    local here = Route.Here()
+    local order, late, gone = Route.GateOrder(seq, placed(here) and here or r.at)
     if late > 0 or gone then
       steps = {}
       for _, s in ipairs(order) do steps[#steps + 1] = stepOf[s.id] end
@@ -10995,7 +11076,7 @@ function Route:NewPlan(built, yield, opts)
   local whole = {}
   for id, s in pairs(stops) do whole[id] = s end
   steps = prune(stops, steps, beyond)
-  Route.VerdictsCut(info, whole, stops, timedLeft)
+  Route.VerdictsCut(info, whole, stops, timedLeft, Route.StopsOf({ steps = steps, r = { stops = stops } }), at)
   local excluded = {}
   for k, v in pairs(built.excluded or {}) do excluded[k] = v end
   -- Quests to pick up left out for want of work this plan can do
@@ -11156,6 +11237,13 @@ function Route:NewPlan(built, yield, opts)
   r.minutes, r.xp, r.killXp = floor(minutes + 0.5), floor(xp + 0.5), floor((kills or 0) + 0.5)
   r.horizon = math.min(horizon, math.max(1, math.ceil(minutes - 1e-9)))
   r.xpPerHour = Route.XpPerHour(r.steps, r, ctx, r.horizon)
+  -- What its new work earns per minute, when it holds finished quests of
+  -- the log (Route.FinishedIn): the bar of one that joins later is no higher
+  -- (Route.PlanBar).
+  do
+    local doneXp, doneMin = Route.FinishedIn(ctx, Route.StopsOf({ steps = r.steps, r = r }), at)
+    r.newWork = doneXp > 0 and math.max(xp - doneXp, 0) / math.max(minutes - doneMin, minMinutes, 0.5) or nil
+  end
   -- No hub was left that could be taken: the lone quests far away could go
   -- in (Route.Select's loneFar; Route.PlanBar does the same for this plan).
   r.loneFar = info.loneFar and true or nil
@@ -11756,9 +11844,9 @@ function Route:RouteReason(r, id, rel)
   -- A giver close by whose quest was not worth the time (Route.Select's close-by pass).
   local nl = lb.nearLeft and lb.nearLeft[id]
   if nl then
-    return string.format("giver %d yd %s, but its work isn't worth the time: %d xp/min against the bar of %d (%d%% of the plan's)", num(nl.d) or 0,
+    return string.format("giver %d yd %s, but its work isn't worth the time: %d xp/min against the bar of %d (%d%% of the plan's%s)", num(nl.d) or 0,
       nl.fromYou and "away" or "from a stop of the plan", floor((num(nl.ratio) or 0) + 0.5), floor((num(nl.rate) or 0) + 0.5),
-      floor((num(nl.share) or Route.FILL_SHARE) * 100 + 0.5))
+      floor((num(nl.share) or Route.FILL_SHARE) / (nl.new and Route.FILL_SHARE or 1) * 100 + 0.5), nl.new and " new work" or "")
   end
   if s.predicted then return "follow-up: its opener's hand-in is not in the plan" end
   local d = measured(at, s)
@@ -11768,8 +11856,10 @@ function Route:RouteReason(r, id, rel)
       most, Route.MAX_STOPS, Route.NEAR_PICKUP_MAX) .. Route.DropWhy(r, id)
   end
   if s.outsidePool then return string.format("not in the pool of %d (giver farther than %d yd)", Route.POOL_MAX, Route.NEAR_PICKUP) end
-  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, %d%% of the plan's (or past %d stops)",
-    most, floor(Route.FILL_SHARE * 100 + 0.5), Route.MAX_STOPS) .. Route.DropWhy(r, id)
+  local new = num(r.newWork) and abs(Route.PlanBar(r) - r.newWork) < 1e-9
+  return string.format("not in the plan (%d minutes at most): worth less per minute than its bar, %s (or past %d stops)", most,
+    new and "what the plan's new work earns" or string.format("%d%% of the plan's", floor(Route.FILL_SHARE * 100 + 0.5)),
+    Route.MAX_STOPS) .. Route.DropWhy(r, id)
 end
 
 -- Why a quest QuestHelp:Nearby finds available near the character never
@@ -12119,6 +12209,8 @@ end
 function Route.VerdictWhy(e, texts)
   texts = texts or L
   local rate, bar = Route.RatePair(e.ratio, e.bar)
+  -- (What the plan's new work earns held the bar. The texts of the others name only the number.)
+  if e.why == "bar" and e.new and e.kind == "share" then return string.format(texts.ROUTE_VERDICT_NEW, rate, bar) end
   if e.why == "bar" and e.kind == "trip" then return string.format(texts.ROUTE_VERDICT_TRIP, num(e.travel) or 0, rate, bar) end
   if e.why == "bar" then return string.format(texts[Route.VERDICT_BARS[e.kind] or "ROUTE_VERDICT_SHARE"], rate, bar) end
   if e.why == "lone" then
@@ -12154,7 +12246,7 @@ function Route.VerdictDiag(e)
   if e.why == "bar" and e.kind == "trip" then
     out = string.format("a trip of %d min that would slow the plan down (%s, the plan's %s)", num(e.travel) or 0, rides, bar)
   elseif e.why == "bar" then
-    out = string.format("%s, bar %s (%s)", rides, bar, Route.VERDICT_BAR_NAMES[e.kind]
+    out = string.format("%s, bar %s (%s)", rides, bar, Route.VERDICT_BAR_NAMES[e.kind] or e.new and "what the plan's new work earns"
       or string.format("%d%% of the plan's rate", floor(Route.FILL_SHARE * 100 + 0.5)))
   elseif e.why == "lone" then
     out = string.format("%s, a lone quest far away while the plan is under its %d minutes", rides, num(e.least) or Route.PLAN_MIN_MINUTES)
@@ -14111,7 +14203,8 @@ end
 -- them; lone and far is no batch and more than CHEAP_MIN minutes of travel.
 -- c.last: the quest is last chance (Route:LookedLast) and its trip is paid
 -- (every stop of it in a zone the plan has a stop in): past the least,
--- LAST_CHANCE_SHARE is enough, as in Route.Select.
+-- LAST_CHANCE_SHARE is enough, as in Route.Select. And no bar is above what
+-- the plan's new work earned when it was made (r.newWork, FILL_SHARE's part of it).
 function Route.PlanBar(r, c)
   c = type(c) == "table" and c or {}
   local m, least = num(r and r.minutes) or 0, num(r and r.minMinutes) or Route.PLAN_MIN_MINUTES
@@ -14122,7 +14215,8 @@ function Route.PlanBar(r, c)
     end
     return r and r.loneFar and Route.FILL_SHARE * rate or math.huge
   end
-  return (c.last and Route.LAST_CHANCE_SHARE or Route.FILL_SHARE) * rate
+  local share = c.last and Route.LAST_CHANCE_SHARE or Route.FILL_SHARE
+  return math.min(share * rate, share / Route.FILL_SHARE * (num(r and r.newWork) or math.huge))
 end
 
 -- Is a quest a look found (its stops `list`; the character's `level`) last
@@ -14662,7 +14756,7 @@ function Route:Resort(trigger, beside)
   for i = 1, math.max(#before, #after) do if before[i] ~= after[i] then moved = moved + 1 end end
   r.steps = numberSteps(steps)
   Route.NoteOrder(r, readyWas, firstWas, "re-sort:" .. tostring(trigger), function(q)
-    return steeredQ[q] and "your steering" or string.format("no room in %d steps (or its level not reached)", Route.MAX_STEPS)
+    return steeredQ[q] and "your steering" or string.format("no room in %d steps (or its level not reached, or only across the sea)", Route.MAX_STEPS)
   end)
   r.pointAt = nil
   r.resorted = { at = now(), trigger = trigger, moved = moved }
@@ -14982,7 +15076,9 @@ function Route:AddQuest(r, q)
     local ratio, added = Route.AddedWorth(new, Route.Ahead(r), ctx, here)
     local rate = (num(r.minutes) or 0) > 0 and (num(r.xp) or 0) / r.minutes or 0
     local room = num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES
-    if not ratio or ratio < Route.FILL_SHARE * rate - 1e-9 or (num(r.minutes) or 0) + (num(added) or 0) > room then
+    local full = (num(r.minutes) or 0) >= (num(r.minMinutes) or Route.PLAN_MIN_MINUTES)
+    local bar = full and Route.PlanBar(r) or Route.FILL_SHARE * rate
+    if not ratio or ratio < bar - 1e-9 or (num(r.minutes) or 0) + (num(added) or 0) > room then
       info.drop = Route.DropLow(o.drops)
       return false, "grind", info
     end
@@ -18048,9 +18144,10 @@ function Route:Diagnostics()
     local kills = num(r.killXp) or 0
     -- (The speed: measured in the game or by the riding rank, Route.Speed.)
     local how = type(r.speedHow) == "string" and (r.speedHow:match("^measured") and (", " .. r.speedHow) or ", not measured: by the riding rank") or ""
-    d.horizonUsed = string.format("%d min (%d to %d), %s xp (quests %s, kills %s%s), speed %s yd/s (riding %s%s%s)", r.minutes,
+    d.horizonUsed = string.format("%d min (%d to %d), %s xp (quests %s, kills %s%s)%s, speed %s yd/s (riding %s%s%s)", r.minutes,
       num(r.minMinutes) or Route.PLAN_MIN_MINUTES, num(r.horizonMax) or num(r.horizon) or Route.PLAN_MAX_MINUTES,
       tostring(r.xp or 0), tostring((num(r.xp) or 0) - kills), tostring(kills), num(r.rested) and string.format(", rested pool %d", r.rested) or "",
+      num(r.newWork) and string.format(", its new work %d xp/min", floor(r.newWork + 0.5)) or "",
       tostring(round1(num(r.speed)) or "?"), tostring(r.riding or 0), how, num(r.speedRaw) and num(r.speed) and abs(r.speedRaw - r.speed) > 1e-6
         and string.format(", %s yd/s before the ground factor", tostring(round1(r.speedRaw))) or "")
     -- What killing creatures would earn (Route.Floor: worked out here, for

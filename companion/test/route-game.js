@@ -501,9 +501,9 @@ export const JOBS = `
 //            from its pick-up on, or one in the log not before all else
 //   level    a pick-up before the level it is planned for
 //   tail     one with no known place before others that have one and don't need it
-//   size     more than CROSS_MAX crossings (a re-sort: where the order before
-//            had no more), MAX_STOPS stops or MAX_STEPS steps, or minutes
-//            past the plan's most
+//   size     more than CROSS_MAX crossings (a re-sort: than the steps before
+//            it from there, when those had more), MAX_STOPS stops or MAX_STEPS
+//            steps, or minutes past the plan's most
 //   room     left out for want of room, though worth KEEP_MARGIN more per
 //            minute than what it could replace, and the whole plan better for it
 //   left     left out with room for it, though worth KEEP_MARGIN more per
@@ -808,25 +808,22 @@ export const SANITY = `
       if not (opts and opts.dryRun) then SANITY_CHECK(r, "the plan", true) end
       return r, lb
     end
-    -- How often the steps still to do cross the sea from here, and how many they are: as they stand, but for
-    -- a stop with no place, a level not reached yet and a timer that runs (stepsFor, on copies: it marks the stops).
+    -- How often the steps still to do cross the sea from here: as they stand, and the same with a timer that
+    -- runs first and the stops with no place last, as every order has them.
     local function crossed(r)
-      local seq, flights = {}, {}
-      for i, s in ipairs(r and R.StopsOf({ steps = r.steps, r = r }) or {}) do seq[i] = setmetatable({}, { __index = s }) end
-      if #seq == 0 then return 0, 0 end
-      for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
-      seq = R.StopsOf({ steps = R.StepsFor(R.TailLast(seq), R.Here(), flights, R.TimeContext(flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)), r = r })
-      return R.CrossingsOf(seq, R.Here()), #seq
+      local seq, here, picks, first, rest = r and R.StopsOf({ steps = r.steps, r = r }) or {}, R.Here(), {}, {}, {}
+      for _, s in ipairs(seq) do if s.kind == "pickup" then picks[s.q] = true end end
+      for _, s in ipairs(R.TailLast(seq)) do table.insert(s.timed and not picks[s.q] and first or rest, s) end
+      for _, s in ipairs(rest) do first[#first + 1] = s end
+      return R.CrossingsOf(seq, here), R.CrossingsOf(first, here)
     end
     function R.Resort(self, ...)
-      local was, all = crossed(self:Current())
+      local was, settled = crossed(self:Current())
       local out = resort(self, ...)
       if out then
         SANITY_CHECK(self:Current(), "the re-sorted plan")
-        local sea, n = crossed(self:Current())
-        if was <= R.CROSS_MAX and sea > R.CROSS_MAX and n <= all then
-          bad("size", "the re-sorted plan crosses the sea %d times, %d before", sea, was)
-        end
+        local sea = crossed(self:Current())
+        if sea > math.max(R.CROSS_MAX, was, settled) then bad("size", "the re-sorted plan crosses the sea %d times, %d before", sea, was) end
       end
       return out
     end
