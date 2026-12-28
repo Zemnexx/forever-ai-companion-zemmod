@@ -3801,6 +3801,7 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
   if num(s.atLevel) then plevel = math.max(num(plevel) or num(safe(UnitLevel, "player")) or 1, s.atLevel) end
   local low = (num(plevel) or num(safe(UnitLevel, "player")) or Route.LEVEL_GATE_BELOW) < Route.LEVEL_GATE_BELOW
   local m, any, kills, grind = 0, false, 0, 0
+  shared = shared or {} -- (one quest's own targets count for each other too)
   local plain = Route.IsElite(s.questKind) and not s.onWay
   local function killed(n, lvl, elite)
     if n > 0 then kills = kills + n * Route.KillXp(lvl or num(s.lvl), plevel) * (plain and elite and Route.ELITE_KILL_XP or 1) end
@@ -3810,12 +3811,31 @@ function Route.WorkMinutes(s, need, shared, speed, factor, plevel)
     local kind = t.kind or Route.KIND_OF_KEY[type(t.k) == "string" and t.k:sub(1, 1) or ""] or "kill"
     local known = num(t.left) or num(t.c) or num(t.count)
     local n = known or Route.DEFAULT_COUNTS[kind] or 6
-    if shared and t.k then
+    local whole = n
+    if t.k and kind ~= "collect" then
       local before = shared[t.k] or 0
       shared[t.k] = math.max(before, n)
       n = math.max(0, n - before)
     end
     local kpi = Route.KillsPerItem(t)
+    -- (And the creatures killed for one count for the other: a kill and an
+    -- item they drop, or two items of theirs. The same item for two quests is
+    -- collected for each: the hand-in takes it. shared.kills: by creature;
+    -- shared.used: by item, the kills that gave it.)
+    if t.k then
+      local by, used = shared.kills or {}, shared.used or {}
+      shared.kills, shared.used = by, used
+      if kind == "kill" then
+        n = math.max(0, math.min(n, whole - (by[t.k] or 0)))
+        by[t.k] = (by[t.k] or 0) + n
+      elseif kind == "collect" and Route.FromCreatures(t) then
+        local per, had = kpi or Route.KILLS_PER_ITEM, -(used[t.k] or 0)
+        for _, v in ipairs(t.via) do had = had + (by[v] or 0) end
+        n = math.max(0, math.min(n, whole - math.max(0, had) / per))
+        used[t.k] = (used[t.k] or 0) + whole * per
+        for _, v in ipairs(t.via) do by[v] = (by[v] or 0) + n * per / #t.via end
+      end
+    end
     local w = n * (perTarget(kind) + (kpi and (kpi - Route.KILLS_PER_ITEM) * Route.KILL_MIN or 0))
     -- (The respawn floor only with a count known: DEFAULT_COUNTS is a guess.)
     -- (At a low level, only for what those standing there don't give: the
@@ -8110,6 +8130,232 @@ function Route.LogRoom()
   return n, num(safe(Q and Q.GetMaxNumQuestsCanAccept)) or num(safe(Q and Q.GetMaxNumQuests)) or num(MAX_QUESTLOG_QUESTS) or Route.LOG_SIZE
 end
 
+-- What a quest saves when it is picked up before the work of another that
+-- needs the same creatures, items or objects: s.alike = { [other quest] =
+-- minutes } on its objective, by the time model (its work after the other's
+-- less its work alone), for the quests of `stops` in no group together (a
+-- group's pick-ups all come before its work anyway) nor parts of one chain.
+function Route.MarkAlike(stops, needs, speed, factor, plevel)
+  local objs = {}
+  for _, s in ipairs(stops) do
+    if s.kind == "objective" then
+      s.alike = nil
+      if needs[s.q] then objs[#objs + 1] = { s = s, n = needs[s.q], keys = Route.KeysOf(needs[s.q]) } end
+    end
+  end
+  for i, a in ipairs(objs) do
+    for j, b in ipairs(objs) do
+      local both = false
+      if i ~= j and not (a.s.group and a.s.group == b.s.group) then
+        for k in pairs(a.keys) do if b.keys[k] then both = true break end end
+      end
+      if both and Route.Shares(a.n, b.n, a.s.q, b.s.q) then
+        local shared = {}
+        Route.WorkMinutes(b.s, b.n, shared, speed, factor, plevel)
+        local m = Route.WorkMinutes(a.s, a.n, nil, speed, factor, plevel) - Route.WorkMinutes(a.s, a.n, shared, speed, factor, plevel)
+        if m >= Route.RELOCATE_SAVE then a.s.alike = a.s.alike or {}; a.s.alike[b.s.q] = floor(m * 10 + 0.5) / 10 end
+      end
+    end
+  end
+end
+
+-- An area is worked once: runs of one to RELOCATE_RUN stops of the order
+-- `seq` move to where the whole order takes the fewest minutes: its travel
+-- (so coming back to an area counts what it takes), the shared work done
+-- twice (s.alike: a quest picked up after the work of the other), and
+-- LATE_YARDS for one 2 or more levels above done earlier. The best move
+-- first, while one saves `least` minutes (RELOCATE_SAVE) or more,
+-- RELOCATE_MOVES at most; never a stop before what it needs, before its
+-- level, or past the room in the log, and a hand-in that waits for its task
+-- stays behind what it waits after. Returns the order and how many moves.
+Route.RELOCATE_RUN = 3
+Route.RELOCATE_SAVE = 0.25
+Route.RELOCATE_MOVES = 40
+Route.RELOCATE_AI = 2         -- for the AI's order: only a clear return, and none with the player's notes (its order may be theirs)
+function Route.Relocate(seq, start, ctx, yield, least)
+  local out = {}
+  for i, s in ipairs(seq) do out[i] = s end
+  if not placed(start) or #out < 3 then return out, 0 end
+  least = least or Route.RELOCATE_SAVE
+  -- The stops from the first with a place to the last: those in the
+  -- instance the character is in come first, those with none last.
+  local first, last = 1, #out
+  while out[first] and out[first].inside do first = first + 1 end
+  while last >= first and not placed(out[last]) do last = last - 1 end
+  for i = first, last do if not placed(out[i]) then return out, 0 end end
+  local prereq = prerequisites(seq, true)
+  local need, gated, high = {}, false, {}
+  local level = num(safe(UnitLevel, "player")) or 1
+  local late = Route.LATE_YARDS * Route.ROAD_FACTOR / ctx.speed / 60
+  for _, s in ipairs(out) do
+    need[s.id] = {}
+    for _, id in ipairs(prereq(s)) do need[s.id][id] = true end
+    if s.atLevel then gated = true end
+    high[s] = s.kind == "objective" and (s.rel or 0) >= 2 and not s.started and num(s.lvl) or nil
+  end
+  -- The level reached with `xp` more, up to 1 below that of a stop s 2 or
+  -- more above: done earlier it is harder only at a lower level.
+  local ups = {}
+  if next(high) then for l = 1, 5 do ups[l] = Route.XpToLevel(level + l, 0) end end
+  local function levelAt(xp, s)
+    local l = level
+    for _, need in ipairs(ups) do if xp >= need then l = l + 1 end end
+    return math.min(l, high[s] - 1)
+  end
+  -- The pairs of the order that share work: { the pick-up, the other's work, minutes }.
+  local pairsOf, byId = {}, {}
+  for _, s in ipairs(out) do byId[s.id] = s end
+  for _, s in ipairs(out) do
+    for _, q in ipairs(s.alike and byId["p" .. s.q] and sortedKeys(s.alike) or {}) do
+      if byId["o" .. q] then pairsOf[#pairsOf + 1] = { p = byId["p" .. s.q], o = byId["o" .. q], m = s.alike[q] } end
+    end
+  end
+  local have, most = Route.LogRoom()
+  local legs = {}
+  local function leg(a, b)
+    if not (a and b) then return 0 end
+    local row = legs[a]
+    if not row then row = {}; legs[a] = row end
+    local m = row[b]
+    if not m then m = legMinutes(ctx, a, b); row[b] = m end
+    return m
+  end
+  local function fits(list)
+    local n = have
+    for _, s in ipairs(list) do
+      if s.kind == "pickup" then n = n + 1; if n > most and n > have then return false end
+      elseif s.kind == "turnin" then n = n - 1 end
+    end
+    return true
+  end
+  local wasFit, moves = fits(out), 0
+  while moves < Route.RELOCATE_MOVES do
+    local cands, at = {}, {}
+    for i, s in ipairs(out) do at[s] = i end
+    -- The shared work done twice, with the run i to i + len - 1 put before
+    -- stop k (i nil: as it stands).
+    local function twice(i, len, k)
+      local sum = 0
+      local function place(s)
+        local j = at[s]
+        if not i then return j end
+        if j >= i and j < i + len then return k - 0.5 + (j - i) * 0.01 end
+        return j
+      end
+      for _, e in ipairs(pairsOf) do if place(e.p) > place(e.o) then sum = sum + e.m end end
+      return sum
+    end
+    local again, earned = twice(), next(high) and Route.Earned(out) or nil
+    for i = first, last do
+      local prev = i > 1 and out[i - 1] or start
+      for len = 1, math.min(Route.RELOCATE_RUN, last - i + 1) do
+        local a, b, after = out[i], out[i + len - 1], out[i + len]
+        local free = leg(prev, a) + leg(b, after) - leg(prev, after)
+        if free + again >= least then
+          -- How far it may go: up to what a stop of it needs, down to what needs one.
+          local lo, hi = first, last + 1
+          for k = i - 1, first, -1 do
+            for j = i, i + len - 1 do if need[out[j].id][out[k].id] or out[j].waitTask then lo = k + 1 end end
+            if lo > k then break end
+          end
+          for k = i + len, last do
+            for j = i, i + len - 1 do if need[out[k].id][out[j].id] or out[k].waitTask or out[j].waitTask then hi = k end end
+            if hi == k then break end
+          end
+          -- Does an objective 2 or more levels above come at a lower level?
+          local passed, gives = false, earned and earned[i + len] - earned[i]
+          local function harder(k)
+            for j = i, i + len - 1 do
+              if k < i and high[out[j]] and levelAt(earned[k], out[j]) < levelAt(earned[j], out[j]) then return true end
+            end
+            return passed
+          end
+          for k = lo, hi do
+            local s = k > i + len and out[k - 1]
+            if s and high[s] and levelAt(earned[k - 1] - gives, s) < levelAt(earned[k - 1], s) then passed = true end
+            if k < i or k > i + len then
+              local p, n = k > 1 and out[k - 1] or start, out[k]
+              local cost = leg(p, a)
+              if cost < free + again then
+                local save = free - cost - leg(b, n) + leg(p, n) - (earned and harder(k) and late or 0)
+                if #pairsOf > 0 and save + again >= least then save = save + again - twice(i, len, k) end
+                if save >= least then cands[#cands + 1] = { i = i, len = len, k = k, save = save } end
+              end
+            end
+          end
+        end
+      end
+      if yield then yield() end
+    end
+    table.sort(cands, function(x, y)
+      if abs(x.save - y.save) > 1e-9 then return x.save > y.save end
+      if x.i ~= y.i then return x.i < y.i end
+      if x.k ~= y.k then return x.k < y.k end
+      return x.len < y.len
+    end)
+    local done = false
+    for _, c in ipairs(cands) do
+      local list = {}
+      for k = 1, #out + 1 do
+        if k == c.k then for j = c.i, c.i + c.len - 1 do list[#list + 1] = out[j] end end
+        if out[k] and (k < c.i or k >= c.i + c.len) then list[#list + 1] = out[k] end
+      end
+      if (not gated or not Route.GateBroken(list)) and (not wasFit or fits(list)) then
+        out, done = list, true
+        break
+      end
+    end
+    if not done then break end
+    moves = moves + 1
+  end
+  return out, moves
+end
+
+-- The shared work the order `seq` still does apart (a quest picked up after
+-- the work of another that needs the same creatures, items or objects, or
+-- that is within SHARE_YARDS), and why, for the diagnostics: what fetching
+-- it first adds to the way, what coming back costs, or that it isn't
+-- offered yet. APART_KEPT lines at most, or nil.
+Route.APART_KEPT = 5
+function Route.ApartLines(seq, needs, ctx, start)
+  local out, at = {}, {}
+  for i, s in ipairs(seq) do at[s.id] = i end
+  local earned
+  for i, y in ipairs(seq) do
+    local p = y.kind == "objective" and at["p" .. y.q]
+    for j = 1, p and p - 1 or 0 do
+      local x = seq[j]
+      local w = #out < Route.APART_KEPT and x.kind == "objective" and x.q ~= y.q
+        and Route.Shares(needs[x.q], needs[y.q], x.q, y.q)
+      -- (Same creatures in two places: worked apart anyway.)
+      local d = w and measured(x, y)
+      if w and d and d <= math.max(Route.PASS_YARDS, Route.SHARE_YARDS) then
+        local g, why = seq[p]
+        local opener = g.afterTurnin and at[g.afterTurnin]
+        earned = earned or Route.Earned(seq)
+        if opener and opener > j then why = "opens after " .. g.afterTurnin
+        elseif Route.GateNeed(g) > earned[j] then why = "offered at level " .. tostring(g.atLevel)
+        else
+          local function way(k, a, skip)
+            local prev, nxt = k > 1 and seq[k - 1] or start, seq[k + (skip and 1 or 0)]
+            local m = prev and legMinutes(ctx, prev, a) or 0
+            if nxt then m = m + legMinutes(ctx, a, nxt) - (prev and legMinutes(ctx, prev, nxt) or 0) end
+            return m
+          end
+          -- (Coming back: against its work done right after the other's.)
+          why = string.format("fetching it first %+.1f min, coming back %+.1f min", way(j, g) - way(p, g, true),
+            way(i, y, true) - way(j + 1, y) + (y.alike and y.alike[x.q] or 0))
+          if (y.rel or 0) >= 2 and not y.started then why = why .. ", 2 or more levels above: left for later" end
+        end
+        out[#out + 1] = string.format("%s %s shares %s with %s %s; %s", tostring(y.q), tostring(y.title), tostring(Route.ShareWhat(w)),
+          tostring(x.q), tostring(x.title), why)
+        break
+      end
+    end
+  end
+  return #out > 0 and out or nil
+end
+
 -- Done on passing: a pick-up of the order `seq` (or the hand-in of a complete
 -- quest) that comes later, though the way leaves from beside it now (from
 -- `start`, where the character stands, or a stop, BESIDE_YARDS away at
@@ -8364,6 +8610,8 @@ function Route.LocalOrder(stops, start, flights, opts)
     if #kept < #seq then return stepsFor((Route.Beside(kept, start, ctx)), start, flights, ctx, opts.hearthUsed) end
   end
   local passing, moved = Route.Beside(seq, start, ctx)
+  local better, n = Route.Relocate(passing, start, ctx, opts.yield)
+  passing, moved = better, moved or n > 0
   if moved then return stepsFor(passing, start, flights, ctx, opts.hearthUsed) end
   return steps
 end
@@ -8436,7 +8684,7 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
   -- Reordered as a new plan is (Route.Select's orOpt): each block's run
   -- moved whole to where the route takes the fewest minutes.
   seq = Route.OrOpt(ctx, seq, start, function(s) return s.block end, holds, opts.yield)
-  return stepsFor((Route.Beside(seq, start, ctx)), start, flights, ctx, opts.hearthUsed)
+  return stepsFor((Route.Relocate(Route.Beside(seq, start, ctx), start, ctx, opts.yield)), start, flights, ctx, opts.hearthUsed)
 end
 
 -- Puts the quest steps whose stop has no place after the last quest step
@@ -9505,6 +9753,7 @@ function Route:NewPlan(built, yield, opts)
       prev = withPrev and prev or nil, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
       minMinutes = minMinutes, rested = rested, lastChance = lastChance })
     local orderOpts = { hearth = hearth, crossings = crossings, speed = speed, speedRaw = speedRaw, yield = yield }
+    Route.MarkAlike(k, needs, speedRaw, calib.work, built.level)
     yield()
     local st = withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts)
@@ -9757,6 +10006,7 @@ function Route:NewPlan(built, yield, opts)
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = groups, share = share, left = notGrouped, needs = needs, follow = built.follow or {}, stops = built.stops,
     pairs = pairsFound, stats = built.needStats, groupLeft = info.groupLeft })
+  r.apart = Route.ApartLines(Route.StopsOf({ steps = r.steps, r = r }), needs, ctx, at)
   r.dropStats = built.needStats and { rated = built.needStats.rated, unrated = built.needStats.unrated } or nil
   -- (A complete quest whose hand-in the steering leaves out: to hand in elsewhere.)
   local all = built.stops
@@ -11252,7 +11502,10 @@ function Route:OnResult(res)
     return seq
   end
   -- (What the AI leaves for later beside the character or on its way: done on passing, as in the route's own.)
-  local aiSteps = Route.KeepText(stepsFor((Route.Beside(stopsOf(steps), from, ctx)), from, flights, ctx, hearthUsed), steps, true)
+  -- (And the areas it would come back to: Route.Relocate.)
+  local aiOrder = Route.Beside(stopsOf(steps), from, ctx)
+  if not r.notes then aiOrder = Route.Relocate(aiOrder, from, ctx, nil, Route.RELOCATE_AI) end
+  local aiSteps = Route.KeepText(stepsFor(aiOrder, from, flights, ctx, hearthUsed), steps, true)
   local ownSteps = stepsFor(stopsOf(r.steps), from, flights, ctx, hearthUsed)
   local aiSeq, ownSeq = stopsOf(aiSteps), stopsOf(ownSteps)
   -- (Like with like: the route's own order of the stops the AI kept.)
@@ -12758,9 +13011,35 @@ function Route:AddLooked(r, rows)
   if here.zone then aheadZones[here.zone] = true end
   local ctx = Route.TimeContext(r.flights, r.speed, nil, r.crossings or {}, r.speedRaw)
   local calibWork = type(r.calib) == "table" and num(r.calib.work) or nil
-  -- Its worth by the plan's bar (Route.AddedWorth).
+  -- What the quests still to do need, by quest (read once, when asked for).
+  local known
+  local withWork = {}
+  for i, s in ipairs(ahead) do withWork[i] = s end
+  local function aheadNeeds()
+    if known then return known end
+    local ids = {}
+    for _, s in ipairs(ahead) do if s.kind == "objective" then ids[#ids + 1] = s.q end end
+    local ok, raw = pcall(ns.QuestHelp.Needs, ns.QuestHelp, ids)
+    known = {}
+    for q, e in pairs(ok and type(raw) == "table" and raw or {}) do known[q] = Route.NeedOf(e) end
+    return known
+  end
+  -- Its worth by the plan's bar (Route.AddedWorth), its work beyond what a
+  -- quest of the route not started yet does anyway (the same creatures,
+  -- items or objects: it is picked up before that work, Route.Relocate).
   local function worth(list, need)
     Route.SetMinutes(list, { [list[1].q] = need }, num(r.speedRaw) or num(r.speed), calibWork, level)
+    for _, x in ipairs(list) do
+      for _, o in ipairs(x.kind == "objective" and withWork or {}) do
+        local other = o.kind == "objective" and not o.started and aheadNeeds()[o.q]
+        if other and Route.Shares(need, other, x.q, o.q) then
+          local shared, speed = {}, num(r.speedRaw) or num(r.speed)
+          Route.WorkMinutes(o, other, shared, speed, calibWork, level)
+          local m, k, grind = Route.WorkMinutes(x, need, shared, speed, calibWork, level)
+          if m < x.minutes then x.minutes, x.killXp, x.grind = m, k > 0 and k or nil, grind and grind > 0 and grind or nil end
+        end
+      end
+    end
     return Route.AddedWorth(list, ahead, ctx, here)
   end
   local function workOf(s)
@@ -12837,6 +13116,8 @@ function Route:AddLooked(r, rows)
       end
       -- (Each stop in the block of its own place: Route.BlockQuest.)
       Route.BlockQuest(r, e.s.q)
+      for _, x in ipairs(list) do if placed(x) then withWork[#withWork + 1] = x end end
+      if need then aheadNeeds()[e.s.q] = need end
       added = added + 1
       n = n + #list
       if #r.looks.added < self.LOOK_KEPT then r.looks.added[#r.looks.added + 1] = e.s.id .. " " .. tostring(e.s.title) end
@@ -12844,6 +13125,7 @@ function Route:AddLooked(r, rows)
     end
   end
   if added == 0 then return false end
+  if known then Route.MarkAlike(withWork, known, num(r.speedRaw) or num(r.speed), calibWork, level) end
   numberSteps(r.steps)
   if not self:Resort("looked") then
     self:UpdateWaypoint()
@@ -16636,6 +16918,7 @@ function Route:Diagnostics()
   d.needsRead = r.needsRead
   d.needsSample = r.needsSample
   d.shares = r.shares
+  d.sharedApart = r.apart
   -- Shared work: the groups, the pick-ups that came in through one, and the
   -- quests left out of a group.
   d.hints = self:Option("hints")

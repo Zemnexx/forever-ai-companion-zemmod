@@ -121,6 +121,7 @@ const NO_PLACE = `
 
 test('a stop with no place takes the game\'s place when it comes (an objective, a complete quest\'s hand-in) and the route is re-sorted; a placed stop is read again when the game\'s place moves; /ia datos names the stops with none', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     local a = { before = KINDS(r), stops = d.stops }

@@ -309,6 +309,7 @@ test('the AI\'s order in the game: its way worked out again by the time model, i
 
 test('stops added after the plan take the block of the nearest stop of their zone still to do, else after the last; the local order puts a stop with no block after every block', () => {
   const out = json(PRE + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     GIVE_WORK()
     local r = PLAN(true)
     local blocks = {}

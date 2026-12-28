@@ -363,6 +363,7 @@ test('the order after the fill: each area moved whole to where it saves the most
   // (Everything that fits taken, no lone-quest rule and no FILL_SHARE: the fill as it was. A zone change priced at
   // 2 minutes, as it was: the fill's order comes back to the Barrens; see below for half a minute.)
   const run = (rounds, zoneMin = 2) => json(FLIGHTS + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     LONE_RULE_OFF()
     -- (Nor the zone batches: they take Low A and Low B together, the fill no longer comes back to the Barrens.)
     ns.Route.BATCH_ZONES = 0

@@ -285,6 +285,7 @@ test('the samples kept before CALIB_VERSION 2 are dropped once (the play time\'s
 
 test('the route checks a step off and times it from where the character stood: the first quest step of a check against the last check-off, whatever the plan', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     LOG = {}
     ns.Route:SetOption("resort", false)
     -- Done near the character (handed in 200 yd east), and an objective 400 yd south: twelve boars.

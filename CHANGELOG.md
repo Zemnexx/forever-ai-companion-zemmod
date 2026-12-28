@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.36.0 (addon 1.41.0)
+
+### Changed: quests with work in the same place are picked up before that work
+
+The owner saw the route work an area, then come back to it for another quest on the same creatures or in the same place, picked up later. Quests in one group were already kept together; the order of all the others only ever took the nearest stop next.
+
+- **The whole order is weighed.** After the route orders its stops, it moves runs of up to three of them to where the plan takes the fewest minutes, so coming back to an area costs what it really takes, also for creatures that would be killed twice. Follow-ups and quests for a level to come are included. Prerequisites, levels, room in the quest log and hand-ins still rule.
+- **Kills are counted once** when one quest wants a creature killed and another wants what it drops, or two quests want different items from it.
+- **A new quest found on the way** is weighed only by the work it adds to what is still planned, and done together with the quest it shares it with.
+- **The AI's order** is changed this way only to save two minutes or more, and never when you left notes for the route.
+- `/ia datos` says why quests that share work are done apart (`sharedApart`).
+- On a stand-in with real quest data, 23 plans from level 1 to 58 on both sides return to an area 7 times, 36 before, and none has a lower estimated XP an hour (2 to 18% more, part of it from counting kills once: a truer estimate, not faster play).
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.40.0)
 
 ### Changed: the quest route takes what is beside you first, and low-level plans don't end on a slow trip

@@ -75,6 +75,7 @@ const SHARE_LINE = /^G1: quests 701 \(702 left out of the group: 1000 xp for (\d
 
 test('a quest whose giver is a detour before the shared work: the pair passes, its own share does not; it leaves the group and stays out, its partner is planned, and the diagnostics say why', () => {
   const run = (locale) => json(FAR_XP + HOOK + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     local a = { q = QIDS(r), groups = d.groups or false, notGrouped = d.notGrouped or false, pairs = PAIRS, rGroups = r.groups or false,
@@ -161,6 +162,7 @@ const OWN = `
 
 test('a quest that fails as a member but is worth it alone is still planned, on its own: its work by its own giver, its own kills', () => {
   const out = json(`ns.QuestHelp.NoteXp(704, 800, 53)\n` + HOOK + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     local o = r.stops.o704
@@ -211,6 +213,7 @@ test('a quest in the log that fails as a member leaves the group and still compe
 
 test('the last plan took the pair whole (made before the share test): the next keeps Near Beasts and drops Far Errand, by the bar the last plan\'s quests keep their place by', () => {
   const out = json(FAR_XP + HOOK + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local shares = ns.Route.GroupShares
     NO_SHARE_TEST()
     local r = PLAN(true)

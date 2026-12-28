@@ -384,6 +384,7 @@ test('value: a quest in the log and the same quest to pick up differ only by the
 
 test('the AI\'s order in the game: more travel than the route\'s own for the same stops and the route\'s own stays, saying so; a fair one is used', () => {
   const run = (locale) => json(FLIGHTS + GREEN7 + `
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     -- (The poor two in the plan too, no FILL_SHARE bar: the AI's order goes back and forth to them.)
     ns.Route.FILL_SHARE = 0
     local r = PLAN(true)

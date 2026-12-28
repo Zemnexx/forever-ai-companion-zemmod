@@ -46,6 +46,7 @@ const HUB = `
 
 test('a quest picked up at the hub, its work by a later camp, handed back at the hub: the hub\'s work first, its objective in the camp\'s block, its hand-in after it; no stop that can\'t be done yet takes a later area for the one the character stands in', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     ACCEPT(801, "Hub Job East", 48)
     ACCEPT(802, "Hub Job West", 48)
@@ -72,6 +73,7 @@ test('a quest picked up at the hub, its work by a later camp, handed back at the
 
 test('walking past a later camp\'s objective at the hub, its pick-up not done: the hub stays the current area', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     ACCEPT(801, "Hub Job East", 48)
     ACCEPT(802, "Hub Job West", 48)

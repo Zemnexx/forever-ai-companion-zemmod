@@ -69,6 +69,7 @@ const WORLD = `
 
 test('who it targets: a kill objective\'s creatures, an item\'s creatures (the lowest level first), a giver or ender NPC; nobody for an object, a finished objective or travel', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     local r = PLAN(true)
     local a = { order = KINDS(r) }
     -- Kolkar Leaders, both still to kill: in QuestieDB's order.
@@ -214,6 +215,7 @@ test('the macro stays within the game\'s 255 characters: three names at most, th
 
 test('in combat the button is never touched: a new step waits for PLAYER_REGEN_ENABLED, and the tooltip and /ia datos say so', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     PLAN(true)
     PLACE(900, 600)
     CURRENT("p100")
@@ -409,6 +411,7 @@ const PRESS = `
 
 test('the key works with the tracker hidden: the macro follows the step all the same; one target per press, key or mouse, as the client\'s key-down setting says', () => {
   const out = json(`
+    ns.Route.RELOCATE_MOVES = 0 -- (the order before Route.Relocate: route-together.test.js)
     PLAN(true)
     PLACE(900, 600)
     ns.Route:SetOption("tracker", false)
