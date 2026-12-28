@@ -296,19 +296,21 @@ test('the way from a stop with no known place across the sea takes the crossing 
     -- Booty Bay, Grom'gol, the zeppelin to Durotar, and a long ride on to Ratchet: there and back
     -- by the boat from Booty Bay before the rest it would take less.
     local way = { S("t4", R.Place(1434, 26, 72)), S("t5", R.Place(1434, 32, 31)), S("t6", R.Place(1411, 50, 15)), S("t7", R.Place(1413, 63, 39)) }
-    local function order(max)
+    local function order(max, move)
       R.CROSS_MAX = max
-      local out, line = R.Relocate(way, way[1], ctx), {}
+      local out, line = move(way, way[1], ctx), {}
       for i, s in ipairs(out) do line[i] = s.id end
       return table.concat(line, " ") .. ", " .. R.CrossingsOf(out, way[1])
     end
-    a.three, a.two = order(3), order(2)
+    a.three, a.two = order(3, R.Relocate), order(2, R.Relocate)
+    a.backThree, a.backTwo = order(3, R.Reinsert), order(2, R.Reinsert)
     RESULT = ns.Json.Encode(a)`, {}, WORLD);
   assert.equal(out.same, 5);
   assert.ok(Math.abs(out.to - out.from) < 0.01 && out.from > 5 + out.boat, JSON.stringify(out));
   assert.equal(out.both, 5 + out.boat + 5);
   assert.deepEqual([out.there, out.here], [true, false]);
   assert.deepEqual([out.three, out.two], ['t4 t7 t5 t6, 3', 't4 t5 t6 t7, 1']);
+  assert.deepEqual([out.backThree, out.backTwo], [out.three, out.two]);
 });
 
 test('the last look: an order walked that takes longer than the plan may loses its weakest quests, but for what fits elsewhere in it; a last plan that lost some holds only while it is the better one', () => {
@@ -324,13 +326,9 @@ test('the last look: an order walked that takes longer than the plan may loses i
     end
     local r = PLAN(true)
     -- The same stops, there and back between the two camps for each one's work.
-    local walked, work, back = {}, { {}, {} }, {}
-    for _, s in ipairs(R.StopsOf({ steps = r.steps, r = r })) do
-      if s.kind == "pickup" then walked[#walked + 1] = s elseif s.kind == "turnin" then back[#back + 1] = s
-      else table.insert(work[s.q > 130 and 2 or 1], s) end
-    end
-    for i = 1, 5 do for k = 1, 2 do walked[#walked + 1] = work[k][i] end end
-    for _, s in ipairs(back) do walked[#walked + 1] = s end
+    local walked = {}
+    for id in ("p143 p142 p141 p144 p145 p115 p114 p113 p112 p111 o111 o145 o112 o141 o113 o142 o114 o143 o115 o144 "
+      .. "t145 t144 t143 t142 t141 t115 t114 t113 t112 t111"):gmatch("%S+") do walked[#walked + 1] = r.stops[id] end
     R.WALKED_TRIES = ${tries}
     local kept, _, info = last.improve(walked, function() return true end)
     local a = { all = #walked, kept = #kept, minutes = info.minutes, trimmed = info.trimmed or false, out = {} }

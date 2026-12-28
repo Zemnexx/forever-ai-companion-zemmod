@@ -774,8 +774,9 @@ test('re-sort: a step done ahead of the current one orders the rest again from h
     // Barrens Errand's hand-in now comes after Kolkar Leaders' (Thork and Gazrog side by side).
     't851|why t851|nil',
   ]);
-  assert.match(out.source, /order by the AI \(AI\), re-sorted around you at \d\d:\d\d/);
-  assert.equal(out.note, 'Re-sorted around you');
+  // Said only when the stops come in another order: here just the flight went (route-resort.test.js).
+  assert.match(out.source, /order by the AI \(AI\) · /);
+  assert.equal(out.note, undefined);
   assert.match(out.diag, /^\d\d:\d\d out of order, 4 moved$/);
   assert.match(out.status, /, last re-sort \d\d:\d\d out of order, 4 moved$/);
 });

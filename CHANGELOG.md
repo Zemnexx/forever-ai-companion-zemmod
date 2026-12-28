@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.36.0 (addon 1.44.0)
+
+### Changed: a plan comes back to an area less often
+
+Some plans still went to an area twice. A level 5 orc did the work of two quests on the Echo Isles, handed in at Sen'jin, and went back to the isles for three more. The route could only move runs of up to three stops, and quests that hold each other in place, each with its own pick-up, work and hand-in, never moved together.
+
+- **Whole quests move now, up to five at a time.** While planning, the route takes them out of the order and puts each one back where its pick-up, work and hand-in cost the least time together. A quest that brings the level another one waits for is done first, so one trip does both. Follow-ups, levels, time limits, room in the quest log and the two sea crossings still rule.
+- On the stand-in, 54 first plans (18 characters from level 1 to 58, each with three level limits): 41 give more XP an hour than before, by up to 9% and 1.5% on average, and none less. The orc now does all five on one trip: 106 minutes instead of 111 for the same quests.
+- **Fixed: work shared with a group of quests counted once for each of them,** which could split the group's one pass for a saving that was not there.
+
+### Changed: sorting the route again
+
+- **The AI's order keeps the room it was given.** It is accepted with up to 2 minutes, or a tenth, more travel than the route's own, but a re-sort gave it up for an order a minute quicker. Now the same limit holds there.
+- **Your notes no longer hold back the route's own order.** Only an order the AI made with them is left as it is.
+- **"Re-sorted around you" shows only when the stops come in another order.** It also showed when nothing had moved.
+- 168 more random runs with 4,939 plans: no error, no quest nobody offers yet, and none over three hours. Planning takes about a tenth longer.
+- Known limit: in one of those runs a re-sort still crossed the sea a third time; with 1.43.0 one of the same runs did too, in a plan. It takes a character below level 20, a plan on both sides of the sea, and quests that wait for a level reached later than planned.
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.43.0)
 
 ### Fixed: sorting the route again could make it longer

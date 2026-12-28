@@ -67,11 +67,12 @@ test('from its pick-up to its hand-in a plan takes 60% of the limit at most, oth
     RESULT = ns.Json.Encode(a)`, CAMPS(text));
   const free = run('Kill 2 Beast 700.');
   assert.equal(free.run[0], true, free.line);
-  assert.ok(free.run[1] > 12 && free.run[2] > 6, `no limit: worked on the way ${free.run}`);
+  // (Its work first, then all the camps' on the way back: 37.2 minutes in all, 38.3 with its work after some of them.)
+  assert.ok(free.run[1] > 6 && free.run[2] > 6, `no limit: worked on the way ${free.run}`);
   // (Hours: no plan is that long.)
   assert.deepEqual(run('Kill 2 Beast 700. You have 5 hours to complete this task.').run, free.run);
-  const some = run('Kill 2 Beast 700 within 20 minutes.');
-  assert.ok(some.run[0] && some.run[1] <= 12 && some.run[2] > 0, `${some.run} ${some.line}`);
+  const some = run('Kill 2 Beast 700 within 10 minutes.');
+  assert.ok(some.run[0] && some.run[1] <= 6 && some.run[2] > 0, `${some.run} ${some.line}`);
   assert.deepEqual(some.again, some.run);
   const tight = run('Kill 2 Beast 700 within 6 minutes.');
   assert.ok(tight.run[0] && tight.run[1] <= 3.6 && tight.run[2] === 0, `${tight.run} ${tight.line}`);

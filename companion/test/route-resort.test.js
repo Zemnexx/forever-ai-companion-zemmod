@@ -5,7 +5,9 @@
 // after planning could take minutes more, cross the sea a third time, or
 // need more steps than there are and lose a quest. Both are weighed: more
 // stops kept, then the crossings, then the minutes, the order in use staying
-// within RESORT_KEEP. Gone elsewhere, the local one is the rule.
+// within RESORT_KEEP, the AI's within what its travel may be when it is taken
+// (Route.TravelMargin). Gone elsewhere, the local one is the rule. The player
+// is told only when the stops come in another order.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -43,15 +45,20 @@ const WEST = 'p111 p112 o112 o111 t111 t112';
 const EAST = 'p122 p121 o121 o122 t122 t121';
 const FAR = 'p131 p132 o132 o131 t131 t132';
 
-test('sorted again, a route is no longer than before: the order in use stays where the local one from here takes minutes more, and the plan\'s areas with it; gone elsewhere, the local one', () => {
+test('sorted again, a route is no longer than before: the order in use stays where the local one from here takes minutes more, and the plan\'s areas with it; gone elsewhere, the local one; only that is said, the diagnostics have every one', () => {
   const out = json(CAMPS, `
     local r = PLAN(true)
     -- (East is the area the plan took first: the local order from here starts there.)
     local BLOCKS = { [11] = 2, [12] = 1, [13] = 3 }
     AREA(r, BLOCKS)
     for i, e in ipairs(r.seeds) do e.block = BLOCKS[10 + i] end
+    -- (What the tracker and the header say, the diagnostics and the status line.)
+    local function SAID()
+      local d = R:Diagnostics().plan.resorted
+      return { ns.RouteUI:TrackerData().note or false, R:SourceText(r):match("re%-sorted around you at [%d:]+") or false, d and d:sub(7) or false, R:StatusLine():match("last re%-sort [%d:]+ (.-)$") or false }
+    end
     a.plan = LOOK(r)
-    a.sorted, a.moved = R:Resort("manual") and LOOK(r), r.resorted.moved
+    a.sorted, a.moved, a.said = R:Resort("manual") and LOOK(r), r.resorted.moved, SAID()
     -- By the west's camp the local order goes west first too: its area would become the current one.
     GO(1413, 0.38, 0.5)
     R:Resort("manual")
@@ -59,7 +66,17 @@ test('sorted again, a route is no longer than before: the order in use stays whe
     a.blocks = { r.stops.p111.block, r.stops.p121.block, r.stops.p131.block, r.seeds[1].block, r.seeds[2].block, r.seeds[3].block }
     GO(1413, 0.5, 0.5)
     R:Resort("elsewhere")
-    a.elsewhere = LOOK(r)`);
+    a.elsewhere, a.saidThen = LOOK(r), SAID()
+    -- An hour on, sorted again as it is.
+    NOW = NOW + 3600
+    R:Resort("manual")
+    a.saidLater = SAID()
+    -- And with steps for the first two camps only.
+    local most = R.MAX_STEPS
+    R.MAX_STEPS = 12
+    R:Resort("manual")
+    R.MAX_STEPS = most
+    a.lost, a.saidLost = LINE(r), SAID()[1]`);
   assert.equal(out.plan.line, `${WEST} ${EAST} ${FAR}`);
   assert.deepEqual(out.sorted, out.plan);
   assert.equal(out.moved, 0);
@@ -67,6 +84,12 @@ test('sorted again, a route is no longer than before: the order in use stays whe
   assert.deepEqual(out.blocks, [2, 1, 3, 2, 1, 3], 'what the local order does to them goes with it');
   assert.match(out.elsewhere.line, /^p122 p121 .* p111 p112 /);
   assert.ok(out.elsewhere.minutes > out.plan.minutes + 2, JSON.stringify([out.plan.minutes, out.elsewhere.minutes]));
+  assert.deepEqual(out.said, [false, false, 'manual, 0 moved', 'manual, 0 moved']);
+  assert.deepEqual(out.saidThen.filter((_, i) => i !== 1), ['Re-sorted around you', 'elsewhere, 18 moved', 'elsewhere, 18 moved']);
+  assert.match(out.saidThen[1], /^re-sorted around you at \d\d:\d\d$/);
+  assert.deepEqual(out.saidLater, [false, out.saidThen[1], 'manual, 0 moved', 'manual, 0 moved'], 'the header keeps the time of the last that changed it');
+  assert.equal(out.lost, out.elsewhere.line.replace(/ p13.*/, ''));
+  assert.equal(out.saidLost, 'Re-sorted around you');
 });
 
 // Three quests here, three across the sea, two of them for a level reached
@@ -170,25 +193,57 @@ test('a quest that joins, picked up or found by a look, goes into the order in u
   }
 });
 
-test('the ways back in the order in use go, only clear ones from the AI\'s (RELOCATE_AI), none with the player\'s notes; it stays while the local one saves no more than RESORT_KEEP minutes', () => {
+test('the ways back in the order in use go, only clear ones from the AI\'s (RELOCATE_AI), none when it was made with the player\'s notes; the notes don\'t hold the route\'s own', () => {
   const out = json(CAMPS, `
     local r = PLAN(true)
-    local function sorted(line, source, notes)
+    -- (Each camp walked a little longer than it need be: less than RESORT_KEEP minutes in all.)
+    local line = "p111 p112 o111 o112 t111 t112 p121 p122 o121 o122 t121 t122 p131 p132 o131 o132 t131 t132"
+    local function sorted(source, notes)
       USE(r, line, { [11] = 1, [12] = 2, [13] = 3 })
       r.source, r.notes = source, notes
       local before = LOOK(r)
       R:Resort("manual")
       return { before, LOOK(r) }
     end
-    -- (Each camp walked a little longer than it need be; then the east first, there and back.)
-    local w, e, f = "p111 p112 o111 o112 t111 t112 ", "p121 p122 o121 o122 t121 t122 ", "p131 p132 o131 o132 t131 t132"
-    a.own, a.ai, a.notes = sorted(w .. e .. f, "local"), sorted(w .. e .. f, "ai"), sorted(w .. e .. f, "local", "Tidy camps")
-    a.far = sorted(e .. w .. f, "ai", "East first")`);
+    a.own, a.ownNotes, a.ai = sorted("local"), sorted("local", "Tidy camps"), sorted("ai")
+    -- (Were these ways back clear ones.)
+    R.RELOCATE_AI = R.RELOCATE_SAVE
+    a.aiClear, a.aiNotes = sorted("ai"), sorted("ai", "Tidy camps")`);
   assert.ok(out.own[1].minutes < out.own[0].minutes, JSON.stringify(out.own));
-  assert.deepEqual(out.ai[1], out.ai[0]);
-  assert.deepEqual(out.notes[1], out.notes[0]);
-  assert.equal(out.far[1].line, `${WEST} ${EAST} ${FAR}`);
-  assert.ok(out.far[1].minutes < out.far[0].minutes - 1, JSON.stringify(out.far));
+  for (const x of ['ownNotes', 'aiClear']) assert.deepEqual(out[x][1], out.own[1], x);
+  for (const x of ['ai', 'aiNotes']) assert.deepEqual(out[x][1], out[x][0], x);
+});
+
+test('the AI\'s order stays while it travels no more than TravelMargin past the local one, with the player\'s notes or not; once a re-sort has used the local one it is the route\'s own (RESORT_KEEP), its source as it was, until the AI\'s is taken again', () => {
+  const out = json(CAMPS, `
+    local r = PLAN(true)
+    -- The east first, there and back: 2.8 minutes longer.
+    local line = "${EAST} ${WEST} ${FAR}"
+    local function sorted(source, notes, margin)
+      USE(r, line, { [11] = 1, [12] = 2, [13] = 3 })
+      r.source, r.notes, R.AI_TRAVEL_MIN = source, notes, margin
+      local before = LOOK(r).minutes
+      R:Resort("manual")
+      return { LINE(r) == line, r.sortedLocal or false, r.source, math.floor((before - LOOK(r).minutes) * 10 + 0.5) / 10 }
+    end
+    a.ai, a.aiNotes = sorted("ai", nil, 4), sorted("ai", "East first", 4)
+    R.AI_TRAVEL_SHARE = 0.5
+    a.share = sorted("ai", nil, 2)
+    R.AI_TRAVEL_SHARE = 0.1
+    a.far, a.since = sorted("ai", "East first", 2), sorted("ai", "East first", 4)
+    r.sortedLocal = nil
+    a.own, a.ownNotes = sorted("local", nil, 4), sorted("local", "East first", 4)
+    r.ai = { state = "asking", id = "1" }
+    local steps = {}
+    for id in LINE(r):gmatch("%S+") do steps[#steps + 1] = { kind = r.stops[id].kind, stop = id } end
+    R:OnResult({ id = "1", ok = true, model = "AI", data = { steps = steps } })
+    a.again = { r.source, r.sortedLocal or false }
+    a.then_ = sorted("ai", nil, 4)`);
+  for (const x of ['ai', 'aiNotes', 'share', 'then_']) assert.deepEqual(out[x], [true, false, 'ai', 0], x);
+  for (const x of ['far', 'since']) assert.deepEqual(out[x].slice(0, 3), [false, true, 'ai'], x);
+  assert.ok(out.far[3] > 2 && out.far[3] < 4, String(out.far[3]));
+  for (const x of ['own', 'ownNotes']) assert.deepEqual(out[x].slice(0, 3), [false, true, 'local'], x);
+  assert.deepEqual(out.again, ['ai', false]);
 });
 
 test('a step to do again, its quest no longer complete or complete after all, goes into the order in use where it costs least, not back where it was', () => {
@@ -197,7 +252,7 @@ test('a step to do again, its quest no longer complete or complete after all, go
   JOB(181, "Back again", { 50, 48 }, { 50, 47 }, 3000, { count = 5, back = { 63, 50 } })`, `
     local r = PLAN(true)
     USE(r, "p171 o171 p181 o181 t181 ${WEST} ${EAST} ${FAR} t171", { [11] = 2, [12] = 1, [13] = 3, [17] = 1, [18] = 1 })
-    r.notes = "As I like it"
+    r.source, r.notes = "ai", "As I like it"
     for i = 1, 4 do r.steps[i].state = "done" end
     r.steps[5].state, r.steps[5].goneWhy = "gone", "failed"
     IN_LOG(171)

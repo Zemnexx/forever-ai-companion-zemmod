@@ -808,14 +808,14 @@ export const SANITY = `
       if not (opts and opts.dryRun) then SANITY_CHECK(r, "the plan", true) end
       return r, lb
     end
-    -- How often the steps still to do cross the sea from here, and how many they are: as they stand,
-    -- but for a level not reached yet and a timer that runs (stepsFor, on copies: it marks the stops).
+    -- How often the steps still to do cross the sea from here, and how many they are: as they stand, but for
+    -- a stop with no place, a level not reached yet and a timer that runs (stepsFor, on copies: it marks the stops).
     local function crossed(r)
       local seq, flights = {}, {}
       for i, s in ipairs(r and R.StopsOf({ steps = r.steps, r = r }) or {}) do seq[i] = setmetatable({}, { __index = s }) end
       if #seq == 0 then return 0, 0 end
       for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
-      seq = R.StopsOf({ steps = R.StepsFor(seq, R.Here(), flights, R.TimeContext(flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)), r = r })
+      seq = R.StopsOf({ steps = R.StepsFor(R.TailLast(seq), R.Here(), flights, R.TimeContext(flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)), r = r })
       return R.CrossingsOf(seq, R.Here()), #seq
     end
     function R.Resort(self, ...)

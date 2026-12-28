@@ -436,8 +436,9 @@ test('shared work in Spanish: the details, a pick-up\'s reason, one pass in the 
   assert.match(en.details, /Its follow-up, Scout Captain, sends you back here\./);
   assert.match(en.pickup, /Needs: Firemane Scout\./);
   assert.ok(en.subs.some((t) => t.includes('needs the same Firemane Scout as Dragonmurk Scouts')), en.subs.join('\n'));
-  assert.ok(en.subs.some((t) => /^One pass: Firemane Scout, Firemane Flamecaller \(4 quests\)/.test(t)), en.subs.join('\n'));
-  assert.equal(en.subs.filter((t) => t.startsWith('same pass as above')).length, 3);
+  // (Two on each visit, as Scout Captain sends the player back anyway: 28.5 minutes, 28.8 with all four on the first.)
+  assert.ok(en.subs.some((t) => /^One pass: Firemane Scout, Firemane Flamecaller \(2 quests\)/.test(t)), en.subs.join('\n'));
+  assert.equal(en.subs.filter((t) => t.startsWith('same pass as above')).length, 2);
   assert.equal(en.far, 'Not grouped: Firemane Flames (its quest giver is 1,281 yd out of the way).');
   assert.equal(en.option, 'Hint at nearby quests with the same targets');
   const es = run('esES');
@@ -447,8 +448,8 @@ test('shared work in Spanish: the details, a pick-up\'s reason, one pass in the 
   assert.match(es.details, /Su continuación, Scout Captain, te trae de vuelta aquí\./);
   assert.match(es.pickup, /Necesita: Firemane Scout\./);
   assert.ok(es.subs.some((t) => t.includes('pide lo mismo (Firemane Scout) que Dragonmurk Scouts')), es.subs.join('\n'));
-  assert.ok(es.subs.some((t) => /^De una vez: Firemane Scout, Firemane Flamecaller \(4 misiones\)/.test(t)), es.subs.join('\n'));
-  assert.equal(es.subs.filter((t) => t.startsWith('en la misma pasada que la anterior')).length, 3);
+  assert.ok(es.subs.some((t) => /^De una vez: Firemane Scout, Firemane Flamecaller \(2 misiones\)/.test(t)), es.subs.join('\n'));
+  assert.equal(es.subs.filter((t) => t.startsWith('en la misma pasada que la anterior')).length, 2);
   assert.equal(es.far, 'Sin agrupar: Firemane Flames (quien la da está a 1.281 m, demasiado lejos).');
   assert.equal(es.option, 'Avisar de misiones cercanas con los mismos objetivos');
 });

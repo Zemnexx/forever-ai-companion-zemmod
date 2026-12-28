@@ -1409,8 +1409,8 @@ Route.onChange = function(message)
 end
 Route.onTick = function() RouteUI:Refresh() end
 Route.onStepDone = function(step) RouteUI:Animate(step) end
-Route.onResort = function()
-  RouteUI.noteUntil = GetTime() + Route.NOTE_SECONDS
+Route.onResort = function(_, _, reordered)
+  if reordered then RouteUI.noteUntil = GetTime() + Route.NOTE_SECONDS end
 end
 
 -- The tracker comes back after /reload when a route is kept, and the
