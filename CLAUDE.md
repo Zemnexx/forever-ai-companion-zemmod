@@ -117,6 +117,14 @@ From the session that worked on `main` until then. Remove an item when it is set
 ## Commits
 
 - No attribution lines in commit messages: no `Co-Authored-By` line, no `Claude-Session` line and no model names. This replaces the default attribution. (Until November 2026 commits here ended with `Co-Authored-By: Claude Code`; the owner dropped it.) `.claude/settings.json` switches the default lines off as well; a session with several repositories does not read it, so this rule stays.
+- **Commits carry the owner's GitHub name** (the owner's decision of 2026-12-28): author and committer are `Zemnexx` with GitHub's no-reply address, not the "Claude" a cloud session starts with. Set it in each new clone, before the first commit:
+
+  ```
+  git config user.name Zemnexx
+  git config user.email 11171921+Zemnexx@users.noreply.github.com
+  ```
+
+  Never use a private address here. Older commits stay as they are. GitHub marks the new ones "Unverified", because a cloud session signs them with its own key. Push right after committing: the session's check at the end of a turn looks at commits not pushed yet, and would ask to put "Claude" back.
 
 ## The app
 
