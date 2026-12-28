@@ -143,9 +143,9 @@ test('a stop with no place takes the game\'s place when it comes (an objective, 
   assert.deepEqual(out.t881, [1440, 45, 55]);
   assert.deepEqual(out.o850, [90, 20], 'read again: the game\'s new place (QuestieDB has none for its work)');
   assert.equal(out.trigger, 'placed');
-  // (Kolkar Leaders' work is 2,000 yd east of the Crossroads now: the
-  // delivery at the Crossroads first, then the trip east and back to Thork.)
-  assert.equal(out.after, 'turnin:t881,turnin:t6571,pickup:p100,turnin:t100,objective:o880,turnin:t880,fly:1>2,pickup:p851,turnin:t851,objective:o850,turnin:t850',
+  // (The order in use, the two put where they cost least: 29.7 minutes; the
+  // local order from here, Splintertree before Hidden Errand, takes 32.1.)
+  assert.equal(out.after, 'turnin:t881,objective:o880,turnin:t880,turnin:t6571,pickup:p100,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851',
     'Hidden Errand worked where it is, before the flight; no flight back for its hand-in');
   assert.equal(out.stopsAfter.unplaced, 0);
   assert.equal(out.stopsAfter.unplacedStops, undefined);

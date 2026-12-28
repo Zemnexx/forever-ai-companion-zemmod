@@ -4,8 +4,9 @@
 // follows the plan by the game's own events, but not always: a step passed
 // over, a quest skipped, dropped, or picked up that the plan didn't have, a
 // ride elsewhere. Then plan again. Whatever comes, no plan is wrong by the
-// tests' own check (route-game.js, SANITY) and nothing fails. The seeds are
-// fixed: the same worlds each time.
+// tests' own check (route-game.js, SANITY), sorting one again on the spot
+// makes it no worse, and nothing fails. The seeds are fixed: the same worlds
+// each time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -68,11 +69,9 @@ const PLAY = `
     SANITY.off.timed = nil
     for _, x in ipairs(SANITY_TAKE()) do found[#found + 1] = tag .. ": " .. x end
   end
-  -- A plan: that no hand-in is passed by, its work done, for a later visit
-  -- (its taker within 50 yd, so a detour there is within BESIDE_ALLOW).
-  local function plan(tag)
-    local r = PLAN(false)
-    look(tag, r)
+  -- That no hand-in is passed by, its work done, for a later visit (its
+  -- taker within 50 yd, so a detour there is within BESIDE_ALLOW).
+  local function passed(tag, r)
     local seq = r and R.StopsOf({ steps = r.steps, r = r }) or {}
     for j, s in ipairs(seq) do
       local from, beside = 1, nil
@@ -86,6 +85,26 @@ const PLAY = `
         end
       end
     end
+  end
+  local function takes(r)
+    local ctx = R.TimeContext(r.flights, r.speed, r.hearth, r.crossings or {}, r.speedRaw)
+    return #R.StopsOf({ steps = r.steps, r = r }), (R.OrderMinutes(r.steps, r, ctx, nil, R.Here()))
+  end
+  -- A plan; and sorted again on the spot, no worse than it is: all its
+  -- stops, about its minutes (its crossings: route-game.js). Then it goes on
+  -- as it was.
+  local function plan(tag)
+    local r = PLAN(false)
+    look(tag, r)
+    passed(tag, r)
+    if not r then return end
+    local saved, n, m = SERIALIZE(r), takes(r)
+    R:Resort("manual")
+    local again, n2, m2 = tag .. ", sorted again", takes(r)
+    look(again, r)
+    passed(again, r)
+    if n2 < n or m2 > m + R.RESORT_KEEP then found[#found + 1] = string.format("%s: %d stops in %.1f min, %d in %.1f before", again, n2, m2, n, m) end
+    ns.Core:CharData().route = load("return " .. saved)()
   end
   local function inlog(q) for _, e in ipairs(LOG) do if e.id == q then return e end end end
   local function earn(xp)
@@ -178,7 +197,7 @@ const run = (seed, low, turns = 1) => JSON.parse(runLua(`SEED, LOW, TURNS = ${se
   + BOOT + 'REAL_RULES()\n' + PLAY, {}, ROUTE_FILES, ROUTE_PRELUDE));
 
 // (Each plays two plans and what lies between: about 2 seconds.)
-for (const [low, seeds] of [[true, [28, 36, 37]], [false, [21, 33, 60]]]) {
+for (const [low, seeds] of [[true, [28, 36, 37, 189]], [false, [21, 33, 60, 225]]]) {
   test(`random situations ${low ? 'below' : 'above'} level 20: no plan is wrong, whatever the character does`, () => {
     for (const seed of seeds) {
       const out = run(seed, low);

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.36.0 (addon 1.43.0)
+
+### Fixed: sorting the route again could make it longer
+
+When a step is done out of order, or a quest is picked up, skipped or dropped, the route sorts the steps still to do around the character. It always took the nearest stop next, which could undo the better order of the plan: up to 8 minutes longer, a third trip over the sea, or a quest lost because the way needed more steps than a route holds.
+
+- **Two orders are weighed,** both from where the character stands: the one in use, with new quests put in where they cost least, and the one that takes the nearest stop next. The one in use stays unless the other keeps more quests, crosses the sea less often when it is more than twice, or is over a minute quicker. When you clearly go somewhere else, the nearest stop next is still the rule.
+- On the stand-in, 252 plans sorted again on the spot: 29 came out over half a minute longer before, by up to 8 minutes. Now one does, by 4 minutes: a quest whose time limit already runs still goes first, to be safe.
+- 3,284 more random plans: no error, no quest nobody offers yet, none over three hours, and none over the sea a third time.
+- Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.42.0)
 
 ### Fixed: a full plan left out the quests beside the character for a trip overseas

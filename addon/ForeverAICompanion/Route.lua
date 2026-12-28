@@ -179,6 +179,7 @@ Route.ELSEWHERE_HOLD = 6      -- seconds the other stop must stay much nearer
 Route.ELSEWHERE_RATIO = 0.5   -- ...at most this share of the current step's distance
 Route.ELSEWHERE_GAP = 300     -- ...and at least this many yards nearer
 Route.RESORT_GAP = 30         -- seconds: at most one "gone elsewhere" re-sort in this long
+Route.RESORT_KEEP = 1         -- minutes: the order in use stays when the new one from here saves no more than this
 Route.NOTE_SECONDS = 5        -- how long the tracker says it re-sorted
 
 local HEARTHSTONE = 6948
@@ -9270,12 +9271,12 @@ end
 -- with no stop of its zone left) after every block. MAX_STEPS at most,
 -- whole quests (as stepsFor). Returns the steps. opts: { hearth
 -- (Route.Hearth: it may make a crossing, once), crossings, hearthUsed
--- (already used in this route), speed }.
+-- (already used in this route), speed; or ctx, a Route.TimeContext of those }.
 local ORDER_FAR, ORDER_UNPLACED = 1e5, 1e6 -- minutes, for the order only: across the sea, no place
 function Route.LocalOrder(stops, start, flights, opts)
   opts = opts or {}
   stops = Route.WithOpeners(stops)
-  local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings, opts.speedRaw)
+  local ctx = opts.ctx or Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings, opts.speedRaw)
   local state = { hearthUsed = opts.hearthUsed or false }
   local prereq = prerequisites(stops, true)
   local left, done, steps, seq = {}, {}, {}, {}
@@ -9411,6 +9412,121 @@ function Route.LocalOrder(stops, start, flights, opts)
   return steps
 end
 
+-- A re-sort's two orders (Route:Resort) ------------------------------------------------
+-- The order in use may be the better one: a new plan's is chosen among
+-- several (Route:NewPlan), the AI's has its reasons, and the local order from
+-- here goes block by block. So a re-sort weighs both over the same stops,
+-- from where the character stands: the one in use stays unless the new one
+-- keeps more stops, crosses the sea less often when it is too often
+-- (CROSS_MAX), or is more than RESORT_KEEP minutes quicker. (Not when the
+-- player went elsewhere: the new one is the rule there, but for stops lost
+-- or too many crossings.)
+
+-- The steps of the order in use from `start`: the stops still to do
+-- (`stops`) as they stand, those no order has placed yet (joined[stop id],
+-- the steps' st.joined: added since, to do again, or with a place only now)
+-- where each adds the least (Route.PlaceIn), then made better as a new
+-- plan's is (Route.Beside, Route.Relocate, Route.HandInsUp): of the AI's
+-- order only a clear return (RELOCATE_AI), and with the player's notes only
+-- the first (the order may be theirs).
+function Route.InUse(r, stops, joined, start, flights, ctx, hearthUsed)
+  local prereq, seq, new = prerequisites(stops, true), {}, {}
+  for _, s in ipairs(stops) do table.insert(joined[s.id] and new or seq, s) end
+  seq = Route.TailLast(seq)
+  table.sort(new, Route.ByKind)
+  for _, s in ipairs(new) do table.insert(seq, Route.PlaceIn(seq, s, start, ctx, prereq) or #seq + 1, s) end
+  seq = (Route.Beside(Route.WaitBehind(seq), start, ctx))
+  if r.notes then return stepsFor(seq, start, flights, ctx, hearthUsed) end
+  seq = (Route.Relocate(seq, start, ctx, nil, r.source == "ai" and Route.RELOCATE_AI or nil))
+  return Route.HandInsUp(stepsFor(seq, start, flights, ctx, hearthUsed), r, start, flights, ctx, hearthUsed)
+end
+
+-- Does the order in use (`use`, steps) stay rather than the new one (`new`),
+-- both from `start`? elsewhere: the player went elsewhere (above).
+function Route.KeepsInUse(use, new, r, start, ctx, elsewhere)
+  local function look(steps)
+    local seq = Route.StopsOf({ steps = steps, r = r })
+    return #seq, math.max(Route.CrossingsOf(seq, start), Route.CROSS_MAX), (Route.OrderMinutes(steps, r, ctx, nil, start))
+  end
+  local n, sea, minutes = look(use)
+  local newN, newSea, newMinutes = look(new)
+  if n ~= newN then return n > newN end
+  if sea ~= newSea then return sea < newSea end
+  return not elsewhere and minutes <= newMinutes + Route.RESORT_KEEP
+end
+
+-- The place in the order `seq` (from `start`) where stop s, not in it yet,
+-- adds the least travel: after what it needs (and a hand-in inside the
+-- instance the character is in), before what needs it, not before its
+-- level, before the tail unless what it needs is there, and only where the
+-- timed quests keep their time; a timed quest's own work and hand-in right
+-- behind what they need. nil when there is none. prereq: prerequisites()
+-- of all of them.
+function Route.PlaceIn(seq, s, start, ctx, prereq)
+  local need = {}
+  for _, id in ipairs(prereq(s)) do need[id] = true end
+  local lo, hi = 1, #seq + 1
+  for i, o in ipairs(seq) do
+    if need[o.id] or o.inside then lo = math.max(lo, i + 1) end
+    for _, id in ipairs(prereq(o)) do if id == s.id and i < hi then hi = i end end
+  end
+  if s.atLevel then lo = math.max(lo, Route.GateAt(seq, s) or math.huge) end
+  if placed(s) and lo <= Route.TailAt(seq) then hi = math.min(hi, Route.TailAt(seq)) end
+  if lo > hi then return nil end
+  if Route.Ticking(s) then hi = lo end
+  local bestK, bestD, spare = hi, nil, Route.TimeSpare(seq, ctx)
+  for k = lo, placed(s) and hi or 0 do
+    local prev, nxt = k > 1 and seq[k - 1] or start, seq[k]
+    local d = legMinutes(ctx, prev, s)
+    if nxt then d = d + legMinutes(ctx, s, nxt) - legMinutes(ctx, prev, nxt) end
+    if (not bestD or d < bestD - 1e-9) and not (spare and d + (num(s.minutes) or 0) > spare[k]) then bestK, bestD = k, d end
+  end
+  return bestK
+end
+
+-- The order to put stops in one after the other (Route.PlaceIn): pick-ups, then work, then hand-ins.
+function Route.ByKind(a, b)
+  if KIND_RANK[a.kind] ~= KIND_RANK[b.kind] then return (KIND_RANK[a.kind] or 9) < (KIND_RANK[b.kind] or 9) end
+  return a.id < b.id
+end
+
+-- The order `seq` with its tail last (Route.TailAt): the stops with no place
+-- and what needs them (one for a level still to come too, when it stands
+-- behind them) after all others, each part as it stands.
+function Route.TailLast(seq)
+  local prereq, late, out, tail = prerequisites(seq, true), {}, {}, {}
+  for _, s in ipairs(seq) do
+    local l = not (placed(s) or s.inside) or (s.atLevel ~= nil and #tail > 0)
+    for _, id in ipairs(prereq(s)) do if late[id] then l = true end end
+    late[s.id] = l
+    table.insert(l and tail or out, s)
+  end
+  for _, s in ipairs(tail) do out[#out + 1] = s end
+  return out
+end
+
+-- The order `seq` with the hand-ins that wait for their task (s.waitTask) no
+-- sooner than behind the current block: the first stop that doesn't wait and
+-- those of its block right behind it (Route:CheckLog's rule).
+function Route.WaitBehind(seq)
+  local first, waits, out = nil, {}, {}
+  local function flush()
+    for _, w in ipairs(waits or {}) do out[#out + 1] = w end
+    waits = nil
+  end
+  for _, s in ipairs(seq) do
+    if waits and s.waitTask then
+      waits[#waits + 1] = s
+    else
+      if waits and first and not (num(first.block) and s.block == first.block) then flush() end
+      first = first or s
+      out[#out + 1] = s
+    end
+  end
+  flush()
+  return out
+end
+
 -- The last plan's order, for a plan that keeps it (the character still on
 -- its way): the stops of `stops` in the order of the last plan's steps still
 -- to do (oldSteps), each new stop put in where it adds the least travel,
@@ -9435,36 +9551,12 @@ function Route.KeptOrder(stops, oldSteps, start, flights, opts)
   if #seq == 0 then return nil end
   local new = {}
   for _, s in ipairs(stops) do if not inSeq[s.id] then new[#new + 1] = s end end
-  table.sort(new, function(a, b)
-    if KIND_RANK[a.kind] ~= KIND_RANK[b.kind] then return (KIND_RANK[a.kind] or 9) < (KIND_RANK[b.kind] or 9) end
-    return a.id < b.id
-  end)
+  table.sort(new, Route.ByKind)
   local ctx = Route.TimeContext(flights, opts.speed, not opts.hearthUsed and opts.hearth or nil, opts.crossings, opts.speedRaw)
   for _, s in ipairs(new) do
-    local need = {}
-    for _, id in ipairs(prereq(s)) do need[id] = true end
-    local lo, hi = 1, #seq + 1
-    for i, o in ipairs(seq) do
-      if need[o.id] then lo = math.max(lo, i + 1) end
-      for _, id in ipairs(prereq(o)) do if id == s.id and i < hi then hi = i end end
-    end
-    if s.atLevel then lo = math.max(lo, Route.GateAt(seq, s) or math.huge) end
-    -- (Before the tail, unless what it needs is there.)
-    if placed(s) and lo <= Route.TailAt(seq) then hi = math.min(hi, Route.TailAt(seq)) end
-    if lo > hi then return nil end
-    -- (A timed quest's work and hand-in right behind it.)
-    if Route.Ticking(s) then hi = lo end
-    local bestK, bestD, spare = hi, nil, Route.TimeSpare(seq, ctx)
-    if placed(s) then
-      for k = lo, hi do
-        local prev = k > 1 and seq[k - 1] or start
-        local nxt = seq[k]
-        local d = legMinutes(ctx, prev, s)
-        if nxt then d = d + legMinutes(ctx, s, nxt) - legMinutes(ctx, prev, nxt) end
-        if (not bestD or d < bestD - 1e-9) and not (spare and d + (num(s.minutes) or 0) > spare[k]) then bestK, bestD = k, d end
-      end
-    end
-    table.insert(seq, bestK, s)
+    local k = Route.PlaceIn(seq, s, start, ctx, prereq)
+    if not k then return nil end
+    table.insert(seq, k, s)
   end
   -- Does an order hold: each stop after what it needs, after one with no
   -- place only what needs it, and the sea crossed CROSS_MAX times at most
@@ -12860,7 +12952,7 @@ function Route:CheckLog(r, log, tell)
       changed = true
     elseif q and not q.complete and not q.failed and st.state == "done" and st.kind == "objective" and not turnedIn[s.q]
       and Route.TaskLeft(s.q, q) then
-      st.state, st.doneAt, st.doneAct, st.doneIdle = nil, nil, nil, nil
+      st.state, st.doneAt, st.doneAct, st.doneIdle, st.joined = nil, nil, nil, nil, true
       Route.LogStep(r, s, "open again: the log says not complete, a task left")
       changed = true
     elseif q and q.complete and not q.failed and st.state == "gone" and st.kind == "turnin" and not turnedIn[s.q] then
@@ -12869,7 +12961,7 @@ function Route:CheckLog(r, log, tell)
       for _, x in ipairs(r.steps) do if x ~= st and x.stop == st.stop and x.state ~= "gone" then other = true end end
       if not other then
         Route.LogStep(r, s, "to do again: complete in the log (was gone:" .. tostring(st.goneWhy or "?") .. ")")
-        st.state, st.goneWhy, st.goneAt, st.goneRel = nil, nil, nil, nil
+        st.state, st.goneWhy, st.goneAt, st.goneRel, st.joined = nil, nil, nil, nil, true
         Route.Say(string.format(L.ROUTE_HANDIN_BACK, tostring(s.title or ("#" .. s.q))))
         changed = true
       end
@@ -14044,7 +14136,7 @@ function Route:AddLooked(r, rows)
     if list and n + #list <= self.MAX_STOPS then
       for _, x in ipairs(list) do
         r.stops[x.id] = x
-        r.steps[#r.steps + 1] = { kind = x.kind, stop = x.id, added = true, looked = x.kind == "pickup" or nil }
+        r.steps[#r.steps + 1] = { kind = x.kind, stop = x.id, added = true, joined = true, looked = x.kind == "pickup" or nil }
       end
       -- (Its need, as the plan keeps one: the steer, the AI's request.)
       if need then
@@ -14128,13 +14220,14 @@ end
 
 -- Re-sorting around the character -------------------------------------------------------
 -- With the option on (the default), the steps still to do are ordered again
--- from where the character stands, by the local planner's rules, when there
--- is a real reason:
+-- from where the character stands when there is a real reason:
 --   - a quest step was done ahead of the current one ("out of order");
 --   - a quest the route did not have was picked up and its stops joined the
 --     route ("picked up"), or a quest of the route was abandoned;
 --   - the player went elsewhere ("elsewhere", Route:CheckElsewhere).
--- Never on a step done in order, nor on a zone change by itself. Done,
+-- Never on a step done in order, nor on a zone change by itself. The order
+-- is the better of two from here: the one in use (Route.InUse) and the
+-- local planner's (Route.LocalOrder); Route.KeepsInUse says which. Done,
 -- skipped and gone steps keep their state and their order, ahead of the
 -- rest; the moving steps still to do (travel, fly, hearthstone) are dropped
 -- and worked out again. An AI plan keeps each step's reason; its "how to get
@@ -14164,7 +14257,7 @@ function Route:Resort(trigger, beside)
   if not r or not self:Option("resort") then return false end
   Route.Refresh(r)
   local history, stops, old, oldPrev, steeredOut = {}, {}, {}, {}, {}
-  local before = {}
+  local before, joined = {}, {}
   local hearthUsed = false
   -- (The steering: a quest not in the plan's log leaves whole when any of
   -- its places is out, Route.SteerQuest; one of the plan's log stop by stop.)
@@ -14187,7 +14280,7 @@ function Route:Resort(trigger, beside)
       steeredOut[st.stop] = true
     elseif st.stop and r.stops[st.stop] then
       stops[#stops + 1] = r.stops[st.stop]
-      old[st.stop] = st
+      old[st.stop], joined[st.stop] = st, st.joined
       before[#before + 1] = key
     elseif not st.stop then
       old[key] = old[key] or st
@@ -14199,6 +14292,30 @@ function Route:Resort(trigger, beside)
   local flights = {}
   for _, f in pairs(r.flights or {}) do flights[#flights + 1] = f end
   table.sort(flights, function(a, b) return a.id < b.id end)
+  -- (The hearthstone as it is now, r.hearth: it may make a crossing, once in a route.)
+  local here = Route.Here()
+  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {}, r.speedRaw)
+  -- The order in use first (Route.InUse). What an order leaves on the stops
+  -- (the block, a wait for a level, one moved up beside the character) and
+  -- the plan's areas goes with it: put back for the one used.
+  local function marks()
+    local m = { stops = {}, seeds = {} }
+    for _, s in ipairs(stops) do m.stops[s] = { block = s.block, waitLevel = s.waitLevel, beside = s.beside } end
+    for i, e in ipairs(type(r.seeds) == "table" and r.seeds or {}) do m.seeds[i] = type(e) == "table" and e.block or false end
+    return m
+  end
+  local function put(m)
+    for s, was in pairs(m.stops) do s.block, s.waitLevel, s.beside = was.block, was.waitLevel, was.beside end
+    for i, block in ipairs(m.seeds) do if block then r.seeds[i].block = block end end
+  end
+  local use, useMarks
+  if not beside then
+    local was = marks()
+    use = Route.InUse(r, stops, joined, here, flights, ctx, hearthUsed)
+    useMarks = marks()
+    put(was)
+  end
+  -- Then the new one, block by block.
   -- The blocks (the plan's areas, in its order) stay. A later zone the
   -- character has gone to becomes the current block: its stops that can be
   -- done now (what they need done) and those that wait only on them; inside
@@ -14211,7 +14328,6 @@ function Route:Resort(trigger, beside)
   -- (r.seeds) go with their block.
   -- (A hand-in waiting for its task, Route:CheckLog, takes no part: it
   -- stays a half block after the current one.)
-  local here = Route.Here()
   local prereq = prerequisites(stops, true)
   local function moveSeeds(test, to)
     for _, e in ipairs(type(r.seeds) == "table" and r.seeds or {}) do
@@ -14256,12 +14372,13 @@ function Route:Resort(trigger, beside)
   local lowest
   for _, st in ipairs(stops) do if st.block and not st.waitTask and (not lowest or st.block < lowest) then lowest = st.block end end
   for _, st in ipairs(stops) do if st.waitTask then st.block = lowest and lowest + 0.5 or nil end end
-  -- (The hearthstone as it is now, r.hearth: it may make a crossing, once in a route.)
-  local ctx = Route.TimeContext(flights, r.speed, not hearthUsed and r.hearth or nil, r.crossings or {}, r.speedRaw)
   local order = beside and stepsFor((Route.Beside(stops, here, ctx)), here, flights, ctx, hearthUsed)
-    or Route.LocalOrder(stops, here, flights, { hearth = r.hearth, hearthUsed = hearthUsed,
-    crossings = r.crossings or {}, speed = r.speed, speedRaw = r.speedRaw })
+    or Route.LocalOrder(stops, here, flights, { ctx = ctx, hearthUsed = hearthUsed })
   order = Route.HandInsUp(order, r, here, flights, ctx, hearthUsed)
+  if use and Route.KeepsInUse(use, order, r, here, ctx, trigger == "elsewhere") then
+    order = use
+    put(useMarks)
+  end
   local steps = {}
   for _, st in ipairs(history) do steps[#steps + 1] = st end
   local after = {}
@@ -14278,6 +14395,7 @@ function Route:Resort(trigger, beside)
     end
     local prev = #steps > 0 and stepKey(steps[#steps]) or ""
     if st.how and oldPrev[key] ~= prev then st.how = nil end
+    if not beside then st.joined = nil end
     steps[#steps + 1] = st
     after[#after + 1] = key
   end
@@ -14640,7 +14758,7 @@ function Route:AddQuest(r, q)
   Route.MarkTimed(new)
   for _, s in ipairs(new) do
     r.stops[s.id] = s
-    r.steps[#r.steps + 1] = { kind = s.kind, stop = s.id, added = true }
+    r.steps[#r.steps + 1] = { kind = s.kind, stop = s.id, added = true, joined = true }
   end
   -- (Its need, as the plan keeps one: the steer, the AI's request.)
   if need then
@@ -14651,7 +14769,10 @@ function Route:AddQuest(r, q)
   -- (A hand-in that waited for its task, Route:CheckLog, goes with the
   -- objective now; each stop's block by its own place: Route.BlockQuest.)
   local ts = r.stops["t" .. q.id]
-  if ts and ts.waitTask and r.stops["o" .. q.id] then ts.waitTask, ts.blockWas = nil, nil end
+  if ts and ts.waitTask and r.stops["o" .. q.id] then
+    ts.waitTask, ts.blockWas = nil, nil
+    for _, st in ipairs(r.steps) do if st.stop == ts.id and not st.state then st.joined = true end end
+  end
   Route.BlockQuest(r, q.id)
   return true
 end
@@ -14754,6 +14875,11 @@ function Route:PlaceFromGame(r, log)
       -- (Its quest's area in the plan's order was chosen without that place:
       -- each of its stops takes the block of its own place now, Route.BlockQuest.)
       Route.BlockQuest(r, s.q, nil, had and { [s.id] = wasZone or "" } or nil)
+      -- (With none it stood at the end, its hand-in with it: Route.InUse.)
+      for _, st in ipairs(not had and r.steps or {}) do
+        local o = not st.state and st.stop and r.stops[st.stop]
+        if o and o.q == s.q and o.kind ~= "pickup" then st.joined = true end
+      end
       Route.LogStep(r, s, string.format("placed again by the game (%s > %s, block %s > %s)", had and tostring(wasZone or "?") or "no place",
         tostring(s.zone or "?"), tostring(wasBlock or "-"), tostring(s.block or "-")))
       notePlaced(r, string.format("%s %s (%s)%s", s.id, tostring(s.title), tostring(s.zone or "?"), had and " moved" or ""))
