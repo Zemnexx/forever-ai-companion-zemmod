@@ -113,6 +113,38 @@ test('the work: kills per item by the rates of the creatures there, by their spa
   assert.equal(out[4].k, 44);
 });
 
+test('the mix: creatures that drop it over three times less often than the one that gives the most there are left out; a rare creature is not the measure', () => {
+  // Each: { rate, spawn points in Ashenvale, rare }, and the kills per item, lowest and highest rate it makes.
+  const items = {
+    // Raptor Heads: 85 and 59% from those they are for, 6 and 2% from kills off the quest.
+    heads: [[[85, 30], [59, 10], [6, 40], [2, 20]], [40 / 31.4, 59, 85]],
+    third: [[[90, 10], [30, 10]], [100 / 60, 30, 90]],
+    underThird: [[[90, 10], [29.9, 10]], [100 / 90, 90, 90]],
+    // The most by spawn points x rate, not the best rate.
+    common: [[[100, 1], [20, 30]], [31 / 7, 20, 100]],
+    rare: [[[100, 1, true], [3, 30]], [31 / 1.9, 3, 100]],
+    onlyRare: [[[10, 1, true], [90, 1, true]], [100 / 90, 90, 90]],
+    first: [[[2, 40], [80, 10]], [1.25, 80, 80]],
+  };
+  const list = Object.entries(items);
+  const out = json(`
+    local rates = {}
+    ${list.map(([, [from]], i) => `
+      ITEMS[${81000 + i}] = { name = "Trophy ${i}", npcDrops = {} } rates[${81000 + i}] = {}
+      ${from.map(([rate, points, rare], k) => { const npc = 71000 + i * 10 + k; return `
+        DROPPER(${npc}, ${points}) NPCS[${npc}].rank = ${rare ? 4 : 0} rates[${81000 + i}][${npc}] = ${rate}
+        table.insert(ITEMS[${81000 + i}].npcDrops, ${npc})`; }).join('')}
+      QUEST(${4100 + i}, "Trophies ${i}", { nil, nil, { { ${81000 + i} } } }, "Bring 10 Trophy ${i}.")`).join('')}
+    SUPPORT.QuestieItemDropCorrections.Era = rates
+    local a = {}
+    for i = 0, ${list.length - 1} do
+      local d = ns.QuestHelp:Needs({ 4100 + i })[4100 + i].targets[1].drop
+      a[#a + 1] = { d.kills, d.lo, d.hi }
+    end
+    RESULT = ns.Json.Encode(a)`, {}, `${TABLES}${WORLD}`);
+  list.forEach(([name, [, want]], i) => want.forEach((v, k) => assert.ok(Math.abs(out[i][k] - v) < 0.006, `${name}: ${out[i]} is not ${want}`)));
+});
+
 test('the plan: an item that seldom drops is left out and says why; one that often drops goes in, with its kills in the details', () => {
   const run = (locale) => json(`
     local r = PLAN(true)

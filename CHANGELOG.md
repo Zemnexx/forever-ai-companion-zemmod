@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.36.0 (addon 1.46.0)
+
+### Fixed: an accepted quest that stayed off the route
+
+Right after a hand-in the giver's window can still show its old list, without the quest that hand-in opens. The route took that for "not offered" and dropped the quest, and when the character then accepted it, its steps stayed gone. Seen on 2026-12-28 with Securing the Lines, right after Winds in the Desert.
+
+- **A window no longer judges a quest that a hand-in opened less than 10 seconds ago.**
+- **A quest offered after all comes back.** The giver's list, the quest's own window or the quest in your log ends the record that it is not offered, and its steps return, with the follow-ups that went with them. The same goes for a quest you abandon and pick up again, one skipped along with its opener that you then accept, and one the AI had left out. What you skipped yourself or steered the route away from stays out.
+- A route saved by an older version puts itself right after `/reload`.
+
+### Changed: errands in a city, and what is here comes first
+
+A level 12 orc in Orgrimmar got a plan that left for the Barrens past quests in the city. Some were over the level limit though there is nothing to fight in them, for others the plan had no room.
+
+- **An errand inside one city, with nothing to fight, only needs the level the game asks for.** The option "Hardest quests in the route" doesn't hold it back.
+- **What is here comes before what the plan ends with.** A choice wholly in the zone you stand in that is worth its time but has no room takes the place of the plan's last quests: three choices at most, and only while the plan loses no more than 5% of its XP an hour.
+- When a quest is left out only because it waits for a level, the reason names it: "level limit (+3, limit +2): from level 13".
+- On the stand-in the orc's plan now does Yelmak's Medley and Whuut's the Rush in Orgrimmar and takes Journey to the Crossroads along to the Barrens. Over 324 longer runs, plan after plan, taking what is here first neither gained nor cost experience.
+
+### Fixed: how much a quest takes
+
+The estimate for a quest you have not picked up yet comes from its text and from the drop rates in Questie's data.
+
+- **One tusk, head or letter counts as one.** When the text gave no number the route often reckoned with eight: Kreenig Snarlsnout's tusk was eight kills of the same creature.
+- **A creature that hardly drops the item no longer counts.** With one that gives it over three times less often than the best, the average came out too high: 28 raptors for 12 heads, now 20.
+- 234 of the 5,351 counts change. Six of them, in quests of levels 47 to 58 (four in dungeons, two that are handed in one piece at a time), are now off instead of right.
+
+### Tested
+
+126 random runs with 3,780 plans and 1,938 quest givers' windows: no error, no quest nobody offers yet and none over three hours. In one run a re-sort kept three trips over the sea that the order already had; 1.45.0 does the same there. Planning takes about a tenth longer. Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.45.0)
 
 ### Fixed: finished quests in the log kept good quests out of the plan

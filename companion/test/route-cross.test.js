@@ -369,11 +369,12 @@ test('the request with both continents stays small; the answer\'s room, the time
   assert.equal(out.crossings.length, 6);
   assert.match(out.crossings[1], /^boat-ratchet-bootybay boat: Ratchet The Barrens \(63\.7, 38\.6\) -> Booty Bay Stranglethorn Vale \(25\.9, 73\.1\)$/);
   // The request: the system prompt and the message, about 4 characters a
-  // token. (About 40,100 since the plan takes the Barrens' best quests
-  // together before it crosses, Route.BATCH_MAX: their stops say more.)
+  // token. (About 41,200 since the plan takes the Barrens' best quests
+  // together before it crosses, Route.BATCH_MAX, and two more there before the
+  // last ones over the sea, Route.HERE_FIRST: their stops say more.)
   const message = buildRouteMessage(out.payload, { name: 'Thrall', level: 48 });
   const chars = message.length + buildRouteSystem('en').length;
-  assert.ok(chars < 41000, `${chars} characters`);
+  assert.ok(chars < 41500, `${chars} characters`);
   // (The check's limits go to the app, not to the AI.)
   assert.equal(typeof out.payload.check, 'object');
   assert.doesNotMatch(message, /"check"/);

@@ -508,7 +508,10 @@ export const JOBS = `
 //            minute than what it could replace, and the whole plan better for it
 //   left     left out with room for it, though worth KEEP_MARGIN more per
 //            minute than the plan, its stops put where they cost least
-// The last two are worked out here on the plan's own order, by its own time
+//   log      after any change of the quest log: a quest in it, not failed,
+//            whose kind and the steering allow it, with its work gone from the
+//            route (its steps all gone, skipped along with its opener's, or none)
+// The two before that are worked out here on the plan's own order, by its own time
 // model: the other plan is built (the weakest quests out with what only they
 // open, a group's work done again without them) and weighed whole.
 // A test that makes such a plan on purpose says so: SANITY_OFF("room", ...);
@@ -686,10 +689,12 @@ export const SANITY = `
       end
       local function holds(list) return R.CrossingsOf(list, r.at) <= crossed and not R.GateBroken(list) end
       local _, m1, xp1 = weigh(r, seq, ctx)
-      -- What could go: each quest, and all the plan has in a zone, the weakest first.
+      -- What could go: each quest, and all the plan has in a zone, the weakest first
+      -- (but those that go before what the plan ends with: r.hereFirst).
       local sets
       local function weakest()
         local out, seen, zone = {}, {}, {}
+        for _, q in ipairs(r.hereFirst or {}) do seen[q] = true end
         local function add(gone, key)
           local _, m2, xp2 = weigh(r, without(seq, closure(seq, gone)), ctx)
           out[#out + 1] = { gone = gone, key = key, r = (xp1 - xp2) / math.max(m1 - m2, 0.5) }
@@ -831,6 +836,35 @@ export const SANITY = `
       local out = onResult(self, ...)
       SANITY_CHECK(self:Current(), "the plan after an answer")
       return out
+    end
+    -- (Reasons that being in the log shows wrong; "none": a follow-up the game did not call available. A kind's is no mistake.)
+    local WRONG = { notOffered = true, opener = true, openerOut = true, none = true, level = true, failed = true, abandoned = true }
+    local onLogChanged = R.OnLogChanged
+    function R.OnLogChanged(self, ...)
+      onLogChanged(self, ...)
+      local r = self:Current()
+      if SANITY.off.log or type(r) ~= "table" or type(r.steps) ~= "table" then return end
+      local log, work = R.Log(), {}
+      for _, s in pairs(r.stops) do
+        local q = s.kind ~= "pickup" and log[s.q]
+        if q and not q.failed and not R.HandedIn(s.q, log) then
+          work[s.q] = work[s.q] or { stops = {}, title = s.title, wrong = not (r.planLog and r.planLog[s.q]) and "no step" or nil }
+          table.insert(work[s.q].stops, s)
+        end
+      end
+      for _, st in ipairs(r.steps) do
+        local s = st.stop and r.stops[st.stop]
+        local e = s and s.kind ~= "pickup" and work[s.q]
+        local with = e and st.state == "skipped" and st.skippedWith and r.stops[st.skippedWith]
+        if e and st.state == "gone" then e.wrong = WRONG[st.goneWhy or "none"] and "gone: " .. (st.goneWhy or "none") or nil
+        elseif with and with.q ~= s.q then e.wrong = "skipped with " .. with.id
+        elseif e then e.live = true end
+      end
+      for q, e in pairs(work) do
+        if e.wrong and not e.live and not (r.steer and R.SteerQuest(r.steer, q, e.stops, r.needs and r.needs[q])) then
+          bad("log", "%s %s is in the log, its steps in the route are not (%s)", q, tostring(e.title), e.wrong)
+        end
+      end
     end
   end
 `;

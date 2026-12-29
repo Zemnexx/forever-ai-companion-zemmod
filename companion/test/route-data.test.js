@@ -447,6 +447,70 @@ test('counts: a text with no number means one; "the" or "a" before a name means 
   assert.deepEqual(out.paired, [8, 6]);
 });
 
+test('counts: another target\'s number is not this one\'s; one named on its own is one, one in the plural several; numbers in words, and before what it comes in', () => {
+  const texts = {
+    // [the text, the target's name, whether it is the only one, its count (null: the text doesn't say)]
+    others: ["kill 8 razormane geomancers, 8 razormane defenders, and kreenig snarlsnout. then bring kreenig snarlsnout's tusk to thork.", "Kreenig Snarlsnout's Tusk", false, 1],
+    otherWord: ['kill 4 hillsbrad councilmen. destroy the hillsbrad proclamation.', 'Hillsbrad Proclamation', false, 1],
+    longer: ['slay twilight marauder morna and 5 twilight marauders.', 'Twilight Marauder Morna', false, 1],
+    shorter: ['slay twilight marauder morna and 5 twilight marauders.', 'Twilight Marauder', false, 5],
+    notItsOwn: ['find sentinel shaya and heal her wounds using lesser heal (rank 2).', 'Sentinel Shaya', true, 1],
+    // No number at all: a name of its own in the plural is one, the plural of the name is not.
+    several: ['gather searing collars from the cultists in skull rock.', 'Searing Collar', true, null],
+    theSeveral: ['kill the murlocs at crystal lake.', 'Murloc', true, null],
+    es: ['bring the lost torches back.', 'Lost Torch', true, null],
+    ownPlural: ["find and return crossroads' supply crates to thork.", "Crossroads' Supply Crates", true, 1],
+    unnamed: ['bring a sign of his fate to misha.', "Kron's Amulet", true, 1],
+    bothWays: ['bring a blood shard to mangletooth. collect more blood shards for his blessing.', 'Blood Shard', true, 1],
+    // In words, and before what it comes in.
+    words: ['bring five duskbat pelts and some coarse thread to gretchen dedmar.', 'Duskbat Pelt', false, 5],
+    some: ['bring five duskbat pelts and some coarse thread to gretchen dedmar.', 'Coarse Thread', false, 1],
+    joined: ['bring twenty-four robo-mechanical guts to shoni.', 'Robo-mechanical Guts', true, 24],
+    pieces: ['bring 10 pieces of turtle meat and some soothing spices to chef jessen.', 'Turtle Meat', false, 10],
+    of: ["bring 3 silk cloth and 2 of clara's fresh apples to tyrion.", "Clara's Fresh Apple", false, 2],
+    pair: ['bring a pair of perfect courser antlers to ogtinc.', 'Perfect Courser Antler', true, 2],
+    // The second mention has it.
+    later: ['use the jar on the termites. gather 12 termites for mickey.', 'Termite', true, 12],
+    tooMany: ["use the jar. after you've gathered 100 plagueland termites, return.", 'Plagueland Termites', true, null],
+    // As before: the name's first word, the only target's number, nothing said.
+    first: ['kill 10 gnolls and 3 wolves.', 'Gnoll Poacher', false, 10],
+    first3: ['slay 7 orcs and 3 wolves.', 'Orc Raider', false, null],
+    only: ['kill them until you have 12 of their skulls.', 'Troll Skull', true, 12],
+    unsaid: ['collect 8 bones and the skull.', 'Ancient Relic', false, null],
+    // A name inside a word is no mention of it.
+    inside: ['explore the mine and bring 5 iron bars.', 'Ore', false, null],
+    insideUtf8: ['trae 5 corazón', 'N', false, null],
+    startsUtf8: ['trae 5 flores y la poción.', 'Poci', false, null],
+  };
+  const list = Object.entries(texts);
+  const out = json(`RESULT = ns.Json.Encode({ ${list.map(([, c]) => `ns.QuestHelp.CountIn(${c.slice(0, 3).map((v) => JSON.stringify(v)).join(', ')}) or false`).join(', ')} })`);
+  assert.deepEqual(Object.fromEntries(list.map(([k], i) => [k, out[i] || null])), Object.fromEntries(list.map(([k, c]) => [k, c[3]])));
+});
+
+test('counts: what only one creature or object with one spawn point gives is one when the text doesn\'t say; its number when it does', () => {
+  const out = json(`
+    BEASTS(5441, "Lone Boss", 60, 60, 1) BEASTS(5442, "Pair Boss", 61, 60, 2) BEASTS(5443, "Other Boss", 62, 60, 1)
+    NPCS[5444] = { name = "Two Zones", spawns = { [331] = { { 60, 60 } }, [17] = { { 50, 50 } } } }
+    OBJECTS[5445] = { name = "Lone Chest", spawns = { [331] = { { 60, 61 } } } }
+    OBJECTS[5446] = { name = "Attack Plan", spawns = { [331] = { { 60, 62 } } } }
+    local function item(id, drops, objects) ITEMS[id] = { name = "Trophy " .. id, npcDrops = drops, objectDrops = objects } return { nil, nil, { { id } } } end
+    OFFER(5450, "One", 8001, { objectives = item(5450, { 5441 }) })
+    OFFER(5451, "Two Points", 8001, { objectives = item(5451, { 5442 }) })
+    OFFER(5452, "Two Creatures", 8001, { objectives = item(5452, { 5441, 5443 }) })
+    OFFER(5453, "Two Zones", 8001, { objectives = item(5453, { 5444 }) })
+    OFFER(5454, "Chest", 8001, { objectives = item(5454, nil, { 5445 }) })
+    OFFER(5455, "The Plan", 8001, { objectives = { nil, { { 5446 } } }, objectivesText = { "Destroy the 3 sets of plans." , "Kill 2 guards." } })
+    QUESTS[5455].objectives[1] = { { 5442 } }
+    OFFER(5456, "Its Head", 8001, { objectives = { { { 5441 } } } })
+    OFFER(5457, "Said", 8001, { objectives = item(5457, { 5441 }), objectivesText = { "Bring 5 Trophy 5457." } })
+    NPCS[5447] = { name = "Nobody Knows Where" }
+    OFFER(5458, "One of Two", 8001, { objectives = item(5458, { 5441, 5447 }) })
+    local a = {}
+    for i = 5450, 5458 do local n = ns.QuestHelp:Needs({ i })[i] for _, t in ipairs(n.targets) do a[#a + 1] = t.key .. "=" .. tostring(t.count) end end
+    RESULT = ns.Json.Encode(a)`, {}, CAMP);
+  assert.deepEqual(out, ['i5450=1', 'i5451=nil', 'i5452=nil', 'i5453=nil', 'i5454=1', 'n5442=nil', 'o5446=1', 'n5441=1', 'i5457=5', 'i5458=nil']);
+});
+
 // Givers and hand-ins with no place (C5).
 const PLACES = `
   BEASTS(5501, "Thistle Boar", 55, 56, 20)

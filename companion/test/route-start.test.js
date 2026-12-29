@@ -119,7 +119,7 @@ test('a level 1 orc in the Valley of Trials, limit +1: its quests, their follow-
   assert.equal(en.filed, '7 from areas with no map of their own, 2 of the class; 0 with no giver for this faction placed in a zone');
   assert.deepEqual(en.chains, ['p3065 Simple Tablet after t788 Cutting Teeth (depth 2)', 'p788 Cutting Teeth after t4641 Your Place in the World (depth 1)']);
   assert.deepEqual(en.chainLeft, ['789 Sting of the Scorpid (3) after 788: hard', "4402 Galgar's Cactus Apple Surprise (3) after 788: hard"]);
-  assert.ok(en.nearby.some((l) => /^p790 Sarkoth: level limit \(\+4, limit \+1\)$/.test(l)), en.nearby.join('\n'));
+  assert.ok(en.nearby.some((l) => /^p790 Sarkoth: level limit \(\+4, limit \+1\): from level 4$/.test(l)), en.nearby.join('\n'));
   assert.match(run(1, { LOCALE: 'esES' }).short, /Misiones que tu límite \(\+1\) deja fuera: 2, la más cercana a \+4\. .*pasan de tu límite \(\+1\): 2, la más cercana a \+2\. Planea de nuevo al subir de nivel\.$/);
   // No limit: all of it but what needs level 2 (and Simple Tablet, by its worth in a plan past 45 minutes).
   const any = run(0);
@@ -322,7 +322,7 @@ test('below level 20 the limit is judged at the level the plan brings: quests ab
   const less = run('for _, q in ipairs({ 97279, 789, 4402, 2161 }) do QUESTS[q] = nil end\n');
   assert.ok(!less.ids.includes(790), less.ids.join());
   assert.equal(less.hard, 1);
-  assert.equal(less.why, 'level limit (+4, limit +1)');
+  assert.equal(less.why, 'level limit (+4, limit +1): from level 4');
 });
 
 test('from level 20 on nothing changes: above the limit now is out', () => {

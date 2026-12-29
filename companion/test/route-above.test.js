@@ -111,8 +111,8 @@ test('a quest to pick up above the limit is never picked up, even with its giver
   `);
   assert.deepEqual([out.p, out.o, out.t], [false, false, false], 'its giver 40 yd away and its work 20 yd from Alien Ecology\'s: still not');
   assert.equal(out.hard, 1);
-  assert.equal(out.why, 'level limit (+2, limit +1)');
-  assert.equal(out.nearby, 'p3885 Roll the Bones: level limit (+2, limit +1)');
+  assert.equal(out.why, 'level limit (+2, limit +1): from level 52');
+  assert.equal(out.nearby, 'p3885 Roll the Bones: level limit (+2, limit +1): from level 52');
 });
 
 test('the reasons in both languages; the AI is told what "above" means', () => {

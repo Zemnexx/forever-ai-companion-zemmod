@@ -63,8 +63,8 @@ test('above the limit: quests 3-4 levels above from a giver on the route are nev
   assert.deepEqual(out.payload, ['o500', 't500']);
   assert.equal(out.hard, 3, 'the three within reach of the limit, near or far: too hard');
   assert.match(out.left, /3 too hard for now/);
-  assert.deepEqual(out.nearby, ['p600 Long Walks on the Beach: level limit (+3, limit +2)', 'p601 Up the Hill: level limit (+4, limit +2)',
-    'p602 Far Errand: level limit (+3, limit +2)']);
+  assert.deepEqual(out.nearby, ['p600 Long Walks on the Beach: level limit (+3, limit +2): from level 48', 'p601 Up the Hill: level limit (+4, limit +2): from level 49',
+    'p602 Far Errand: level limit (+3, limit +2): from level 48']);
   // Nor in the zone's outlook: the same without these quests.
   const without = run('QUESTS[600], QUESTS[601], QUESTS[602], QUESTS[603] = nil, nil, nil, nil');
   assert.equal(out.quests, without.quests);
@@ -492,7 +492,7 @@ test('nearby left out: each quest near the character a player would expect says 
   const out = run();
   assert.deepEqual(out.nearby, [
     'p604 After Something: rule preQuestSingle: one of: 999 not done',
-    'p606 Ridge Errand: level limit (+3, limit +2)',
+    'p606 Ridge Errand: level limit (+3, limit +2): from level 48',
   ]);
   // With grey quests on, a grey one near the character is offered (in the plan, so not listed either).
   assert.ok(!run('ns.Route:SetOption("grey", true)').nearby.some((l) => /Old Chore/.test(l)));
@@ -535,8 +535,8 @@ test('nearby left out: the pool\'s reasons by level, past its bound, and none kn
     r.pool = { read = 40, kept = 32, beyond = 0 }
     a.none = ns.Route:PoolReason(r, { id = 1 }, 0)
     RESULT = ns.Json.Encode(a)`, {}, CAMP);
-  assert.equal(out.later, 'level limit (+3, limit +2)');
-  assert.equal(out.hard, 'level limit (+5, limit +2)');
+  assert.equal(out.later, 'level limit (+3, limit +2): from level 48');
+  assert.equal(out.hard, 'level limit (+5, limit +2): from level 50');
   assert.equal(out.bound, 'past the pool\'s bound (150 kept, 12 past; nearest the character\'s level first)');
   assert.equal(out.none, 'not in the pool (40 read, 32 kept) nor among the 15 quests read for the zone: no rule known');
 });

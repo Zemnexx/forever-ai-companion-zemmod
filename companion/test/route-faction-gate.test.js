@@ -141,6 +141,49 @@ test('Report to Rageroar not offered at Hostile makes a gate for Timbermaw Hold:
   assert.match(out.lineAfter, /; gates: none$/);
 });
 
+test('offered after all: the gate that refusal made goes with its record; what another record still holds makes it again', () => {
+  const out = json(`
+    local a = {}
+    -- (Another faction's, from another refusal whose record is gone since, is no business of this one.)
+    QUESTS[3890].reputationReward, FNAMES[590] = { { 590, 25 } }, "Dawn's Rivals"
+    REP[590] = -4000
+    LIST(43890, {})
+    ns.Core:CharData().questsNotOffered[3890] = nil
+    LIST(43851, {})
+    a.gated = { GATE().from or false, STATE().furze }
+    LIST(43851, { 3851 })
+    a.offered = { GATE(), STATE().furze }
+    a.rivals = GATE(590).from
+    -- Two refusals, one gate, from the first: with that one taken back, the other makes it.
+    LIST(43851, {}) LIST(43880, {})
+    a.two = GATE().from
+    LIST(43851, { 3851 })
+    a.gone = GATE()
+    a.other = { STATE().furze, GATE().from or false }
+    -- Picked up, with no window seen to offer it: the same.
+    ACCEPT(3880, "Deadwood Errand", 30)
+    a.taken = { GATE(), STATE().furze }
+    -- One an older version kept, though its quest is in the log: no gate of it at the next plan.
+    ns.Core:CharData().questsNotOffered[3880] = { npc = 43880, level = 30, rep = ns.QuestHelp.RepPrint(), at = time() }
+    a.kept = { STATE().furze, GATE() }
+    -- One an NPC seen unfriendly made is not a refusal's: it stays.
+    LOOK2(43851, 3, "Ekkal")
+    a.seen = GATE().via
+    LIST(43851, { 3851 })
+    a.stays = GATE().via or false
+    RESULT = ns.Json.Encode(a)`, {}, WORLD);
+  assert.deepEqual(out.gated, [3851, false]);
+  assert.deepEqual(out.offered, [false, true]);
+  assert.equal(out.two, 3851);
+  assert.equal(out.gone, false);
+  assert.deepEqual(out.other, [false, 3880]);
+  assert.deepEqual(out.taken, [false, true]);
+  assert.deepEqual(out.kept, [true, false]);
+  assert.equal(out.rivals, 3890);
+  assert.equal(out.seen, 'seen');
+  assert.equal(out.stays, 'seen');
+});
+
 test('no gate at Neutral, nor when QuestieDB has no reputationReward for the quest refused (the diagnostics show it has none); a gate from an NPC seen unfriendly twice, 10 minutes apart, that starts such a quest (once: none)', () => {
   const run = (setup) => json(`
     ns.Route.GIVERS_KEPT = 30

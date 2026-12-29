@@ -1221,7 +1221,7 @@ local CHECKS = {
   end },
   { key = "red", run = function(c, explain)
     local level = questLevel(c.Q, c.id)
-    return not (level > 0 and level - c.p.level >= QuestHelp.RED), explain and string.format("red (+%d)", level - c.p.level) or nil
+    return not (level > 0 and level - c.p.level >= QuestHelp.RED) or QuestHelp.CityErrand(c.id), explain and string.format("red (+%d)", level - c.p.level) or nil
   end },
   { key = "race", run = function(c)
     local races = num(get(c.Q, c.id, "requiredRaces")) or 0
@@ -1907,8 +1907,12 @@ if runner then
       end
       return
     end
-    -- A quest just taken: read the log now, so its zone is known at the turn-in.
-    if event == "QUEST_ACCEPTED" then pcall(questLog) end
+    -- A quest just taken: read the log now, so its zone is known at the
+    -- turn-in; and no record says any more that its giver did not offer it.
+    if event == "QUEST_ACCEPTED" then
+      pcall(questLog)
+      pcall(QuestHelp.TidyNotOffered)
+    end
     -- Questie finishes starting after login: its check is used from then on.
     if event == "PLAYER_LOGIN" and type(Questie) == "table" and type(Questie.API) == "table"
       and type(Questie.API.RegisterOnReady) == "function" then
@@ -2112,13 +2116,19 @@ end
 -- show (a reputation, often). Kept per character (questsNotOffered: { [id] =
 -- { npc, level, rep, at } }) and left out of the route until the level or
 -- a standing changes (QuestHelp.RepPrint), or NOT_OFFERED_SECONDS pass:
--- the player can pass the giver again. A quest the window lists drops its
--- record. A quest panel the NPC opens straight away, with no list, is
+-- the player can pass the giver again. Whatever shows the quest offered after
+-- all drops its record: the window's list, its own panel
+-- (QuestHelp:NowOffered), or that it is in the log (QuestHelp.TidyNotOffered).
+-- A quest panel the NPC opens straight away, with no list, is
 -- learned too (QuestHelp:OnWindow), but never one reached from a list. A
 -- giver the character can't talk to, Unfriendly or worse, opens no window:
 -- that is learned from its reaction instead (QuestHelp:NoteReaction).
+-- What a hand-in opened may be missing from the giver's list for a moment:
+-- for OPENED_GRACE seconds no window judges it (QuestHelp.JustOpened), the
+-- next one after that does.
 QuestHelp.NOT_OFFERED_KEPT = 100
 QuestHelp.NOT_OFFERED_SECONDS = 24 * 3600
+QuestHelp.OPENED_GRACE = 10
 
 local function offeredStore(create)
   local data = ns.Core and ns.Core.CharData and ns.Core:CharData()
@@ -2501,13 +2511,25 @@ QuestHelp.WindowGiver = windowGiver
 -- (defined with the gates, below: QuestHelp.FactionGates).
 local formGates
 
+-- Was quest id opened by a hand-in of the last OPENED_GRACE seconds: one of
+-- its prerequisites, or the quest the route has it planned after
+-- (Route.OpenerOf)? db: database().
+function QuestHelp.JustOpened(db, id)
+  local t, R = GetTime and GetTime() or 0, ns.Route
+  local function recent(q) return num(q) ~= nil and justDone[q] ~= nil and t - justDone[q] <= QuestHelp.OPENED_GRACE end
+  for _, key in ipairs({ "preQuestSingle", "preQuestGroup" }) do
+    for _, q in ipairs(list(get(db.quest, id, key))) do if recent(q) then return true end end
+  end
+  return type(R) == "table" and type(R.OpenerOf) == "function" and recent(R.OpenerOf(id)) or false
+end
+
 -- The giver's window lists `offered` ({ [id] = true }): the quests QuestieDB
 -- says it starts (its questStarts, else the current zone's quests it gives)
--- that the route thinks the character can pick up, not grey, and that the
--- window does not list are recorded; those it lists lose any record. A
--- record forms the faction gates it implies at once (formGates): it may be
--- gone by the next plan (any standing crossed, a level-up, a day). The
--- route in use drops the pick-ups it has of those quests at once
+-- that the route thinks the character can pick up, not grey, not opened a
+-- moment ago (QuestHelp.JustOpened), and that the window does not list are
+-- recorded. A record forms the faction gates it implies at once (formGates):
+-- it may be gone by the next plan (any standing crossed, a level-up, a day).
+-- The route in use drops the pick-ups it has of those quests at once
 -- (Route:NotOffered). Returns how many were recorded.
 function QuestHelp:LearnNotOffered(offered)
   local kind, giver = windowGiver()
@@ -2515,7 +2537,6 @@ function QuestHelp:LearnNotOffered(offered)
   if not (kind and db) then return 0 end
   local store = offeredStore(true)
   if not store then return 0 end
-  for q in pairs(offered) do store[q] = nil end
   local p = player(db)
   if not p.completed then return 0 end
   p.ignoreOffered, p.ignoreSkipped, p.keepGrey = true, true, false
@@ -2535,7 +2556,7 @@ function QuestHelp:LearnNotOffered(offered)
   end
   local n, recorded = 0, {}
   for _, q in ipairs(ids) do
-    if not offered[q] and not p.log[q] and not p.completed[q] and available(db, q, p, p.area) then
+    if not offered[q] and not p.log[q] and not p.completed[q] and not QuestHelp.JustOpened(db, q) and available(db, q, p, p.area) then
       if p.repPrint == nil then p.repPrint = QuestHelp.RepPrint() end
       store[q] = { npc = giver, level = p.level, rep = p.repPrint, at = clock() }
       formGates(db, q, giver, nil, store[q].at, "notOffered")
@@ -2558,8 +2579,21 @@ function QuestHelp:LearnNotOffered(offered)
   return n
 end
 
+-- The quests of `offered` ({ [id] = true }: a giver's list, or the panel of
+-- one) can be picked up after all: their records go (ForgetNotOffered), and
+-- the steps of the route in use that were gone for it come back (Route:Offered).
+function QuestHelp:NowOffered(offered)
+  for q in pairs(offered) do QuestHelp.ForgetNotOffered(q) end
+  local R = ns.Route
+  if type(R) == "table" and type(R.Offered) == "function" then
+    local ok, err = pcall(R.Offered, R, offered)
+    if not ok then self.lastError = tostring(err) end
+  end
+end
+
 -- The records still holding, newest first: { { q, npc, at } }, for the diagnostics.
 function QuestHelp.NotOfferedList()
+  QuestHelp.TidyNotOffered()
   local store = offeredStore(false)
   local out = {}
   for q in pairs(store or {}) do
@@ -2574,7 +2608,8 @@ end
 -- nil to read both): the quests it offers or takes back that come round
 -- again are noted (QuestHelp.Repeatable), the levels it shows are kept
 -- (QuestHelp.NoteLevel), so are the tags the game knows for them
--- (QuestHelp.QuestTag), and the quests it does not offer are learned
+-- (QuestHelp.QuestTag), what said that those it offers can't be had goes
+-- (QuestHelp:NowOffered), and the quests it does not offer are learned
 -- (QuestHelp:LearnNotOffered) when the window's list could be read whole.
 -- Returns how many repeatable quests were new.
 function QuestHelp:NoteOffered(event)
@@ -2626,6 +2661,7 @@ function QuestHelp:NoteOffered(event)
     end
     if event == "QUEST_GREETING" then answered = whole end
   end
+  if event then self:NowOffered(offered) end
   if event and answered then self:LearnNotOffered(offered) end
   return added
 end
@@ -2678,10 +2714,18 @@ function QuestHelp:OnWindow(event)
     return
   end
   -- A quest panel. (The one offering a quest shows what it gives and its
-  -- tag: learned, and a pick-up of the route its tag rules out goes.)
+  -- tag: learned, and a pick-up of the route its tag rules out goes. However
+  -- it was reached, its quest is offered: QuestHelp:NowOffered.)
+  local id
+  if GetQuestID then
+    local ok, q = pcall(GetQuestID)
+    id = ok and num(q) or nil
+  end
+  if not id or id <= 0 then id = nil end
   if event == "QUEST_DETAIL" then
     noteWindowXp()
     noteWindowTag()
+    if id then self:NowOffered({ [id] = true }) end
   end
   local guid = windowGuid()
   if not guid then return end
@@ -2692,13 +2736,7 @@ function QuestHelp:OnWindow(event)
     direct = not (guid == self.listGuid and (self.listOpen or within(self.listClosedAt)))
   end
   self.panelGuid, self.panelOpen, self.panelDirect = guid, true, direct
-  if not direct then return end
-  local id
-  if GetQuestID then
-    local ok, q = pcall(GetQuestID)
-    id = ok and num(q) or nil
-  end
-  if not id or id <= 0 then return end
+  if not direct or not id then return end
   return self:LearnNotOffered({ [id] = true })
 end
 
@@ -2957,6 +2995,29 @@ local function gateStore(create)
   return data.factionGates
 end
 
+-- Quest q was offered after all: the record that its giver did not goes,
+-- and the gates that refusal made with it. (One another record still holding
+-- implies forms again from it: QuestHelp.FactionGates.)
+function QuestHelp.ForgetNotOffered(q)
+  local store, gates = offeredStore(false), gateStore(false)
+  if store then store[q] = nil end
+  for f, g in pairs(gates or {}) do
+    if type(g) == "table" and g.from == q and g.via == "notOffered" then gates[f] = nil end
+  end
+end
+
+-- The records of quests in the log or done go: those were offered after all
+-- (picked up with no window seen, shared by another player...). p: player(), or nil.
+function QuestHelp.TidyNotOffered(p)
+  local store = offeredStore(false)
+  if not store or next(store) == nil then return end
+  local log = p and p.log or questLog()
+  local done = p and (p.real or p.completed) or completedSet() or {}
+  local over = {}
+  for q in pairs(store) do if log[q] or done[q] then over[#over + 1] = q end end
+  for _, q in ipairs(over) do QuestHelp.ForgetNotOffered(q) end
+end
+
 -- The gates a refusal of quest `quest` implies (a not-offered record, or
 -- an NPC seen unfriendly that starts it): for each faction it rewards (a
 -- value above 0) while the character stands below Neutral with it (the
@@ -2992,6 +3053,7 @@ end
 -- p.gates), or nil.
 function QuestHelp.FactionGates(p)
   if p and p.gates then return p.gates end
+  QuestHelp.TidyNotOffered(p)
   local out = {}
   local raceId, classId = raceAndClass()
   local store = gateStore(false)
@@ -3757,15 +3819,21 @@ function QuestHelp.DropRate(item, npc)
 end
 
 -- What an item drops at where the route goes for it: of its sources read
--- (t.from: { { spawns, rate, object } }), those with a spawn point in `zone`
--- (none there: all of them), the creatures' rates weighed by their spawn
--- points, since the player kills whatever stands there: { kills (per item),
--- lo, hi (percent) }. nil when no rate is known for any (a source without one
--- is left out of the mix), or when an object there gives it too: then
--- nobody has to kill for it.
+-- (t.from: { { spawns, rate, object, rare } }), those with a spawn point in
+-- `zone` (none there: all of them), the creatures' rates weighed by their
+-- spawn points, since the player kills whatever stands there: { kills (per
+-- item), lo, hi (percent) }. nil when no rate is known for any (a source
+-- without one is left out of the mix), or when an object there gives it too:
+-- then nobody has to kill for it.
+-- Left out as well, the creatures nobody kills for it: those that drop it
+-- over DROP_MIX times less often than the one that gives the most there
+-- (spawn points x rate; a rare creature, seldom there, only when all are).
+-- Wowhead has such numbers from kills off the quest: Raptor Heads, 85 and
+-- 59%, but 6.1, 1.8 and 0.1% too.
+QuestHelp.DROP_MIX = 3
 local function dropMix(t, zone)
   local function mix(area)
-    local n, sum, lo, hi, any, object = 0, 0, nil, nil, false, false
+    local found, best, most, any, object = {}, nil, nil, false, false
     for _, s in ipairs(t.from) do
       local points = 0
       for a, list_ in pairs(type(s.spawns) == "table" and s.spawns or {}) do
@@ -3780,12 +3848,21 @@ local function dropMix(t, zone)
         any = true
         if s.object then object = true
         elseif s.rate then
-          n, sum = n + points, sum + points * s.rate
-          lo, hi = math.min(lo or s.rate, s.rate), math.max(hi or s.rate, s.rate)
+          found[#found + 1] = { n = points, rate = s.rate }
+          local gives = points * s.rate / (s.rare and 1e6 or 1)
+          if not most or gives > most then best, most = s.rate, gives end
         end
       end
     end
-    return any, not object and sum > 0 and { kills = 100 * n / sum, lo = lo, hi = hi } or nil
+    if object or not best then return any end
+    local n, sum, lo, hi = 0, 0, best, best
+    for _, s in ipairs(found) do
+      if s.rate * QuestHelp.DROP_MIX >= best then
+        n, sum = n + s.n, sum + s.n * s.rate
+        lo, hi = math.min(lo, s.rate), math.max(hi, s.rate)
+      end
+    end
+    return any, { kills = 100 * n / sum, lo = lo, hi = hi }
   end
   local any, out = mix(zone)
   if not any and zone then any, out = mix(nil) end
@@ -3803,9 +3880,10 @@ local function itemTarget(db, id, step, home)
     local n = nameOf(s[1], s[3])
     if n then t.viaNames[#t.viaNames + 1] = n end
     local spawns = get(s[1], s[3], "spawns")
-    if addSource(t, spawns, step, home, s[2] == "n" and rareRank(rankOf(db, s[3]))) then t.cut = true end
+    local rare = s[2] == "n" and rareRank(rankOf(db, s[3]))
+    if addSource(t, spawns, step, home, rare) then t.cut = true end
     if s[2] == "n" then levelFrom(t, db, s[3]) end
-    t.from[#t.from + 1] = { spawns = spawns, object = s[2] == "o", rate = s[2] == "n" and QuestHelp.DropRate(id, s[3]) or nil }
+    t.from[#t.from + 1] = { spawns = spawns, object = s[2] == "o", rare = rare, rate = s[2] == "n" and QuestHelp.DropRate(id, s[3]) or nil }
   end
   -- An item QuestieDB knows with no source in the world: no creature or
   -- object drops it, no item holds it, no vendor sells it (Morrowgrain grows
@@ -3935,6 +4013,9 @@ local function spreadOver(targets, zone)
       if name and #(t.zones or {}) < QuestHelp.TARGET_ZONES then t.zones = t.zones or {}; t.zones[#t.zones + 1] = name end
     end
     if total > 0 then t.spawns = here > 0 and here or total end
+    -- (One creature or object with one spawn point gives it: one of it, when
+    -- the text doesn't say. Nobody waits for eight of Kreenig Snarlsnout's tusks.)
+    if not t.count and total == 1 and t.sources == 1 then t.count = 1 end
     -- (Rare only when every source read is, and none was cut off unread.)
     if (t.sources or 0) > 0 and t.rareSources == t.sources and not t.cut then t.rare = true end
     if zone and here == 0 and (total > 0 or t.cut) then
@@ -4067,28 +4148,41 @@ local function questNeeds(db, id, step)
   return need
 end
 
--- The count a quest's objectives text gives for a target: a number of 1 to
--- 99 right before its name (or the name's first word, "10 Gnolls" for
--- "Gnoll Poacher"); 1 when "a", "an" or "the" stands there instead ("the
--- Mithril Casing"; in Spanish "un", "una", "el", "la"); with `only` (the
--- quest's one target), the text's first number; 1 when the text gives no
--- number at all (one of each). nil when it says none for this target.
-QuestHelp.ONE_WORDS = { "a", "an", "the", "un", "una", "el", "la" }
+-- The count (1 to 99) a quest's objectives text (in lower case) gives for a
+-- target, by the first of these it has:
+--   a number right before the target's name ("8 Raptor Heads", "five Duskbat
+--     Pelts"), or before what it comes in ("15 pieces of Silk Cloth", "4 of
+--     Olgra's Adornments");
+--   the name on its own, in the singular ("the Mithril Casing", "and Kreenig
+--     Snarlsnout"): 1, whatever numbers it gives for others;
+--   a number before the name's first word ("10 Gnolls" for "Gnoll Poacher");
+--   with `only` (the quest's one target), its first number;
+--   no number at all: 1 (one of each), but not of a name it has in the
+--     plural ("Gather Searing Collars"): several, nobody knows how many.
+-- nil when it says none for this target.
 function QuestHelp.CountIn(text, name, only)
-  if type(text) ~= "string" or type(name) ~= "string" then return nil end
-  local function plain(s) return (s:lower():gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%0")) end
-  local n = tonumber(text:match("(%d+)%s+" .. plain(name)))
-  if not n then
-    local first = name:match("^(%S+)")
-    if first and #first >= 4 then n = tonumber(text:match("(%d+)%s+" .. plain(first:sub(1, #first - 1)))) end
+  if type(text) ~= "string" or type(name) ~= "string" or name == "" then return nil end
+  name = name:lower()
+  local function number(word) return word and (QuestHelp.NUMBER_WORDS[word] or tonumber(word:match("^%d+$") or "")) end
+  local n, one, several
+  local from, to = text:find(name, 1, true)
+  while from and not n do
+    local before, tail = text:sub(1, from - 1), text:match("^[%a\128-\255]*", to + 1)
+    if not before:find("[%w\128-\255]$") then
+      n = number(before:match("([%w%-]+)%s+$")) or number(before:match("(%w+)%s+of%s+$")) or number(before:match("(%w+)%s+%S+%s+of%s+$"))
+      one, several = one or tail == "", several or tail == "s" or tail == "es"
+    end
+    from, to = text:find(name, to + 1, true)
   end
+  if not n and one then n = 1 end
   if not n then
-    for _, w in ipairs(QuestHelp.ONE_WORDS) do
-      if text:find("%f[%w]" .. w .. "%s+" .. plain(name)) then n = 1 break end
+    local first = name:match("^%S+")
+    if first and #first >= 4 then
+      n = tonumber(text:match("(%d+)%s+" .. first:sub(1, #first - 1):gsub("%p", "%%%0")))
     end
   end
-  if not n and only then n = tonumber(text:match("(%d+)")) end
-  if not n and not text:find("%d") then n = 1 end
+  if not n and only then n = tonumber(text:match("%d+")) end
+  if not n and not several and not text:find("%d") then n = 1 end
   if n and n >= 1 and n <= 99 then return n end
   return nil
 end
@@ -4104,7 +4198,7 @@ QuestHelp.TIMED_UNKNOWN = 30
 QuestHelp.TIMED_BEFORE = { within = true, under = true, ["in"] = true, have = true }
 QuestHelp.TIMED_SAYS = { "time limit", "before time runs out", "before the timer runs out" }
 QuestHelp.NUMBER_WORDS = { an = 1, one = 1, two = 2, three = 3, four = 4, five = 5, six = 6, seven = 7, eight = 8, nine = 9, ten = 10,
-  twelve = 12, fifteen = 15, twenty = 20, thirty = 30, forty = 40, sixty = 60 }
+  twelve = 12, fifteen = 15, twenty = 20, ["twenty-four"] = 24, thirty = 30, forty = 40, sixty = 60, pair = 2 }
 local timeLimits = {}
 function QuestHelp.TimeLimit(id)
   if QuestHelp.TIMED[id] then return QuestHelp.TIMED[id] end
@@ -4141,6 +4235,81 @@ end
 function QuestHelp.ItemName(id)
   local db = database()
   return db and num(id) and nameOf(db.item, id) or nil
+end
+
+-- Errands in a city -----------------------------------------------------------------
+-- An errand inside one capital city: nothing to fight, so its level says
+-- nothing about how hard it is, and only the level the game asks for holds
+-- it back, not the player's level limit (Route.LimitLevel). Quest id is one when
+--   - who gives it (as the route reads givers) and who takes it back stand
+--     in that city only (CAPITALS, by area id), wherever they spawn;
+--   - it is a delivery or a talk, or all its work is there: objects to use, a
+--     place to see, spots to use something at, and items its giver hands
+--     over, objects there hold or a vendor there sells;
+--   - so no creature to kill or to loot, no escort nor event, no item nobody
+--     knows a source of, and no kind of its own (QuestHelp.Kind: elite...).
+QuestHelp.CAPITALS = { [1497] = true, [1519] = true, [1537] = true, [1637] = true, [1638] = true, [1657] = true } -- Undercity, Stormwind, Ironforge, Orgrimmar, Thunder Bluff, Darnassus
+local function cityErrand(db, id, side)
+  local Q, city = db.quest, nil
+  local function there(area)
+    if not QuestHelp.CAPITALS[area] or (city and city ~= area) then return false end
+    city = area
+    return true
+  end
+  -- Has it a place, and only in the city?
+  local function inCity(spawns)
+    local any = false
+    for area, points in pairs(type(spawns) == "table" and spawns or {}) do
+      if spotIn({ [area] = points }) then
+        if not there(area) then return false end
+        any = true
+      end
+    end
+    return any
+  end
+  for key, who in pairs({ startedBy = { faction = side }, finishedBy = false }) do
+    local by = get(Q, id, key)
+    local points = type(by) == "table" and spawnPoints(db, by, nil, who or nil) or {}
+    if #points == 0 then return false end
+    for _, e in ipairs(points) do if not there(e.area) then return false end end
+  end
+  -- (escort: an event nobody knows a place of too.)
+  local shape = questShape(db, id)
+  if shape.escort or shape.kinds.kill or (shape.triggerEnd and not inCity(shape.explore)) then return false end
+  for _, e in ipairs(list(get(Q, id, "extraObjectives"))) do
+    if type(e) == "table" and spotIn(e[1]) and not inCity(e[1]) then return false end
+  end
+  local obj = get(Q, id, "objectives")
+  obj = type(obj) == "table" and obj or {}
+  -- (A reputation or a spell to learn: no errand.)
+  if next(list(obj[4])) ~= nil or next(list(obj[6])) ~= nil then return false end
+  for _, e in ipairs(list(obj[2])) do
+    if not inCity(get(db.object, entryId(e) or 0, "spawns")) then return false end
+  end
+  local handed = num(get(Q, id, "sourceItemId"))
+  for _, e in ipairs(list(obj[3])) do
+    local item = entryId(e) or 0
+    if item ~= handed then
+      local held, sold = list(get(db.item, item, "objectDrops")), false
+      if next(list(get(db.item, item, "npcDrops"))) ~= nil then return false end
+      for _, o in ipairs(held) do if not inCity(get(db.object, o, "spawns")) then return false end end
+      for _, v in ipairs(#held == 0 and list(get(db.item, item, "vendors")) or {}) do
+        local spawns = get(db.npc, v, "spawns")
+        if type(spawns) == "table" and spotIn({ [city] = spawns[city] }) then sold = true break end
+      end
+      if #held == 0 and not sold then return false end
+    end
+  end
+  return true
+end
+
+local errands = {} -- { [quest id] = is it one, but for its kind } (the game may learn that later)
+function QuestHelp.CityErrand(id)
+  local db, faction = num(id) and database(), UnitFactionGroup and UnitFactionGroup("player")
+  local side = (faction == "Alliance" and "A") or (faction == "Horde" and "H") or nil
+  if not (db and side) then return false end
+  if errands[id] == nil then errands[id] = cityErrand(db, id, side) end
+  return errands[id] and QuestHelp.Kind(id) == nil
 end
 
 -- The keys a need's work touches: its targets' and the creatures or objects
@@ -4302,7 +4471,8 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- zone named in `names` (the character's continent), the quests this
 -- character can pick up there now, within the route's options, wherever the
 -- character stands on the continent. opts: { cap = levels above the
--- character at most (0 = any), later = levels above it read and marked
+-- character at most (0 = any; an errand in a city is never above:
+-- QuestHelp.CityErrand), later = levels above it read and marked
 -- `above` when cap is set (never planned: counted as too hard), reqTo =
 -- quests whose required level is up to this one read too (for a level still
 -- to come: Route.LevelGate), grey =
@@ -4374,8 +4544,9 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
         -- The cheap reads first: the levels (the game's, when it showed it: questLevel).
         local level = questLevel(Q, id)
         local minLevel = num(get(Q, id, "requiredLevel")) or 0
-        local rel = level > 0 and level - p.level or 0
-        local skip = minLevel > math.max(p.level, p.reqTo or 0) or rel >= QuestHelp.RED or (high and rel > high)
+        local rel, early = level > 0 and level - p.level or 0, minLevel > math.max(p.level, p.reqTo or 0)
+        if not early and rel > 0 and (rel >= QuestHelp.RED or (cap > 0 and rel > cap)) and QuestHelp.CityErrand(id) then rel = 0 end
+        local skip = early or rel >= QuestHelp.RED or (high and rel > high)
           or (not opts.grey and level > 0 and QuestHelp.IsGrey(level, p.level)) or p.completed[id] or p.log[id]
         if skip then
           stats.prefiltered = stats.prefiltered + 1
@@ -4391,7 +4562,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
           if row then
             row.kind = QuestHelp.Kind(id)
             if kindKept(row) then
-              if cap > 0 and row.level and row.level - p.level > cap then row.above = true end
+              if cap > 0 and rel > cap then row.above = true end
               local target = row.at and row.at.zone
               if not (target and names[target]) then target = name end
               local bucket = buckets[target]

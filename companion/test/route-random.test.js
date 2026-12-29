@@ -5,7 +5,9 @@
 // over, a quest skipped, dropped, or picked up that the plan didn't have, a
 // ride elsewhere. Then plan again. Whatever comes, no plan is wrong by the
 // tests' own check (route-game.js, SANITY), sorting one again on the spot
-// makes it no worse, and nothing fails. The seeds are fixed: the same worlds
+// makes it no worse, and nothing fails. And with givers whose list lacks a
+// quest at first (one a hand-in opened just now, or any), and has it later or
+// not: what is picked up is in the route. The seeds are fixed: the same worlds
 // each time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -112,10 +114,42 @@ const PLAY = `
     while CUR_XP >= UnitXPMax() do CUR_XP = CUR_XP - UnitXPMax(); LEVEL = LEVEL + 1; FIRE("PLAYER_LEVEL_UP", LEVEL) end
   end
   local function go(s) GO(s.map, s.x / 100, s.y / 100, s.zone) end
+  -- Givers' lists (LISTS; what they do by the seed and the quest, no number
+  -- of the play's own): quest q's, with it or without; and whether its
+  -- pick-up is to do as it should be.
+  local function list(q, with)
+    UnitGUID = function(unit) return unit == "npc" and "Creature-0-1-0-1-" .. 40000 + q .. "-0000ABCD" or "Player-1-00ROUTE1" end
+    C_GossipInfo = { GetAvailableQuests = function() return with and { { questID = q } } or {} end, GetActiveQuests = function() return {} end }
+    FIRE("GOSSIP_SHOW") FIRE("GOSSIP_CLOSED")
+    RUN_FRAMES(3)
+  end
+  local function shows(q, why, want)
+    local st = STEP(R:Current(), "p" .. q)
+    if st and (st.goneWhy ~= "notOffered") ~= want then found[#found + 1] = "p" .. q .. " " .. why .. ": " .. tostring(st.goneWhy) end
+  end
+  local function opened(q)
+    for _, e in ipairs(LISTS and IDS or {}) do
+      if e.after == q and not inlog(e.id) then
+        local what = (SEED + e.id) % 3
+        NOW = NOW + 1
+        list(e.id, false)
+        shows(e.id, "right after the hand-in", true)
+        if what == 0 then ACCEPT(e.id, QUESTS[e.id].name, XPS[e.id][1])
+        elseif what == 1 then
+          NOW = NOW + 20
+          list(e.id, false)
+          NOW = NOW + 20
+          list(e.id, true)
+          shows(e.id, "offered after all", true)
+        end
+      end
+    end
+  end
   -- One step as the game tells it.
   local function play(s)
     if s.x and s.map then go(s) end
     if s.kind == "pickup" then
+      if LISTS and (SEED + s.q) % 3 == 0 then NOW = NOW + 20 list(s.q, false) shows(s.q, "not in the list", false) end
       if not inlog(s.q) then ACCEPT(s.q, s.title, s.lvl) end
     elseif s.kind == "objective" then
       COMPLETE[s.q] = true
@@ -125,6 +159,7 @@ const PLAY = `
       TURN_IN(s.q)
       COMPLETE[s.q] = nil
       earn(s.xp)
+      opened(s.q)
     end
     RUN_FRAMES(rnd(1, 20))
   end
@@ -193,7 +228,7 @@ const PLAY = `
   end
   RESULT = ns.Json.Encode({ found = found, plans = SANITY.plans })`;
 
-const run = (seed, low, turns = 1) => JSON.parse(runLua(`SEED, LOW, TURNS = ${seed}, ${low}, ${turns}\n${JOBS}${WORLD}`
+const run = (seed, low, lists = false, turns = 1) => JSON.parse(runLua(`SEED, LOW, LISTS, TURNS = ${seed}, ${low}, ${lists}, ${turns}\n${JOBS}${WORLD}`
   + BOOT + 'REAL_RULES()\n' + PLAY, {}, ROUTE_FILES, ROUTE_PRELUDE));
 
 // (Each plays two plans and what lies between: about 2 seconds.)
@@ -206,3 +241,9 @@ for (const [low, seeds] of [[true, [28, 36, 37, 189]], [false, [21, 33, 60, 225]
     }
   });
 }
+
+test('givers whose list lacks a quest at first: not judged right after the hand-in that opens it, back when offered after all, and in the route once accepted', () => {
+  for (const [seed, low] of [[17, true], [27, true], [5, false], [8, false]]) {
+    assert.deepEqual(run(seed, low, true).found, [], `seed ${seed}, ${low ? 'below' : 'above'} level 20`);
+  }
+});
