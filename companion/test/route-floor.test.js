@@ -13,7 +13,7 @@ import { runLua } from './helpers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 // (The lone-quest and last-chance rules on: BOOT turns them off for the other tests.)
-const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'LONE_RULE_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'LONE_RULE_ON() STAY_OFF()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
 // Level 53 at (50, 50) in Ashenvale, mounted (11 yd/s). OFFER: a quest to
@@ -590,14 +590,19 @@ test('hub chaining, no hub left: the lone quests far away go in after all, the b
     ns.Core:CharData().route = nil
     r = PLAN(true)
     local d = ns.Route:Diagnostics()
-    RESULT = ns.Json.Encode({ q = QIDS(r), minutes = r.minutes, mark = r.loneFar or false, xp = r.xp,
-      text = ns.Route.ShortText(r) or false, datos = d.loneFar or false, bar = ns.Route.PlanBar(r, { detour = 10, batch = false }) })`,
+    local a = { q = QIDS(r), minutes = r.minutes, mark = r.loneFar or false, xp = r.xp,
+      text = ns.Route.ShortText(r) or false, datos = d.loneFar or false, bar = ns.Route.PlanBar(r, { detour = 10, batch = false }) }
+    STAY_ON()
+    r = PLAN(true)
+    a.again = { ns.Route.Stays(r), r.loneFar or false, ns.Route:Diagnostics().loneFar or false }
+    RESULT = ns.Json.Encode(a)`,
   { LOCALE: locale }, WORLD + HUB5);
   const en = run('enUS');
   assert.ok(en.q.length > 0, 'not an empty plan');
   assert.ok(en.q.every((q) => q >= 303 && q <= 308), en.q.join());
   assert.equal(en.mark, true);
   assert.match(en.datos, /^no hub left: lone quests far away may fill the 45 minutes, [1-9] taken$/);
+  assert.deepEqual(en.again, [true, true, en.datos], 'the same of the last plan as it stands');
   assert.ok(Math.abs(en.bar - 0.75 * en.xp / Math.max(45, en.minutes)) < 0.01, 'a look on the way: the bar the plan took them by');
   // A pool of lone quests only, from the start: a plan with them, not an empty one.
   const only = json(FLIGHTS + `

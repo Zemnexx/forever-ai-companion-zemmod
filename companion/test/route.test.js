@@ -1750,6 +1750,10 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
     for i = 1, 300 do if not ns.Core.working then break end RUN_FRAMES(1) end
     r = ns.Route:Current()
     ns.RouteUI:RefreshTracker()
+    -- (On the spot the last plan stays: said first, for a few seconds.)
+    a.stays = { r.ai and r.ai.state, t.status.text, t.plan.label.text }
+    NOW = NOW + 10
+    ns.RouteUI:RefreshTracker()
     a.asking = { r.ai and r.ai.state, t.status.text, t.plan.label.text }
     -- The AI's order arrives: said for a few seconds, then the line goes.
     ns.Route:OnResult({ id = r.ai.id, ok = true, model = "AI", data = { steps = { { kind = "pickup", stop = "p100" } } } })
@@ -1772,6 +1776,7 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
   assert.deepEqual(out.calls, ['false'], 'the view\'s "Plan again": local order, then the AI');
   assert.deepEqual(out.planning, ['...', 0.5, '|cff66ccffPlanning the route...|r']);
   assert.equal(out.secondCalls, 1);
+  assert.deepEqual(out.stays, ['asking', '|cff66ccffNothing better found: your plan stays.|r', '...']);
   assert.deepEqual(out.asking, ['asking', '|cff66ccffAsking the AI...|r', '...']);
   assert.deepEqual(out.arrived, ['|cff66ccffThe AI\'s order arrived.|r', 'Plan']);
   assert.equal(out.later, false);

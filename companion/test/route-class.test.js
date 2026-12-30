@@ -29,7 +29,7 @@ const WORLD = `
     return out, r
   end
 `;
-const json = (script, world = '', globals = {}) => JSON.parse(runLua(BOOT + 'REAL_RULES()\n' + script, globals, ROUTE_FILES,
+const json = (script, world = '', globals = {}) => JSON.parse(runLua(BOOT + 'REAL_RULES() STAY_OFF()\n' + script, globals, ROUTE_FILES,
   ROUTE_PRELUDE + JOBS + WORLD + world));
 const planned = (world, before = '') => json(`${before} RESULT = ns.Json.Encode((PLANNED(true)))`, world);
 const quests = (line) => [...new Set(line.split(' ').filter(Boolean).map((s) => Number(s.slice(1))))].sort((a, b) => a - b);
@@ -373,6 +373,63 @@ test('from plan to plan: one no longer near goes, though it costs nothing (a sho
     CLASS(700, "Divine Errand", { 27, 72 }, { 27, 73 }, 100, { count = 3, map = 1434 })`, 'for i = 1, 4 do DONE_SET[120 + i] = true; DONE[#DONE + 1] = 120 + i end');
   assert.deepEqual([sea.first.taken, quests(sea.second.line), sea.second.taken], [[700], [111, 112], []], sea.second.class);
   assert.match(sea.second.class, /left out: 700 Divine Errand: only across the sea from the plan$/);
+});
+
+test('the last plan stays, its class quests still held to their rule: too dear by now or no longer near, they go', () => {
+  const run = (world, then) => json(`
+    STAY_ON()
+    local a = { first = PLANNED(true) }
+    ${then}
+    a.last = PLANNED(true)
+    a.stays, a.diag, a.cross = ns.Route.Stays(ns.Route:Current()), ns.Route.AgainText(ns.Route:Current()), 0
+    for _, st in ipairs(ns.Route:Current().steps) do if st.kind == "cross" then a.cross = a.cross + 1 end end
+    RESULT = ns.Json.Encode(a)`, world);
+  // (What the class rule said stays said: 710 is too dear.)
+  const same = run(`${ERRAND} CLASS(710, "Dear Errand", { 60, 60 }, { 62, 60 }, 100, { count = 20 })`, '');
+  assert.deepEqual([same.first.taken, same.stays, same.last.taken, same.last.line], [[700], true, [700], same.first.line]);
+  assert.match(same.first.class, /left out: 710 Dear Errand: it would take/);
+  assert.equal(same.last.class.replace(/[\d.]+% off/g, ''), same.first.class.replace(/[\d.]+% off/g, ''));
+  // One worth its bar is a quest like any other there too.
+  const rich = run(ERRAND.replace(', 600,', ', 3000,'), '');
+  assert.deepEqual([rich.first.taken, rich.stays, rich.last.taken, rich.last.line], [[], true, [], rich.first.line]);
+  // (The rest in the order it had, not in a better one: 112 picked up last.)
+  const dear = run(ERRAND, `XPS[700][2] = 20
+    local steps = ns.Route:Current().steps
+    table.insert(steps, 6, table.remove(steps, 2))
+    a.order = LINE(ns.Route:Current())`);
+  assert.deepEqual(dear.first.taken, [700]);
+  assert.match(dear.order, /^p111 p113 p114 p115 p116 p112 /);
+  assert.deepEqual([dear.stays, dear.last.line, dear.last.taken], [true, dear.order.replace(/ \w700/g, ''), []]);
+  assert.match(dear.last.class, /700 Divine Errand: it would take \d\.\d% off/);
+  // (As if no new plan could have these.)
+  const without = (...ids) => `local select = ns.Route.Select
+    ns.Route.Select = function(stops, here, opts)
+      local list = {}
+      for _, s in ipairs(stops) do if opts.stand or not ({ ${ids.map((q) => `[${q}] = true`)} })[s.q] then list[#list + 1] = s end end
+      return select(list, here, opts)
+    end`;
+  // A new plan without it is better by what it costs, more than the margin: that is not held against it.
+  const kept = run(ERRAND, without(700));
+  assert.deepEqual([kept.stays, kept.last.taken], [true, [700]], kept.diag);
+  // Nor is it too dear for the last plan while that gives more with it than the new one without.
+  const less = run(ERRAND, `XPS[700][2] = 200 ${without(115, 116)}`);
+  assert.deepEqual([less.stays, less.last.taken], [true, [700]], less.last.class);
+  // Over the sea, where it is all there is left; and then nothing else left of the plan here either: no plan any more.
+  const there = `${SEA} for i = 1, 2 do JOB(110 + i, "Camp " .. i, { 62, 38 + i }, { 64, 38 + i }, 3000, { count = 20 }) end
+    for i = 1, 4 do JOB(120 + i, "Over There " .. i, { 28, 72 + i }, { 30, 72 + i }, 9000, { count = 20, map = 1434 }) end
+    CLASS(700, "Divine Errand", { 27, 72 }, { 27, 73 }, 100, { count = 3, map = 1434 })`;
+  const done = 'for i = 1, 4 do DONE_SET[120 + i] = true; DONE[#DONE + 1] = 120 + i end';
+  const sea = run(there, done);
+  assert.deepEqual([sea.first.taken, sea.stays, quests(sea.last.line), sea.cross], [[700], true, [111, 112], 0]);
+  assert.match(sea.last.class, /left out: 700 Divine Errand: only across the sea from the plan$/);
+  const none = run(there, `${done} for i = 1, 2 do DONE_SET[110 + i] = true; DONE[#DONE + 1] = 110 + i end`);
+  assert.deepEqual([none.first.taken, none.stays, none.last.line, none.last.err], [[700], false, '', false], none.diag);
+  assert.match(none.diag, /^not weighed: nothing of it left to do/);
+  // One that comes up with a level is worth its 5% to the plan again too: the new plan with it.
+  const later = run(`${ERRAND} QUESTS[700].requiredLevel = 30`, 'QUESTS[700].requiredLevel = 12');
+  assert.deepEqual([quests(later.first.line).includes(700), later.stays, later.last.taken], [false, false, [700]], later.last.class);
+  assert.ok(later.last.rate < later.first.rate * 0.97 && later.last.rate > later.first.rate * 0.95, `${later.last.rate} after ${later.first.rate}`);
+  assert.match(later.diag, /^replaced: \d+ xp\/h as it stands, the best new plan \d+ \(with class quests, or some for being here, that the last one lacks\)$/);
 });
 
 test('the last plan against one chosen afresh: a class quest the fresh one lacks counts what it may cost', () => {

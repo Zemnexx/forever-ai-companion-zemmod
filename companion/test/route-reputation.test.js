@@ -139,6 +139,7 @@ const GIVER = `
 
 test('the giver\'s window: a quest it doesn\'t list is learned and left out, back after a level-up, a standing crossed or a day (not reputation gained within a standing); one it lists is unaffected and drops a record', () => {
   const out = json(`
+    STAY_OFF()
     local function state()
       local r = PLAN(true)
       return { orders = IN_PLAN(r, 3830), supplies = IN_PLAN(r, 3831), ridge = IN_PLAN(r, 3840), notOffered = r.excluded.notOffered or 0 }

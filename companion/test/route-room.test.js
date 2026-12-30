@@ -18,7 +18,7 @@ import { runLua } from './helpers.js';
 import { BOOT, JOBS, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 // (The rules as in the game.)
-const json = (script, globals = {}, before = '') => JSON.parse(runLua(before + BOOT + 'LONE_RULE_ON()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE));
+const json = (script, globals = {}, before = '') => JSON.parse(runLua(before + BOOT + 'LONE_RULE_ON() STAY_OFF()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE));
 
 // Level 15 in the Barrens: six quests by the character (111 to 116), four
 // across the sea in Stranglethorn Vale (401 to 404), each worth more but

@@ -137,6 +137,7 @@ const plan = (xp, script, before = '') => JSON.parse(runLua(JOBS + LOGGED(xp) + 
 
 test('planned again, a quest beside the rest of the work stays, and the plan keeps what its new work earns', () => {
   const out = plan(1500, `
+    STAY_OFF()
     local r = PLAN(true)
     a.first, a.work, a.bar, a.xp, a.minutes = HAS(131), r.newWork, R.PlanBar(r), r.xp, r.minutes
     a.close = R:RouteReason(r, 132, 0)

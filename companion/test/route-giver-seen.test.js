@@ -298,6 +298,7 @@ test('an NPC seen Unfriendly twice, 10 minutes apart: recorded and its quests le
 
 test('an NPC seen unfriendly: the first reading shows in the diagnostics; a record goes 3 days after its last reading; never one for an NPC whose faction is known and you stand Neutral or better with it; a record made on one reading before counts as a first reading', () => {
   const out = json(`
+    STAY_OFF()
     local a = {}
     local function state()
       local r = PLAN(true)

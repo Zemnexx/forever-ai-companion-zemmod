@@ -313,6 +313,14 @@ local function charData()
   return ns.Core and ns.Core.CharData and ns.Core:CharData() or nil
 end
 
+-- The options that say which quests a plan may have, as one text (r.wishes).
+Route.WISHES = { "levelCap", "greenBelow", "grey", "easyElites", "classQuests", "professions", "repeatables" }
+function Route:Wishes()
+  local out = {}
+  for i, key in ipairs(Route.WISHES) do out[i] = key .. "=" .. tostring(self:Option(key)) end
+  return table.concat(out, " ")
+end
+
 -- The plan of this character, or nil.
 function Route:Current()
   local data = charData()
@@ -2587,6 +2595,7 @@ Route.HERE_LOSS = 0.05
 -- off its experience per minute at most, all together.
 Route.CLASS_LOSS = 0.05
 Route.PLAN_MARGIN = 0.05      -- a plan chosen afresh replaces the last plan's when this much better per hour, each over its own length
+Route.STAY_MARGIN = 0.03      -- ...and the better of the two the last plan as it stands (Route:NewPlan)
 Route.PLAN_OVER = 5           -- minutes the order a plan is walked in may take past the plan's length: over that its weakest quests go
 Route.REFILL_MARGIN = 0.10    -- the same under a new steer (Route:RefillUnderSteer), over the order in use's length: a bit more, as it may replace the AI's order
 Route.KEEP_ORDER_MIN = 4      -- still on the last plan's way: its next stop at most this many minutes farther
@@ -5347,7 +5356,9 @@ end
 --     where the character still stands (opts.prev.here) are in for good:
 --     only classFirst and hereFirst let one go.
 --     Route:NewPlan also selects without the last plan, and uses that plan
---     instead when it is worth PLAN_MARGIN more experience per hour.
+--     instead when it is worth PLAN_MARGIN more experience per hour. And it
+--     has the last plan selected as it stands (opts.stand): that one stays
+--     unless the new plan is worth STAY_MARGIN more.
 --   - Always: a complete quest handed in within NEAR_TURNIN (measured) of
 --     the character; of a stop kept, when it gives experience and its
 --     minutes pass the bar; a quest giver within NEAR_PICKUP of the
@@ -6555,7 +6566,9 @@ end
 -- the pool a level up, Route:LastChanceData: none, the rule off), classBase
 -- = { least, most }: what this plan counts as giving per minute without its
 -- class quests at least, and at most: what another way gives without its own
--- (the info's classes.from, classes.base) }. Returns the
+-- (the info's classes.from, classes.base), stand = { seq, info }: only the
+-- stops seq, in that order, nothing weighed (the last plan as it stands), and
+-- what the new plan's info says of the others }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
@@ -6588,7 +6601,8 @@ end
 -- choice took off the plan) } }) and hereCost (all of them together), classes (what the class rule
 -- did: classInfo; when improve changes nothing it returns that, its fourth),
 -- open and work (the units left out, and Route.GroupWork's context: for the
--- tests' own check of a plan) }.
+-- tests' own check of a plan), expire (last chance and left out, all of
+-- them, by quest: for opts.stand) }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
@@ -7171,9 +7185,124 @@ function Route.Select(stops, here, opts)
       end
     end
   end
+  -- What the last plan let in for being here (hereFirst), while all that is
+  -- left of unit u is in the zone the character stands in: marked again. Two
+  -- of its choices in one group now are one. Returns whether it is.
+  local function stillHere(u)
+    local stays, id, costs = not u.noValue, nil, {}
+    for q in pairs(u.qs) do
+      local e = opts.prev.here and opts.prev.here[q]
+      if e then id, costs[e.id] = math.min(id or e.id, e.id), e.cost else stays = false end
+    end
+    for _, s in ipairs(u.stops) do if not hereZone or s.zone ~= hereZone then stays = false end end
+    if stays then
+      u.hereFirst, u.hereCost, u.must = id, 0, true
+      for _, c in pairs(costs) do u.hereCost = u.hereCost + c end
+    end
+    return stays
+  end
+  -- Group u's quests one by one, as units of their own in its place, by the
+  -- work each has in the group. Returns them.
+  local function part(u)
+    u.blocked, u.parted = true, true
+    local byQ, order, out = {}, {}, {}
+    for _, s in ipairs(u.stops) do
+      if not byQ[s.q] then byQ[s.q] = {}; order[#order + 1] = s.q end
+      table.insert(byQ[s.q], s)
+    end
+    table.sort(order, function(x, y) return tostring(x) < tostring(y) end)
+    for _, q in ipairs(order) do
+      local first = u.qs[q]
+      local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
+        levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0, single = true }
+      v.level = v.levels[1]
+      v.lastPlan = opts.prev and opts.prev.rank and opts.prev.rank[q] and true or nil
+      for _, s in ipairs(v.stops) do
+        if s.kind == "objective" then
+          v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
+          if cont and s.cont and s.cont ~= cont then v.across = 1 end
+        end
+        if s.guess then v.extraMinutes = (v.extraMinutes or 0) + s.guess end
+        if s.afterTurnin then v.after = s.afterTurnin end
+        if s.kind == "pickup" and type(s.split) == "table" then v.split = s.split end
+        if not v.home and placed(s) then v.home = s end
+        unitOfStop[s] = v
+      end
+      v.home = v.home or v.stops[1]
+      -- (In its area's list: a zone batch that takes the area takes it too, apply.)
+      if v.area and v.area.units then v.area.units[#v.area.units + 1] = v end
+      units[#units + 1], out[#out + 1] = v, v
+    end
+    return out
+  end
+  -- The last plan as it stands (opts.stand): its stops go in as they are, in
+  -- its order, and nothing below puts one in, takes one out or moves one.
+  local stand = opts.stand
+  if stand then
+    -- (how: a quest of it was in a group, weighed out of one by one (s.single), or alone. Its group now
+    -- keeps those it had in it, but for one picked up after their work began: that shares none of it.)
+    local how, pick, work, byId, all = {}, {}, {}, {}, {}
+    for i, s in ipairs(stand.seq) do
+      local was = opts.prev.stops[s.id] or {}
+      how[s.q] = was.single and "single" or was.group and "group" or how[s.q] or "alone"
+      if s.kind == "pickup" then pick[s.q] = i end
+      if s.kind == "objective" and s.group and was.group then work[s.group] = work[s.group] or i end
+    end
+    local function take(u)
+      for q in pairs(u.qs) do if not how[q] then return end end
+      u.chosen = true
+      route.reward, route.kill = route.reward + (u.xp or 0), route.kill + (u.kill or 0)
+      for _, s in ipairs(u.stops) do
+        local d = s.kind == "turnin" and s.complete and measured(here, s)
+        byId[s.id], s.forcedNear = s, d and d <= Route.NEAR_TURNIN or nil
+      end
+      for q, s in pairs(u.qs) do if s.classQuest and opts.prev.class[q] then route.classTook[q] = true end end
+      stillHere(u)
+      markLast({ units = { u } })
+    end
+    for _, list in ipairs({ units, ways, nearOnly }) do for _, u in ipairs(list) do all[#all + 1] = u end end
+    for _, u in ipairs(all) do
+      local gone, any, single = {}, false, false
+      for q in pairs(u.qs) do
+        any = any or how[q] ~= nil
+        single = single or how[q] == "single"
+        if not (how[q] == "group" and (pick[q] or 0) <= (work[u.group] or math.huge)) then gone[q] = true end
+      end
+      local group = u.group and (u.nq or 0) > 1
+      if any and group and single then
+        for _, v in ipairs(part(u)) do take(v) end
+      elseif any and group and next(gone) then
+        leave(u, gone)
+        if replaced[u].rest then take(replaced[u].rest) end
+        for _, v in ipairs(replaced[u].left) do
+          take(v)
+          -- (Said of one that had left it for its share then, or shares none of it now.)
+          for q, s in pairs(v.chosen and v.qs or {}) do
+            local e, m, x = opts.prev.left[q], Route.UnitWork(v).stopMin, XP.unit(v)
+            if not e and how[q] == "group" then e = { xp = floor(x + 0.5), minutes = round1(m), ratio = round1(ratioOf(x, m)) } end
+            groupLeft[q] = e and { group = u.group, title = s.title, xp = e.xp, minutes = e.minutes, ratio = e.ratio, bar = e.bar } or nil
+          end
+        end
+      elseif any then
+        take(u)
+      end
+    end
+    for _, s in ipairs(stand.seq) do route.seq[#route.seq + 1] = byId[s.id] end
+    for _, s in ipairs(route.seq) do
+      local a = unitOfStop[s].area
+      if a and a.n == 0 then route.areas[#route.areas + 1] = a end
+      if a then a.n = a.n + 1 end
+    end
+    XP.set(route)
+    route.minutes = seqMinutes(ctx, route.seq, here)
+    for _, u in ipairs(units) do if u.chosen then u.ratio = weighOut({ { u = u } }).r; yield() end end
+    -- (What the new plan has to say of those left out.)
+    for q, e in pairs(stand.info.groupLeft or {}) do if not how[q] then groupLeft[q] = e end end
+    for q, e in pairs(stand.info.classes and stand.info.classes.why or {}) do if not how[q] then route.classLeft[q] = e end end
+  end
   -- Forced first: a complete quest handed in close to the character.
   local forced = {}
-  for _, u in ipairs(units) do
+  for _, u in ipairs(stand and {} or units) do
     if #u.stops == 1 and u.stops[1].kind == "turnin" and u.stops[1].complete and not u.timed then
       local d = measured(here, u.stops[1])
       if d and d <= Route.NEAR_TURNIN then
@@ -7183,7 +7312,7 @@ function Route.Select(stops, here, opts)
   end
   table.sort(forced, function(a, b) if a.d ~= b.d then return a.d < b.d end return a.u.key < b.u.key end)
   -- (And before all else a quest of the log whose timer runs, Route.WithTime: it never makes room for another.)
-  for _, u in ipairs(units) do
+  for _, u in ipairs(stand and {} or units) do
     if Route.Ticking(u.stops[1]) and not u.blocked then
       local c = tryUnits(ctx, route, { u })
       if c then
@@ -7202,7 +7331,7 @@ function Route.Select(stops, here, opts)
   end
   -- The last plan's quests, in its order of areas.
   local prevUnits, lowValue = {}, {}
-  local rank = opts.prev and opts.prev.rank or nil
+  local rank = not stand and opts.prev and opts.prev.rank or nil
   if rank then
     for _, u in ipairs(units) do
       local r0, part
@@ -7218,19 +7347,8 @@ function Route.Select(stops, here, opts)
       -- (A class quest the last plan took for less than its bar: in for good, classFirst looks at it again.)
       local class = false
       for q in pairs(u.qs) do if allClass(u) and opts.prev.class and opts.prev.class[q] then class = true end end
-      -- (And what it let in for being here, while all that is left of it is in
-      -- the zone the character stands in: hereFirst looks at it again. Two of
-      -- its choices in one group now are one.)
-      local stays, id, costs = r0 and not u.noValue, nil, {}
-      for q in pairs(u.qs) do
-        local e = opts.prev.here and opts.prev.here[q]
-        if e then id, costs[e.id] = math.min(id or e.id, e.id), e.cost else stays = false end
-      end
-      for _, s in ipairs(u.stops) do if not hereZone or s.zone ~= hereZone then stays = false end end
-      if stays then
-        u.hereFirst, u.hereCost, u.must = id, 0, true
-        for _, c in pairs(costs) do u.hereCost = u.hereCost + c end
-      end
+      -- (And what it let in for being here: hereFirst looks at it again.)
+      local stays = r0 and stillHere(u)
       if r0 and not u.chosen and (class or not u.noValue) then
         u.prev, u.must = true, class or stays or nil
         -- (The character's zone first only when they left the last plan's way.)
@@ -7527,6 +7645,17 @@ function Route.Select(stops, here, opts)
   -- (lone: the units of the choices that waited as lone and far away in the
   -- fill's last round.)
   local expire, round, lone = {}, 0, {}
+  if stand then
+    -- (Those left out: as the new plan has them, and those only it takes.)
+    for q, e in pairs(stand.info.expire) do expire[q] = e end
+    for _, u in ipairs(units) do
+      for q, s in pairs(u.qs) do
+        if lastWhy(q) and stand.info.kept[q] then
+          expire[q] = { ratio = stand.info.worth[q], bar = math.huge, xp = questWorth(u, q), title = s.title, zone = u.home and u.home.zone or s.zone, why = lastWhy(q) }
+        end
+      end
+    end
+  end
   local function fill()
     local fits = within(horizon)
     while true do
@@ -7614,38 +7743,7 @@ function Route.Select(stops, here, opts)
   local function splitGroups()
     local split = 0
     for _, u in ipairs(units) do
-      if u.group and not u.chosen and not u.blocked and (u.nq or 0) > 1 and not lone[u] then
-        u.blocked, u.parted = true, true
-        local byQ, order = {}, {}
-        for _, s in ipairs(u.stops) do
-          if not byQ[s.q] then byQ[s.q] = {}; order[#order + 1] = s.q end
-          table.insert(byQ[s.q], s)
-        end
-        table.sort(order, function(x, y) return tostring(x) < tostring(y) end)
-        for _, q in ipairs(order) do
-          local first = u.qs[q]
-          local v = { key = u.key .. ":" .. tostring(q), stops = byQ[q], qs = { [q] = first }, xp = num(first and first.xp) or 0,
-            levels = { num(first and first.lvl) or level }, nq = 1, group = u.group, area = u.area, kill = 0, across = 0, nWork = 0 }
-          v.level = v.levels[1]
-          v.lastPlan = rank and rank[q] and true or nil
-          for _, s in ipairs(v.stops) do
-            if s.kind == "objective" then
-              v.kill, v.nWork = v.kill + (num(s.killXp) or 0), 1
-              if cont and s.cont and s.cont ~= cont then v.across = 1 end
-            end
-            if s.guess then v.extraMinutes = (v.extraMinutes or 0) + s.guess end
-            if s.afterTurnin then v.after = s.afterTurnin end
-            if s.kind == "pickup" and type(s.split) == "table" then v.split = s.split end
-            if not v.home and placed(s) then v.home = s end
-            unitOfStop[s] = v
-          end
-          v.home = v.home or v.stops[1]
-          -- (In its area's list: a zone batch that takes the area takes it too, apply.)
-          if v.area and v.area.units then v.area.units[#v.area.units + 1] = v end
-          units[#units + 1] = v
-          split = split + 1
-        end
-      end
+      if u.group and not u.chosen and not u.blocked and (u.nq or 0) > 1 and not lone[u] then split = split + #part(u) end
     end
     return split
   end
@@ -7654,7 +7752,7 @@ function Route.Select(stops, here, opts)
     if partGroups() > 0 then fill() end
     if splitGroups() > 0 then fill() end
   end
-  fillAll()
+  if not stand then fillAll() end
   -- Still short: no hub left can be taken, the lone quests' turn.
   if route.minutes < minMinutes - 1e-9 then
     loneFar = true
@@ -7681,7 +7779,7 @@ function Route.Select(stops, here, opts)
   local noPlace = {}
   do
     local allowed = allowedNow()
-    for _, u in ipairs(units) do
+    for _, u in ipairs(stand and {} or units) do
       local never = not u.chosen and not u.blocked and allowed(u)
       for q in pairs(u.qs) do if verdicts[q] or verdictOff[q] then never = false end end
       if never then
@@ -7755,7 +7853,10 @@ function Route.Select(stops, here, opts)
       return false
     end
     local near, isNear = {}, {}
-    for _, u in ipairs(ways) do
+    for _, u in ipairs(stand and ways or {}) do
+      for q in pairs(u.qs) do if (stand.info.onWay[q] or "far") ~= "far" then isNear[u] = true end end
+    end
+    for _, u in ipairs(stand and {} or ways) do
       local kinds, toPick, ok = {}, false, not u.after or inSeq[u.after] or false
       for _, s in ipairs(u.stops) do
         kinds[s.kind] = true
@@ -7848,8 +7949,8 @@ function Route.Select(stops, here, opts)
       end
       if best then cands[#cands + 1] = best end
     end
-    for _, u in ipairs(units) do consider(u) end
-    for _, u in ipairs(nearOnly) do consider(u) end
+    for _, u in ipairs(stand and {} or units) do consider(u) end
+    for _, u in ipairs(stand and {} or nearOnly) do consider(u) end
     -- (Givers close to the character first, then those close to a stop.)
     local function rank(e) return (e.here and e.here <= Route.NEAR_PICKUP) and 0 or 1 end
     table.sort(cands, function(a, b)
@@ -7889,7 +7990,7 @@ function Route.Select(stops, here, opts)
   -- a group's pick-ups before its objectives, a follow-up after the hand-in
   -- that opens it; and CROSS_MAX.
   local reordered = 0
-  do
+  if not stand then
     local byQ, groupPicks, byId, need, pos = {}, {}, {}, {}, {}
     for _, s in ipairs(route.seq) do
       byId[s.id] = s
@@ -8128,7 +8229,7 @@ function Route.Select(stops, here, opts)
     -- A complete quest handed in close to a stop kept: with that stop, when
     -- it gives experience and the minutes it adds (where it costs the least
     -- in the route) pass the bar, within the horizon.
-    for _, u in ipairs(units) do
+    for _, u in ipairs(stand and {} or units) do
       local s = u.stops[1]
       if #u.stops == 1 and s.kind == "turnin" and s.complete and not keep[s.id] and (num(s.xp) or 0) > 0 and not u.blocked then
         local near = nearestKept(s, Route.NEAR_TURNIN)
@@ -8166,6 +8267,7 @@ function Route.Select(stops, here, opts)
         s.forcedNear = nil
         local u = unitOfStop[s]
         s.value = u and u.ratio and round1(u.ratio) or nil
+        s.single = u and u.single or nil
         if u and u.ratio then worth[s.q] = round1(u.ratio) end
         -- (Taken as last chance: why, and the level it happens at.)
         local why = lc and u and u.lastQ and u.lastQ[s.q]
@@ -8267,14 +8369,16 @@ function Route.Select(stops, here, opts)
     -- (What makes a quest long: an item that drops seldom.)
     for _, s in ipairs(stops) do if s.drops then dropOf[s.q] = Route.DropLow(s.drops) end end
     for _, s in ipairs(route.seq) do inSeqNow[s.id] = true end
-    local finalOk, waiting = allowedNow(), waitForLevel()
+    local finalOk, waiting = allowedNow(), stand and {} or waitForLevel()
     local function leftOut(u, how)
       for q, s in pairs(u.qs) do
         -- (Once each: a group split after the fill is among the units with its quests one by one.)
         if not has[q] and not listed[q] then
           listed[q] = true
           local g = groupLeft[q]
-          local e = waiting[u] and { why = waiting[u] } or verdicts[q] or verdictOff[q] or how
+          -- (The last plan as it stands weighs nothing: the new plan's verdict, "stays" for what only that one takes.)
+          local was = stand and stand.info.why[q]
+          local e = was or stand and { why = "stays" } or waiting[u] and { why = waiting[u] } or verdicts[q] or verdictOff[q] or how
           if not e then
             if u.noValue then e = { why = "none" }
             elseif not finalOk(u) then e = { why = "split" }
@@ -8282,7 +8386,7 @@ function Route.Select(stops, here, opts)
             else e = noPlace[q] or { why = "order" } end
           end
           if e.why == "level" then levelLeft[q] = s end
-          left[#left + 1] = { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar), new = e.new,
+          left[#left + 1] = was or { q = q, title = s.title, zone = s.zone, why = e.why, kind = e.kind, ratio = round1(e.ratio), bar = round1(e.bar), new = e.new,
             n = e.n, need = round1(e.need), over = e.over, travel = e.travel and floor(e.travel + 0.5) or nil, quests = e.quests, trip = e.trip and table.concat(e.trip, " + ") or nil, group = g and g.group or nil,
             horizon = e.kind == "time" and horizon or nil, least = e.why == "lone" and minMinutes or nil, drop = dropOf[q] }
         end
@@ -8360,7 +8464,7 @@ function Route.Select(stops, here, opts)
       levelLeft = levelLeft, hereFirst = #hereFirst > 0 and hereFirst or nil,
       hereTook = next(hereTook) and hereTook or nil, hereCost = hereCost(hereHeld()),
       groupLeft = next(groupLeft) and groupLeft or nil, lastChance = lastInfo, verdicts = verdictInfo, why = why, improve = improve,
-      open = open, work = shareWork, trimmed = trimmed, classes = classes }
+      open = open, work = shareWork, trimmed = trimmed, classes = classes, expire = expire }
   end
   -- The order the plan is walked in is not the one the fill weighed, area
   -- by area: a hand-in at a hub the plan comes to later was a ride of its
@@ -8501,14 +8605,17 @@ function Route.Select(stops, here, opts)
       return sum.out, over > 0 and "stops" or "time"
     end
     -- Choice c's bar: now's, or that of the fill when it had no room for it, if
-    -- lower (the quests taken since for others lifted the plan's rate).
+    -- lower (the quests taken since for others lifted the plan's rate). And is
+    -- c worth it? By that bar, or because the fill found this very choice so
+    -- and only had no room: the order walked may ask a few yards more for it.
     local function barHere(c)
-      local bar = barFor(c)
+      local bar, worth, n = barFor(c), false, 0
+      for _, u in ipairs(c.units) do n = n + (u.nq or 1) end
       for q in pairs(c.units[1].qs) do
         local e = verdicts[q]
-        if e and e.why == "room" then bar = math.min(bar, e.bar or bar) end
+        if e and e.why == "room" then bar, worth = math.min(bar, e.bar or bar), worth or e.quests == n end
       end
-      return bar
+      return bar, worth or c.ratio >= bar - 1e-9
     end
     local function hereFirst()
       local passed, any = {}, false
@@ -8526,7 +8633,7 @@ function Route.Select(stops, here, opts)
         route.hereN, route.hereSum = #held, hereCost(held)
         route.hereLeast = rateWithin() / math.max(1 - route.hereSum, 1e-9) * (1 - Route.HERE_LOSS)
       end
-      for _ = 1, hereZone and Route.WALKED_TRIES or 0 do
+      for _ = 1, hereZone and not stand and Route.WALKED_TRIES or 0 do
         local allowed, last = allowedNow(), route.seq[#route.seq]
         if route.hereN >= Route.HERE_FIRST or not (last and last.zone) or last.zone == hereZone then break end
         local function isHere(u)
@@ -8539,7 +8646,7 @@ function Route.Select(stops, here, opts)
             local chain, found = Route.ChainOf(u, opened, true), false
             for _, us in ipairs({ { u }, #chain > 1 and chain or nil }) do
               local x = not found and weigh(us)
-              if x and x.ratio >= barHere(x) - 1e-9 and waysBack(x.seq) <= back then
+              if x and select(2, barHere(x)) and waysBack(x.seq) <= back then
                 found = true
                 if not c or x.ratio > c.ratio then c = x end
               end
@@ -8550,7 +8657,7 @@ function Route.Select(stops, here, opts)
         if not c then break end
         passed[c.units[1]] = true
         local out, kind = lastOut(c)
-        if out and sharesPass(c, barHere(c), Route.FILL_SHARE) and put(c, out, route.hereLeast, function(v) return { why = "room", kind = kind, ratio = v.ratio } end) then
+        if out and sharesPass(c, (barHere(c)), Route.FILL_SHARE) and put(c, out, route.hereLeast, function(v) return { why = "room", kind = kind, ratio = v.ratio } end) then
           -- (What it took off, by the same measure: all of them within HERE_LOSS of what the plan gave at the first look.)
           local cost = math.max(0, 1 - rateWithin() * (1 - Route.HERE_LOSS) / math.max(route.hereLeast, 1e-9) - route.hereSum)
           local id
@@ -8652,7 +8759,7 @@ function Route.Select(stops, here, opts)
         any, weak, held = true, nil, classHeld()
         base, own = math.max(base, planRate()), math.max(own, planRate())
       end
-      for _ = 1, Route.WALKED_TRIES do
+      for _ = 1, stand and 0 or Route.WALKED_TRIES do
         local allowed, by, c, run = allowedNow(), {}, nil, nil
         local function open(u) return not (u.chosen or u.parted) and allClass(u) and allowed(u) end
         for _, u in ipairs(units) do
@@ -8682,7 +8789,7 @@ function Route.Select(stops, here, opts)
       return any
     end
     local changed, gone = false, {}
-    if route.minutes > horizon + Route.PLAN_OVER then
+    if not stand and route.minutes > horizon + Route.PLAN_OVER then
       local out, _, sets = makeRoom(weakest(true), { units = {}, ratio = math.huge }, route.minutes - horizon, 0)
       gone = out and takeOut(out) or gone
       for _, w in ipairs(sets or {}) do
@@ -8693,7 +8800,7 @@ function Route.Select(stops, here, opts)
     local function again()
       weak, list = nil, nil
       local tried = {}
-      for _ = 1, Route.WALKED_TRIES do
+      for _ = 1, stand and 0 or Route.WALKED_TRIES do
         weak = weak or weakest(true)
         list = list or left()
         local c
@@ -11244,10 +11351,11 @@ end
 -- The last plan, for a new one (Route.Select's opts.prev), unless it is
 -- done or on another continent (one it did not cross to): its quests still
 -- to do, by the place of their first step still to do ({ [q] = place }),
--- their titles, the quests that were in the log then, the class quests it
--- took for less than its bar (class = { [q] = true }), and what it let in for
--- being where the character stood (here = { [q] = { id, cost } }: its
--- hereFirst, hereTook).
+-- their titles, its steps and stops, the quests that were in the log then
+-- ({ [q] = true, or "ready" to hand in }), the class quests it took for less
+-- than its bar (class = { [q] = true }), what it let in for being where the
+-- character stood (here = { [q] = { id, cost } }: its hereFirst, hereTook), and
+-- those that had left their group (left = { [q] = its groupLeft's }).
 function Route.PrevOf(old, at)
   if type(old) ~= "table" or type(old.steps) ~= "table" or type(old.stops) ~= "table" then return nil end
   if at and at.cont and old.at and old.at.cont and at.cont ~= old.at.cont then
@@ -11273,7 +11381,8 @@ function Route.PrevOf(old, at)
   end
   if not any then return nil end
   local quests = type(old.planLog) == "table" and old.planLog or type(old.quests) == "table" and old.quests or {}
-  local class, here = {}, {}
+  local class, here, left = {}, {}, {}
+  for _, g in ipairs(type(old.groupLeft) == "table" and old.groupLeft or {}) do for _, e in ipairs(g.left) do left[e.q] = e end end
   for _, q in ipairs(type(old.classRule) == "table" and type(old.classRule.taken) == "table" and old.classRule.taken or {}) do class[q] = true end
   for _, q in ipairs(type(old.hereFirst) == "table" and old.hereFirst or {}) do
     local e = type(old.hereTook) == "table" and type(old.hereTook[q]) == "table" and old.hereTook[q] or {}
@@ -11285,7 +11394,8 @@ function Route.PrevOf(old, at)
     local o = type(p) == "table" and p.afterTurnin and here[tonumber((p.afterTurnin:sub(2)))]
     if o then e.id = o.id end
   end
-  return { rank = rank, titles = titles, quests = quests, steps = old.steps, nextStop = nextStop, from = from, class = class, here = here }
+  return { rank = rank, titles = titles, quests = quests, steps = old.steps, stops = old.stops, nextStop = nextStop, from = from,
+    class = class, here = here, left = left }
 end
 
 -- What changed since the last plan: { added = { { q, title, why } }, dropped
@@ -11320,6 +11430,27 @@ function Route.Changes(prev, keptQ, stops, swaps, log, better, low)
   end
   if #added == 0 and #dropped == 0 and not better then return nil end
   return { added = added, dropped = dropped, better = better }
+end
+
+-- Is plan r the last one, that stayed when the player asked for a new one
+-- (r.again)? Not once the AI has given it another order.
+function Route.Stays(r) return type(r.again) == "table" and r.again.stays and not r.again.ai or false end
+
+-- The same for /ia datos (r.again: { stays, last, new (what each gives an
+-- hour), lacks (the new one had class quests or some for being here that the
+-- last one lacks), why (the last one was not weighed), ai (since then in the
+-- AI's order) }): "stays: 14272 xp/h as it stands, the best new plan 14395
+-- (more than 3% better needed)".
+Route.AGAIN_WHY = { asked = "other options or notes, or the route's own order asked for in place of the AI's",
+  away = "you have left its way",
+  over = "nothing of it left to do, or no longer a plan (too long, too many stops, or one no way leads to)" }
+function Route.AgainText(r)
+  local e = type(r) == "table" and type(r.again) == "table" and r.again or nil
+  if not e then return nil end
+  if e.why then return "not weighed: " .. (Route.AGAIN_WHY[e.why] or tostring(e.why)) end
+  return string.format("%s: %d xp/h as it stands, the best new plan %d (%s)%s", e.stays and "stays" or "replaced", num(e.last) or 0, num(e.new) or 0,
+    e.lacks and "with class quests, or some for being here, that the last one lacks" or string.format("more than %d%% better needed", floor(Route.STAY_MARGIN * 100 + 0.5)),
+    e.ai and ", since then in the AI's order" or "")
 end
 
 -- "Changed since the last plan: added Bluff Errand (picked up by you);
@@ -11521,7 +11652,8 @@ end
 -- opts (Route:RefillUnderSteer): { at = where to plan from (else where the
 -- character stands), fresh = without the last plan's quests, notes and
 -- steer = the steering to use (else the character's), dryRun = only
--- worked out: returned with its lastBuild, nothing kept or changed }.
+-- worked out: returned with its lastBuild, nothing kept or changed, own =
+-- asked for the route's own order alone (Route:Plan's localOnly) }.
 function Route:NewPlan(built, yield, opts)
   yield = yield or function() end
   opts = opts or {}
@@ -11555,6 +11687,12 @@ function Route:NewPlan(built, yield, opts)
   -- for yet go to the AI; its answer applies them (Route:OnResult).
   local notes = opts.notes or self:Notes()
   local steer = opts.steer or (notes and self:SteerFor(notes)) or nil
+  -- Was the last plan made for what this one is: the same options and notes?
+  -- And not one in the AI's order, when the route's own is asked for.
+  local wishes = self:Wishes()
+  if prev then
+    prev.same = old.wishes == wishes and Route.NotesKey(old.notes) == Route.NotesKey(notes) and not (opts.own and Route.AiOrder(old))
+  end
   -- (New notes: what Build found is kept, to plan again under the steer the AI's answer brings.)
   if notes and not steer and not opts.dryRun then self.lastBuilt = { built = copyBuilt(built) } else self.lastBuilt = nil end
   -- Quests with a stop the ground can't reach now (Route.OutOfReach: behind
@@ -11644,23 +11782,30 @@ function Route:NewPlan(built, yield, opts)
     for _, s in ipairs(list) do out[s.id] = s end
     return out
   end
-  -- The plan of candidates v, with or without the last plan's quests, in the
-  -- local order, with what its rate needs: { steps, r, minutes, info }. Select
-  -- marks the stops it keeps, so the plan used is the one chosen last.
-  -- classBase: Route.Select's.
-  local function choose(withPrev, v, classBase)
+  -- The order `steps` of the stops k, with what its rate needs: { steps, r, minutes }.
+  local function orderOf(steps, k)
+    yield()
+    local o = { steps = steps, r = { stops = byIdOf(k), at = at, hearth = hearth, crossings = crossById, rested = rested } }
+    o.minutes = (Route.OrderMinutes(steps, o.r, ctx, nil, at))
+    return o
+  end
+  -- What Route.Select makes of candidates v (last, classBase, stand: its opts).
+  -- It marks the stops it keeps, so the plan used is the one picked last.
+  local function pick(v, last, classBase, stand)
     local k, b, i = Route.Select(v.offered, at, { outlook = v.outlook, flights = flights, level = built.level,
-      prev = withPrev and prev or nil, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
-      minMinutes = minMinutes, rested = rested, lastChance = lastChance, classBase = classBase })
-    local orderOpts = { hearth = hearth, crossings = crossings, speed = speed, speedRaw = speedRaw, yield = yield }
+      prev = last, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
+      minMinutes = minMinutes, rested = rested, lastChance = lastChance, classBase = classBase, stand = stand })
     Route.MarkAlike(k, needs, speedRaw, calib.work, built.level)
     yield()
-    local function walked(steps)
-      yield()
-      local o = { steps = steps, r = { stops = byIdOf(k), at = at, hearth = hearth, crossings = crossById, rested = rested } }
-      o.minutes = (Route.OrderMinutes(steps, o.r, ctx, nil, at))
-      return o
-    end
+    return k, b, i
+  end
+  -- The plan of candidates v, with or without the last plan's quests, in the
+  -- local order, with what its rate needs: { steps, r, minutes, info }.
+  -- classBase: Route.Select's.
+  local function choose(withPrev, v, classBase)
+    local k, b, i = pick(v, withPrev and prev or nil, classBase)
+    local orderOpts = { hearth = hearth, crossings = crossings, speed = speed, speedRaw = speedRaw, yield = yield }
+    local function walked(steps) return orderOf(steps, k) end
     local function better(seq) return walked(stepsFor((Route.Relocate(Route.Beside(seq, at, ctx), at, ctx, yield)), at, flights, ctx)) end
     local o = walked(withPrev and prev.onWay and Route.KeptOrder(k, prev.steps, at, flights, orderOpts)
       or Route.LocalOrder(k, at, flights, orderOpts))
@@ -11765,34 +11910,126 @@ function Route:NewPlan(built, yield, opts)
   end
   built.stops = use.stops
   local offered = use.offered
-  if prev then
-    local fk, fb, fi, fs, freshOrder = kept, beyond, info, steps, order
-    -- (Its marks on the stops and the zones, to put back when it is the one used.)
+  -- (The marks on a plan's stops and zones, to put back when another was picked since: returns what does it.)
+  local function marked(stops, zones)
     local marks = {}
-    for _, list in ipairs({ fk, fi.outlook }) do
+    for _, list in ipairs({ stops, zones }) do
       for _, s in ipairs(list) do
         local was = {}
         for k, v in pairs(s) do was[k] = v end
         marks[#marks + 1] = { s = s, was = was }
       end
     end
-    yield()
-    -- (Its class quests are not blamed for what else a fresh plan does better.)
-    kept, beyond, info, steps, order = choose(true, use, { most = info.classes and info.classes.base })
-    -- (A class quest of the last plan is not lost to that, nor what is here: against.)
-    if against(freshOrder, order, prev) > rated(order) * (1 + (info.trimmed and 0 or Route.PLAN_MARGIN)) then
-      better = { fresh = rated(freshOrder), kept = rated(order) }
+    return function()
       for _, e in ipairs(marks) do
         for k in pairs(e.s) do if e.was[k] == nil then e.s[k] = nil end end
         for k, v in pairs(e.was) do e.s[k] = v end
       end
-      kept, beyond, info, steps = fk, fb, fi, fs
+    end
+  end
+  -- The last plan as it stands, as a plan of its own (what choose returns):
+  -- what it has still to do, in its order, from where the character is now,
+  -- by today's minutes and experience. A quest of it that is no candidate now
+  -- (done elsewhere, skipped, its level, the steer), or only one on the way
+  -- since, leaves it first, whole and with what only it opens.
+  -- i: the new plan's info; others: the new plans (choose's orders), for the
+  -- quests that join it. nil when nothing of it is left, or when it no longer
+  -- makes a plan: too long, too many stops, or one no way leads to.
+  local function stands(i, others)
+    local now, has, out, anew, seq = {}, {}, {}, {}, {}
+    for _, s in ipairs(offered) do now[s.id] = s end
+    for _, st in ipairs(prev.steps) do if not st.state and st.stop and now[st.stop] then has[st.stop] = true end end
+    for id, was in pairs(prev.stops) do if now[id] and now[id].onWay and not was.onWay then out[was.q] = true end end
+    -- (Put in anew, whole and where they cost the least: one with work the
+    -- quest log names since; and, when a new plan has it, one the player
+    -- accepted or finished since, or ready to hand in close by.)
+    for _, s in ipairs(offered) do
+      local q, was, d = s.q, prev.quests[s.q], s.complete and measured(at, s)
+      local new = built.logQuests[q] and (not was or s.complete and (was ~= "ready" or d and d <= Route.NEAR_TURNIN))
+      if not has[s.id] and (prev.rank[q] or new and (others[1].r.stops[s.id] or others[2].r.stops[s.id])) then anew[q] = {} end
+    end
+    for _, s in ipairs(offered) do if anew[s.q] then table.insert(anew[s.q], s) end end
+    for _, st in ipairs(prev.steps) do
+      local s = not st.state and st.stop and now[st.stop]
+      if s and not out[s.q] and not anew[s.q] then
+        -- (One for a level still to come: held to it as that of a plan in use is.)
+        s.held = prev.stops[s.id].held
+        seq[#seq + 1] = s
+      end
+    end
+    for _, q in ipairs(sortedKeys(anew)) do seq = insertUnit(ctx, seq, { stops = anew[q] }, 1, #seq + 1, at) or seq end
+    -- (Each after what it needs: a follow-up may stand before a hand-in put in anew, or moved since for work still to do.)
+    local need, done, order = prerequisites(seq), {}, {}
+    for _ = 1, #seq do
+      for _, s in ipairs(seq) do
+        if not done[s.id] and allDone(need(s), done) then done[s.id], order[#order + 1] = true, s break end
+      end
+    end
+    seq = order
+    local st = stepsFor(seq, at, flights, ctx)
+    seq = Route.StopsOf({ steps = st, r = { stops = now } })
+    if #seq > Route.MAX_STOPS then return nil end
+    local k, b, i2 = pick(use, prev, { most = i.classes and i.classes.base }, { seq = seq, info = i })
+    -- (A stop no way leads to now.)
+    if #k < #seq then return nil end
+    -- (Its class quests are held to their rule still, Route.Select's improve: one too dear by now, or no longer near, goes.)
+    local k2, b2, i3 = i2.improve(i2.seq, function() return true end)
+    if k2 then
+      k, b, i2 = k2, b2, i3
+      st = stepsFor(i2.seq, at, flights, ctx)
+    end
+    local o = orderOf(st, k)
+    o.info = i2
+    if #k == 0 or o.minutes > horizon + Route.PLAN_OVER then return nil end
+    return k, b, i2, st, o
+  end
+  -- (again: what became of the last plan as it stands; spare: the quests of a new one it stays without.)
+  local again, spare = nil, {}
+  if prev then
+    local fk, fb, fi, fs, fresh, back = kept, beyond, info, steps, order, marked(kept, info.outlook)
+    yield()
+    -- (Its class quests are not blamed for what else a fresh plan does better.)
+    kept, beyond, info, steps, order = choose(true, use, { most = info.classes and info.classes.base })
+    -- (A class quest of the last plan is not lost to that, nor what is here: against.)
+    if against(fresh, order, prev) > rated(order) * (1 + (info.trimmed and 0 or Route.PLAN_MARGIN)) then
+      better = { fresh = rated(fresh), kept = rated(order) }
+      back()
+      kept, beyond, info, steps, order = fk, fb, fi, fs, fresh
+    end
+    -- And before either the last plan as it stands holds, unless that new one
+    -- is worth more than STAY_MARGIN more: planning again never makes a plan
+    -- worse, and changes it only for a clear gain. But what the new one let in
+    -- for less than its bar and this one lacks, class quests and what is here,
+    -- may cost what it may cost any plan (against), with no margin on top.
+    -- Not one made for something else (prev.same: the options, the notes), nor
+    -- for one who has left its way: a new plan begins with what is there.
+    again = { why = not prev.same and "asked" or not prev.onWay and "away" or nil }
+    if not again.why then
+      yield()
+      back = marked(kept, info.outlook)
+      local k, b, i, st, o = stands(info, { fresh, order })
+      if o then
+        local own = against(o, order, { rank = info.kept, here = info.hereTook or {} })
+        again.last, again.new, again.lacks = floor(rated(o) + 0.5), floor(rated(order) + 0.5), own < rated(o) or nil
+        again.stays = against(order, o, prev) <= own * (again.lacks and 1 or 1 + Route.STAY_MARGIN) or nil
+      else
+        again.why = "over"
+      end
+      if again.stays then
+        spare = info.kept
+        kept, beyond, info, steps, order, better = k, b, i, st, o, nil
+      else
+        back()
+        if better and o then better.kept = rated(o) end
+      end
     end
   end
   local stops = byIdOf(kept)
-  -- (Its quests are settled: from here on only its order changes.)
-  steps = Route.HandInsUp(steps, { stops = stops, at = at, hearth = hearth, crossings = crossById, rested = rested }, at, flights, ctx, nil,
-    horizon + Route.PLAN_OVER)
+  -- (Its quests are settled: from here on only its order changes, and the last plan's not at all.)
+  if not (again and again.stays) then
+    steps = Route.HandInsUp(steps, { stops = stops, at = at, hearth = hearth, crossings = crossById, rested = rested }, at, flights, ctx, nil,
+      horizon + Route.PLAN_OVER)
+  end
   -- What the plan reached before prune drops the rest (for Route:RouteReason,
   -- the "nearby left out" diagnostics).
   local reached = {}
@@ -11950,15 +12187,17 @@ function Route:NewPlan(built, yield, opts)
     -- (The plan's areas, each a place: Route.BlockFor. The quests in the log
     -- placed against the game's place: Route.LogPlace, for /ia datos.)
     seeds = info.seeds, placeConflicts = built.placeConflicts,
-    -- The steering this plan was made with (the notes, the steer when known).
-    notes = notes, steer = steer, zoneNames = notes and zoneNameList() or nil,
+    -- The steering this plan was made with (the notes, the steer when known), and the options (Route:Wishes).
+    notes = notes, steer = steer, zoneNames = notes and zoneNameList() or nil, wishes = wishes,
     steerApplied = steer and { pool = #steerOut } or nil,
   }
   for id, title in pairs(built.placeWait or {}) do r.placeWait[id] = title end
   -- The quest log as it was for this plan (r.quests grows as quests are
   -- picked up): what the next plan calls "picked up by you".
+  -- ("ready": to hand in then.)
   r.planLog = {}
-  for id in pairs(built.logQuests or {}) do r.planLog[id] = true end
+  local log = Route.Log()
+  for id in pairs(built.logQuests or {}) do r.planLog[id] = log[id] and log[id].complete and "ready" or true end
   -- The plan's minutes and experience, by the time model, on its own
   -- steps; the kill experience apart (rested included). The plan's horizon
   -- from here on is its length: the AI's order and the route's own are
@@ -12026,8 +12265,8 @@ function Route:NewPlan(built, yield, opts)
   -- never adds them back (Route:AddLooked).
   local notKept = {}
   for _, s in ipairs(offered) do
-    -- (Not one above the limit when it was weighed: a level later it is another matter.)
-    if s.kind == "pickup" and not stops[s.id] and num(s.q) and not s.atLevel then notKept[#notKept + 1] = s.q end
+    -- (Not one above the limit when it was weighed: a level later it is another matter. Nor one of the new plan that the last one stays without.)
+    if s.kind == "pickup" and not stops[s.id] and num(s.q) and not s.atLevel and not spare[s.q] then notKept[#notKept + 1] = s.q end
   end
   table.sort(notKept)
   r.notKept = #notKept > 0 and notKept or nil
@@ -12043,7 +12282,18 @@ function Route:NewPlan(built, yield, opts)
     end
   end
   if r.chains then table.sort(r.chains, function(a, b) return a.id < b.id end) end
+  -- (The last one, when it stays: only what joined it, or left it.)
   r.changed = Route.Changes(prev, keptQ, offered, info.swaps, built.logQuests, better, info.low)
+  -- (What became of the last plan: Route.AgainText.)
+  r.again = again
+  if again and again.stays then
+    -- (Its order with the AI's texts, and still the AI's when it was.)
+    local todo = {}
+    for _, st in ipairs(old.steps) do if not st.state then todo[#todo + 1] = st end end
+    Route.KeepText(r.steps, todo)
+    r.advice, r.loneFar, r.loneTaken, r.loneHubs = old.advice, old.loneFar, old.loneTaken, old.loneHubs
+    if Route.AiOrder(old) then r.source, r.model = "ai", old.model end
+  end
   r.pool = built.poolStats
   r.elsewhereContinent = Route.ContinentElsewhere(r, offered)
   Route.KeepShared(r, { groups = use.groups, share = use.share, left = use.left, needs = needs, follow = built.follow or {}, stops = built.stops,
@@ -12561,6 +12811,9 @@ function Route:RouteReason(r, id, rel)
     if not lb.reached[s.id] then return string.format("kept, past the step limit (%d)", Route.MAX_STEPS) end
     return "in the plan, since done or removed"
   end
+  -- Only in the new plan the last one was not changed for.
+  local stays = lb.why and lb.why[id]
+  if stays and stays.why == "stays" then return Route.VerdictDiag(stays) end
   for _, e in ipairs(lb.left or {}) do if e.q == id then return "not grouped (giver out of the way)" end end
   -- Left its group for its share (Route.GroupShares), and not worth it on
   -- its own either (one read only for the work it shares is not weighed alone).
@@ -12822,7 +13075,7 @@ function Route:Plan(localOnly, auto)
     end
     local built = self:Build(step)
     if type(built) ~= "table" then return built end
-    return self:NewPlan(built, step)
+    return self:NewPlan(built, step, { own = localOnly })
   end)
   self.driver = self.driver or CreateFrame("Frame")
   self.driver:SetScript("OnUpdate", function(f)
@@ -12966,6 +13219,7 @@ end
 Route.VERDICT_BARS = { share = "ROUTE_VERDICT_SHARE", last = "ROUTE_VERDICT_LAST",
   kept = "ROUTE_VERDICT_KEPT", close = "ROUTE_VERDICT_CLOSE" }
 Route.VERDICT_PLAIN = { split = "ROUTE_VERDICT_SPLIT", near = "ROUTE_VERDICT_NEAR", opener = "ROUTE_VERDICT_OPENER", swap = "ROUTE_VERDICT_SWAP",
+  stays = "ROUTE_VERDICT_STAYS",
   none = "ROUTE_VERDICT_NONE", away = "ROUTE_VERDICT_AWAY", level = "ROUTE_VERDICT_LEVEL", order = "ROUTE_VERDICT_ORDER" }
 -- With what its item takes when that drops seldom (e.drop: Route.DropText).
 function Route.VerdictText(e, texts)
@@ -13044,6 +13298,7 @@ function Route.VerdictDiag(e)
   elseif e.why == "level" then out = "above the level limit or its required level, and the plan doesn't bring the levels for it in time"
   elseif e.why == "order" then out = "could not be placed in the plan's order"
   elseif e.why == "swap" then out = "a better quest took its place"
+  elseif e.why == "stays" then out = "in the new plan, which was not enough better: the last one stays (lastPlan)"
   elseif e.why == "none" then out = "gives no experience"
   elseif e.why == "away" then out = "on another continent no known way reaches"
   else out = tostring(e.why) end
@@ -13662,6 +13917,7 @@ function Route:OnResult(res)
   for _, e in ipairs(leftOut or {}) do local s = r.stops[e.stop]; if s then aiWhy[s.q] = e.why ~= "" and e.why or nil end end
   Route.NoteOrder(r, readyWas, firstWas, "the AI's order", function(q) return aiWhy[q] end)
   r.source, r.sortedLocal = "ai", nil
+  if r.again then r.again.ai = true end
   r.advice = clean(data.advice, self.ADVICE_MAX)
   r.leftOut = leftOut
   r.dropped = all
@@ -14408,6 +14664,9 @@ function Route:BringBackSkipped()
   local n = #Route.SkippedList()
   local data = charData()
   if data then data.questsSkipped = nil end
+  -- (Another wish than the plan in use was made for: Route:NewPlan's prev.same.)
+  local r = self:Current()
+  if r then r.wishes = nil end
   self:Changed()
   return n
 end
@@ -17745,6 +18004,7 @@ function Route:SourceText(r)
   elseif ai and ai.state == "failed" then text = text .. " · " .. string.format(L.ROUTE_AI_FAILED, ai.error or "?") end
   if ai and ai.state ~= "asking" and num(ai.seconds) then text = text .. " · " .. string.format(L.ROUTE_AI_TOOK, ai.seconds) end
   if r.replanned == "questie" then text = text .. " · " .. L.ROUTE_QUESTIE_REPLANNED_SHORT end
+  if Route.Stays(r) then text = text .. " · " .. L.ROUTE_STAYS end
   if not r.questie then text = text .. " · " .. (r.questieLoading and L.ROUTE_QUESTIE_LOADING or L.ROUTE_NO_QUESTIE) end
   return text
 end
@@ -19326,6 +19586,8 @@ function Route:Diagnostics()
     for _, e in ipairs(r.changed.dropped or {}) do parts[#parts + 1] = string.format("-%d %s (%s)", e.q, tostring(e.title), e.why) end
     d.changed = table.concat(parts, ", ")
   end
+  -- What became of the plan before it: whether that one stays (Route:NewPlan).
+  d.lastPlan = Route.AgainText(r)
   -- The AI's order against the route's own (Route:OnResult): rated over one
   -- length (Route.RateLength), with the minutes each takes (none with the
   -- app's own rates); its travel for the same stops, and its experience.

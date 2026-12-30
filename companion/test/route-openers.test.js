@@ -13,7 +13,7 @@ import { runLua } from './helpers.js';
 import { BOOT, JOBS, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
 const json = (script, before = '', globals = {}) =>
-  JSON.parse(runLua(JOBS + before + BOOT + 'REAL_RULES()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE));
+  JSON.parse(runLua(JOBS + before + BOOT + 'REAL_RULES() STAY_OFF()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE));
 
 // Six camps by the character; an errand to the east (501), and the quest its hand-in opens there (502).
 const CAMPS = `

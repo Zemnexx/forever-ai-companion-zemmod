@@ -36,6 +36,7 @@ const WORLD = `
 
 test('a pick-up skipped by hand stays out of every later plan with its own reason, not only the next one; seven days later it is back', () => {
   const out = json(`
+    STAY_OFF()
     local a = {}
     local r = PLAN(true)
     a.before = IN_PLAN(r, 3001)
@@ -75,6 +76,7 @@ test('a pick-up skipped by hand stays out of every later plan with its own reaso
 
 test('un-skipping the step, or picking the quest up after all, ends the record; an objective skipped records nothing; a quest in the log is never left out by a record', () => {
   const out = json(`
+    STAY_OFF()
     local a = {}
     local r = PLAN(true)
     ns.Route:Skip(STEP_OF(r, "p3001"))

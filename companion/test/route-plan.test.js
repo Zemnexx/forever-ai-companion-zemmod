@@ -51,6 +51,7 @@ const CAMPS = `
 
 test('stability: 500 yd on, the same quests in the same order; in another zone at least 80% stay', () => {
   const out = json(FLIGHTS + `
+    STAY_OFF()
     local r = PLAN(true)
     local a = { first = QIDS(r), minutes = r.minutes, frames = r.frames }
     GO(1440, 0.5, 0.625)

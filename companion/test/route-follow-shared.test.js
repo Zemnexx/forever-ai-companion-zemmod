@@ -33,7 +33,7 @@ const world = ({ work = 'nil', path = 2000, back = '{ 50, 56 }', more = '' } = {
   JOB(203, "Skins", { 50.5, 50 }, { 60, 56 }, 2000, { count = 20 })
 `;
 const READY = 'IN_LOG(201) COMPLETE[201] = true IN_LOG(203) ';
-const json = (script, before = world() + READY) => JSON.parse(runLua(JOBS + before + BOOT + 'REAL_RULES()\n' + script, {}, ROUTE_FILES, ROUTE_PRELUDE));
+const json = (script, before = world() + READY) => JSON.parse(runLua(JOBS + before + BOOT + 'REAL_RULES() STAY_OFF()\n' + script, {}, ROUTE_FILES, ROUTE_PRELUDE));
 const planned = (before, script = '') => json(`${script} RESULT = ns.Json.Encode(SEEN(PLAN(true)))`, before);
 
 test('hand in, pick up, then the work both need, once', () => {

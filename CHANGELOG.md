@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.37.0 (addon 1.49.0)
+
+### Fixed: planning again could change the plan for no reason, or make it worse
+
+Each "Plan again" put the plan together anew. On the same spot, with nothing changed, 21 of 54 test plans still changed at the third or fourth click, and 19 got over 1% worse on the way, by up to 20%. City errands and class quests could drop out again.
+
+- **Your plan stays unless a new one is clearly better.** What is left of it is weighed as it stands, from where you are now and with today's numbers. A new plan takes its place only when it gives over 3% more XP an hour. If it stays, the view and the tracker say "Nothing better found: your plan stays."
+- **What you did since counts.** A quest you accepted joins the plan if a new one would have it, a quest handed in or now too low leaves it, and one you skipped stays out. With other options or notes, or when you have left the plan's way, you get a new plan as before.
+- An errand right where you stand or a class quest that only the new plan has can still come in when it costs a little, within the 5% each of those rules allows.
+- None of the 54 plans changes any more after the second click. Two get worse once, by 2 and 3%, for errands right beside the character.
+
+### Fixed: errands in the city missing from the first plan
+
+- What is worth its time where you stand, but had no room, was weighed a second time and could fall just short. The first verdict counts now: from Orgrimmar the level 12 orc's first plan has Yelmak's Medley and Whuut's the Rush.
+- 1.46.0 and 1.47.0 said so already. That held on test data without Questie's own corrections, not with them.
+- `/ia datos` has a new line, `lastPlan`: whether the last plan stayed, and why.
+- Tested on the stand-in only.
+
 ## 2.37.0 (addon 1.48.0)
 
 ### Fixed: quests in the route that can't be done alone

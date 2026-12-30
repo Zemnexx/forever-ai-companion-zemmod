@@ -45,7 +45,7 @@ const CITY = `
   ITEMS[7106] = { name = "Looted", npcDrops = { 7005 }, vendors = { 7003 } }
 `;
 const lua = (script, before = '', globals = {}) => runLua(JOBS + CITY + before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
-const json = (script, before, globals) => JSON.parse(lua(`local R, QH, out = ns.Route, ns.QuestHelp, {}\nREAL_RULES()\n${script}\nRESULT = ns.Json.Encode(out)`, before, globals));
+const json = (script, before, globals) => JSON.parse(lua(`local R, QH, out = ns.Route, ns.QuestHelp, {}\nREAL_RULES() STAY_OFF()\n${script}\nRESULT = ns.Json.Encode(out)`, before, globals));
 
 test('an errand: a delivery, objects, items held or sold, a place to see, all in one capital; never one with a creature to kill or loot, an item nobody knows a source of, a kind, or a place elsewhere', () => {
   const is = {
@@ -330,6 +330,20 @@ test('its bar is the one it passed in the fill, though the plan is better by now
   assert.deepEqual(out.here, [610, 611]);
 });
 
+test('worth its bar in the fill, with no room: that stands, though the order walked asks a few seconds more for it', () => {
+  // 150 a minute against a bar of 149 there, 146 once it takes 6 seconds more. One choice: the pair, not 610 by itself.
+  const run = (xp) => filled(FULL(10, `XPS[611][2] = ${xp}`), `R.HERE_FIRST = 1
+    local select, order, offered = R.Select, R.LocalOrder, nil
+    function R.Select(stops, here, opts) offered = stops return select(stops, here, opts) end
+    function R.LocalOrder(...)
+      for _, s in ipairs(offered) do if s.id == "o610" then s.minutes = s.minutes + 0.1 end end
+      return order(...)
+    end`);
+  assert.deepEqual(run(410).here, [610, 611]);
+  // Under it in the fill: not worth it.
+  assert.deepEqual(run(398).here, []);
+});
+
 // Planned again where the character still stands (the owner's click on "Plan
 // again"). AGAIN: a plan, with the plan's rate grown since its fill as above:
 // 610 no longer passes its bar at the last look, so as an ordinary quest of
@@ -348,8 +362,11 @@ const times = (script, before = FULL()) => json(`${AGAIN}\n${script}`, before);
 const HERE = `p610 o610 t610 p611 t611 ${far(8)}`;
 
 test('planned again and again from there: what came in for being here stays, and the plan with it', () => {
-  const out = times('for i = 1, 4 do out[i] = AGAIN() end');
-  for (const [i, plan] of out.entries()) assert.deepEqual([plan.line, plan.here, plan.rate, plan.err], [HERE, [610, 611], out[0].rate, false], `plan ${i + 1}`);
+  // (A new plan each time, and the last one as it stands.)
+  for (const stay of ['', 'STAY_ON() ']) {
+    const out = times(`${stay}for i = 1, 4 do out[i] = AGAIN() end`);
+    for (const [i, plan] of out.entries()) assert.deepEqual([plan.line, plan.here, plan.rate, plan.err], [HERE, [610, 611], out[0].rate, false], `${stay}plan ${i + 1}`);
+  }
   // The errand done, what it opened stays the same way, though 611 alone counts then.
   const rest = times(`
     AGAIN()
@@ -399,6 +416,8 @@ test('those kept count: never more than HERE_FIRST choices nor HERE_LOSS in all,
   assert.deepEqual(later(''), ['624', '622 623 624', '622 623 624']);
   assert.deepEqual(later('R.HERE_FIRST = 2'), ['624', '623 624', '623 624']);
   assert.deepEqual(later('R.HERE_LOSS = 0.03'), ['624', '624', '624']);
+  // The last plan does not stay without them, though it earns more: a plan may lose that much for them.
+  assert.deepEqual(later('STAY_ON()'), ['624', '622 623 624', '622 623 624']);
 });
 
 test('an errand and all it opens came in as one choice, and stay one when each stands by itself', () => {
@@ -427,8 +446,8 @@ test('an errand and all it opens came in as one choice, and stay one when each s
 
 test('a fresh plan without it does not win for that alone', () => {
   // Worth less than its bar by now, so a plan made afresh leaves it: 5% better, with a margin of 3%.
-  const run = (loss) => times(`
-    R.PLAN_MARGIN = 0.03
+  const run = (loss, set = '') => times(`
+    R.PLAN_MARGIN = 0.03 ${set}
     out.first = AGAIN()
     XPS[611][2] = 300
     R.HERE_LOSS = ${loss}
@@ -438,6 +457,8 @@ test('a fresh plan without it does not win for that alone', () => {
   const kept = run(0.05);
   assert.deepEqual([kept.next.here, kept.fresh.here, kept.fresh.line], [[610, 611], [], far(10)]);
   assert.ok(kept.fresh.rate > kept.next.rate * 1.03, `${kept.fresh.rate} against ${kept.next.rate}`);
+  // Nor against the last plan as it stands.
+  assert.deepEqual(run(0.05, 'STAY_ON() R.PLAN_MARGIN = -1').next.here, [610, 611]);
   // More than it may cost: like any other, and the fresh plan is used.
   assert.deepEqual([run(0.01).next.here, run(0.01).next.line], [[], far(10)]);
 });

@@ -157,6 +157,12 @@ export const DRIVE = `
   -- about the rest of the route; route-floor.test.js and the tests of what
   -- a plan chooses turn them on.
   function LONE_RULE_OFF() ns.Route.CHEAP_MIN, ns.Route.LAST_CHANCE_LEVELS = 1e9, 0 end
+  -- The last plan stays unless a new one is clearly better (Route.STAY_MARGIN;
+  -- route-stays.test.js). Off: always the new one, for the tests of what one
+  -- is made of, the last plan's quests with it.
+  local margin
+  function STAY_OFF() margin = margin or ns.Route.STAY_MARGIN; ns.Route.STAY_MARGIN = -2 end
+  function STAY_ON() ns.Route.STAY_MARGIN = margin end
   function LONE_RULE_ON() ns.Route.CHEAP_MIN, ns.Route.LAST_CHANCE_LEVELS = REAL_CHEAP_MIN, REAL_LAST_LEVELS end
   -- Lua source for a table (the saved variables, for a "reload").
   function SERIALIZE(v)
@@ -525,7 +531,8 @@ export const JOBS = `
 //            elite one not easy...), or an escort to pick up
 // "room", "left" and "class" are worked out here on the plan's own order, by its own
 // time model: the other plan is built (the weakest quests out with what only they
-// open, a group's work done again without them) and weighed whole.
+// open, a group's work done again without them) and weighed whole. The last plan
+// that stayed (Route.Stays) may be STAY_MARGIN worse than that: no more was found.
 // A test that makes such a plan on purpose says so: SANITY_OFF("room", ...);
 // SANITY_TAKE() gives what was found so far, and forgets it.
 export const SANITY = `
@@ -690,6 +697,7 @@ export const SANITY = `
       end
       return gone
     end
+    local function slack(r) return 1 + (R.Stays(r) and R.STAY_MARGIN or 0) end
     local function classes(r, seq, ctx)
       local rule, all, one = r.classRule, {}, {}
       if type(rule) ~= "table" or #seq == 0 then return end
@@ -805,7 +813,7 @@ export const SANITY = `
         -- (Below LEVEL_GATE_BELOW a far trip waits, whatever it is worth.)
         if alt and away and (lb.level or 60) < R.LEVEL_GATE_BELOW and travel >= R.FAR_TRIP_MIN then alt = nil end
         if alt and room(alt) then
-          if holds(alt) and ratio > now * (1 + R.KEEP_MARGIN) and rate2 > now * 1.02 then
+          if holds(alt) and ratio > now * (1 + R.KEEP_MARGIN) and rate2 > now * 1.02 * slack(r) then
             bad("left", "%s is not in the plan, %.0f xp/min against its %.0f, with room for it", key, ratio, now)
           end
         elseif alt then
@@ -825,7 +833,7 @@ export const SANITY = `
               local other = with(r, without(seq, closure(seq, gone)), c, ctx)
               if other and room(other) then
                 local rate3 = weigh(r, other, ctx)
-                if holds(other) and rate3 > now * 1.015 then
+                if holds(other) and rate3 > now * 1.015 * slack(r) then
                   bad("room", "%s is not in the plan, %.0f xp/min; for %s the plan gives %.0f instead of %.0f", key, ratio, table.concat(names, "+"), rate3, now)
                 end
                 break

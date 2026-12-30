@@ -260,7 +260,7 @@ test('a trip covers SEA_ZONES zones at most, and the plan again keeps it', () =>
   assert.equal(three.cross, 1, three.path);
   for (const q of [21, 23, 26]) assert.ok(three.q.includes(q), three.path);
   assert.equal(plan(four, 'ns.Route.SEA_ZONES = 2').cross, 0, 'two zones hold two quests with work only');
-  const again = plan(four, 'PLAN(true)');
+  const again = plan(four, 'STAY_OFF() PLAN(true)');
   assert.deepEqual(again.q, three.q);
 });
 

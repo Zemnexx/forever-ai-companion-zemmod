@@ -13,7 +13,7 @@ import { DEFAULTS } from '../src/config.js';
 import { LONG_ANSWER_TOKENS } from '../src/providers.js';
 import { BOOT, ROUTE_FILES, ROUTE_PRELUDE } from './route-game.js';
 
-const lua = (script, globals = {}, before = '') => runLua(before + BOOT + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
+const lua = (script, globals = {}, before = '') => runLua(before + BOOT + 'STAY_OFF()\n' + script, globals, ROUTE_FILES, ROUTE_PRELUDE);
 const json = (script, globals, before) => JSON.parse(lua(script, globals, before));
 
 // Level 48 in the Barrens, 570 yd from the Ratchet dock. OFFER: a quest to
@@ -190,6 +190,36 @@ test('the hearthstone instead when it is bound across the sea and ready; the boa
   assert.deepEqual(out.used, [0, 1]);
   assert.deepEqual([out.cooldown.hearth, out.cooldown.cross], [0, 1]);
   assert.ok(out.minutes < out.cooldown.minutes, `the hearthstone is quicker: ${out.minutes} vs ${out.cooldown.minutes}`);
+});
+
+test('the last plan crosses and no way leads there now: no plan any more, a new one is made', () => {
+  const out = json(`
+    STAY_ON()
+    local r = PLAN(true)
+    local a = { first = COUNT(r, "cross") }
+    r = PLAN(true)
+    a.again = { ns.Route.Stays(r), COUNT(r, "cross") }
+    ns.Route.CROSSINGS = {}
+    r = PLAN(true)
+    a.none = { r.again.why or false, COUNT(r, "cross"), #r.steps > 0, ns.Route.lastError or false }
+    RESULT = ns.Json.Encode(a)`, {}, SEA + GROMGOL);
+  assert.equal(out.first, 1);
+  assert.deepEqual(out.again, [true, 1]);
+  assert.deepEqual(out.none, ['over', 0, true, false]);
+  // A hand-in here with work over there, as the log names since: one crossing too many, so it goes, and the rest stays.
+  const work = json(`
+    STAY_ON()
+    ns.Route.CROSS_MAX = 1
+    local a = { first = QIDS(PLAN(true)) }
+    COMPLETE[5001], NEXT_WAYPOINT[5001], UIMAP[5001], ONMAP[1413] = nil, nil, 1434, {}
+    table.insert(ONMAP[1434], { questID = 5001, x = 0.36, y = 0.3 })
+    OBJECTIVES[5001] = { { text = "Beast slain: 0/5", type = "monster", numRequired = 5, numFulfilled = 0, finished = false } }
+    FIRE("QUEST_LOG_UPDATE")
+    local r = PLAN(true)
+    a.last, a.stays, a.err = QIDS(r), ns.Route.Stays(r), ns.Route.lastError or false
+    RESULT = ns.Json.Encode(a)`, {}, SEA + GROMGOL + 'ADD_QUEST(5001, "Report Here", 1413, 0.57, 0.52, true, 46)');
+  assert.ok(work.first.includes(5001), work.first.join());
+  assert.deepEqual([work.stays, work.last, work.err], [true, work.first.filter((q) => q !== 5001), false]);
 });
 
 test('at most two crossings: there and back by boat; a quest that would need a third is left out', () => {
@@ -552,7 +582,11 @@ test('the swap loop goes past a candidate that cannot make room for the next one
     ADD_QUEST(8300, "Mojache Task", 1444, 0.5, 0.46, false, 47); XP[8300] = 2500
     local swaps
     local select = ns.Route.Select
-    ns.Route.Select = function(...) local k, b, i = select(...); swaps = i.swaps; return k, b, i end
+    ns.Route.Select = function(stops, here, opts)
+      local k, b, i = select(stops, here, opts)
+      if not opts.stand then swaps = i.swaps end -- (the new plan's)
+      return k, b, i
+    end
     local r = PLAN(true)
     local parts = {}
     for _, w in ipairs(swaps) do parts[#parts + 1] = table.concat(w.add, "+") .. ">" .. table.concat(w.drop, "+") end

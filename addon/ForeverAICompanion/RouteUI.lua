@@ -176,10 +176,13 @@ function RouteUI:TrackerData()
   -- What planning is doing, for when the view is closed: under way, then the
   -- outcome for STATUS_SECONDS.
   local ai, t = r.ai, time()
+  local stays = Route.Stays(r) and t - (r.plannedAt or 0) <= self.STATUS_SECONDS
   if Route.building then
     d.status, d.planning = Route.autoPlanning and L.ROUTE_T_PLANNING_QUESTIE or L.ROUTE_T_PLANNING, true
   elseif ai and ai.state == "asking" then
-    d.status, d.planning = L.ROUTE_T_ASKING, true
+    d.status, d.planning = stays and L.ROUTE_STAYS or L.ROUTE_T_ASKING, true
+  elseif stays then
+    d.status = L.ROUTE_STAYS
   elseif ai and ai.state == "done" and r.aiAt and t - r.aiAt <= self.STATUS_SECONDS then
     d.status = L.ROUTE_T_AI_DONE
   elseif ai and ai.state == "failed" and ai.failedAt and t - ai.failedAt <= self.STATUS_SECONDS then

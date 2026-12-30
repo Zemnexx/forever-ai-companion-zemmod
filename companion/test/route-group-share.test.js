@@ -112,6 +112,21 @@ test('a quest whose giver is a detour before the shared work: the pair passes, i
   // As before this change: the two together.
   assert.deepEqual(en.before, [701, 702]);
   assert.deepEqual(en.beforeGroups, ['G1: quests 701+702 (pick up 701+702), shared Beast 701, area Ashenvale (54, 35)']);
+  // Planned again the last plan stays, and says the same: Far Errand out of it, and (under the usual 45 minutes) in by itself.
+  for (const least of [5, 45]) {
+    const again = json(FAR_XP + `
+      ns.Route.RELOCATE_MOVES, ns.Route.PLAN_MIN_MINUTES = 0, ${least}
+      local function said()
+        local r = PLAN(true)
+        local d = ns.Route:Diagnostics()
+        return { q = QIDS(r), groups = d.groups or false, notGrouped = d.notGrouped or false, left = ns.RouteUI:ViewData().leftOut or "",
+          reason = ns.Route:RouteReason(r, 702, 0) or false }
+      end
+      RESULT = ns.Json.Encode({ said(), said(), ns.Route.Stays(ns.Route:Current()) })`, {}, WORLD + NEAR + FAR);
+    assert.deepEqual([again[1], again[2]], [again[0], true]);
+    assert.equal(again[0].q.includes(702), least === 45);
+    assert.match(again[0].groups[0], /^G1: quests 701 \(702 left out of the group: 1000 xp for /);
+  }
   // Under the usual 45 minutes, with nothing else to do: out of the group all the same, and in by itself.
   const short = json(FAR_XP + `
     ns.Route.PLAN_MIN_MINUTES = 45

@@ -293,13 +293,26 @@ test('two versions of a quest in each place: never both in a plan, nor one with 
 
 // The first plan of such a world (MORE), and planned again on the spot, n in
 // all: { its order, its experience per hour }.
-const plans = (seed, low, on, n = 1) => JSON.parse(runLua(`SEED, LOW, LISTS, MORE, TURNS = ${seed}, ${low}, false, true, 1\n${JOBS}${WORLD}`
+const plans = (seed, low, on, n = 1, set = '') => JSON.parse(runLua(`SEED, LOW, LISTS, MORE, TURNS = ${seed}, ${low}, false, true, 1\n${JOBS}${WORLD}`
   + BOOT + 'REAL_RULES()\n' + `
   local R, out = ns.Route, {}
-  SANITY_OFF("room", "left")
+  SANITY_OFF("room", "left") ${set}
   R:SetOption("levelCap", RND(1, 3))
   R:SetOption("classQuests", ${on})
-  for i = 1, ${n} do local r = PLAN(true) out[i] = { line = LINE(r), rate = r.xpPerHour } end
+  for i = 1, ${n} do
+    local r = PLAN(true)
+    out[i] = { line = LINE(r), rate = r.xpPerHour, numbers = { r.minutes, r.xp, r.xpPerHour }, stays = R.Stays(r), odd = {}, blocks = {} }
+    for _, s in ipairs(R.StopsOf({ steps = r.steps, r = r })) do table.insert(out[i].blocks, s.block) end
+    -- (A quest said to share the work of a group whose work is its own, or the other way round.)
+    for _, g in ipairs(r.groups or {}) do
+      for _, q in ipairs(g.quests) do if (r.stops["o" .. q] or {}).group ~= g.id then table.insert(out[i].odd, q) end end
+    end
+    for _, g in ipairs(r.groupLeft or {}) do
+      for _, e in ipairs(g.left) do if (r.stops["o" .. e.q] or {}).group then table.insert(out[i].odd, e.q) end end
+    end
+  end
+  R:Resort("moved")
+  out[${n}].sorted = LINE(R:Current())
   RESULT = ns.Json.Encode(out)`, {}, ROUTE_FILES, ROUTE_PRELUDE));
 
 test('what class quests cost there: the plan gives about 5% less at most than with them planned like any other', () => {
@@ -311,7 +324,21 @@ test('what class quests cost there: the plan gives about 5% less at most than wi
 });
 
 test('planned again on the spot: a follow-up keeps sharing its work, though a plan made afresh does not go there by itself', () => {
-  const [first, ...again] = plans(29, true, true, 3);
+  // (The new plan's own doing, not because the last one stays.)
+  const [first, ...again] = plans(29, true, true, 3, 'STAY_OFF()');
   assert.match(first.line, / t280 p281 .* o243 o281 /);
-  for (const r of again) assert.deepEqual(r, first);
+  for (const r of again) assert.deepEqual([r.line, r.numbers], [first.line, first.numbers]);
+});
+
+test('planned again on the spot, again and again: another plan only for the better, once, and one that stays is the same to the last number', () => {
+  // (A group weighed quest by quest; a world that has something better; one where the next plan was worse.)
+  for (const [seed, low, on] of [[78, false, false], [3, true, true], [16, false, false]]) {
+    const all = plans(seed, low, on, 3);
+    for (let i = 1; i < all.length; i++) {
+      const [was, now, at] = [all[i - 1], all[i], `seed ${seed}, plan ${i + 1}: ${all[i].numbers.join()} after ${all[i - 1].numbers.join()}`];
+      if (now.stays) assert.deepEqual([now.line, now.numbers, now.blocks, now.odd], [was.line, was.numbers, was.blocks, []], at);
+      else assert.ok(i === 1 && now.rate > was.rate, at);
+    }
+    assert.equal(all[2].sorted, all[2].line, `seed ${seed}: sorted again there`);
+  }
 });

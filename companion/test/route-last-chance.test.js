@@ -239,7 +239,7 @@ const WORLD = `
   MAP, POS, ZONE, SUBZONE = 1440, { 0.5, 0.5 }, "Ashenvale", ""
   ns.Route.Speed = function() return 11, 75 end
   GetQuestLogRewardXP = function() return nil end
-  local function offer(id, name, map, x, y, level)
+  function offer(id, name, map, x, y, level)
     local area = AREA_OF[map]
     NPCS[40000 + id] = { name = "Giver " .. id, friendlyToFaction = "H", spawns = { [area] = { { x, y } } } }
     NPCS[50000 + id] = { name = "Beast " .. id, spawns = { [area] = { { x + 3, y }, { x + 4, y } } } }
@@ -260,6 +260,7 @@ const WORLD = `
 test('a plan: the last-chance quest is taken, its step says why, /ia datos has the line, and the AI request carries the flag; the instructions say to keep it', () => {
   const run = (locale) => JSON.parse(runLua(WORLD + BOOT + 'LONE_RULE_ON()\n' + `
     ns.Route.PLAN_MIN_MINUTES = 10
+    STAY_OFF()
     local a = {}
     for _, n in ipairs({ 0, 1 }) do
       ns.Route.LAST_CHANCE_LEVELS = n
@@ -274,8 +275,30 @@ test('a plan: the last-chance quest is taken, its step says why, /ia datos has t
       a[#a + 1] = { q = QIDS(r), datos = d.lastChance or false, details = at and ns.Route:DetailsText(at) or false, flags = flags,
         mark = r.stops.p109 and r.stops.p109.lastChance or false, payload = n == 1 and payload or nil }
     end
+    -- The last plan as it stands: its mark with it; and without it, the quest among those left to expire.
+    STAY_ON()
+    local r = PLAN(true)
+    a[3] = { ns.Route.Stays(r), r.stops.p109.lastChance, ns.Route:Diagnostics().lastChance }
+    ns.Core:CharData().route = nil
+    ns.Route.LAST_CHANCE_LEVELS = 0
+    PLAN(true)
+    ns.Route.LAST_CHANCE_LEVELS = 1
+    -- (But not 108, whose work is not worth it.)
+    offer(108, "Poor Camp", 1440, 40, 70, 49)
+    QUESTS[108].objectivesText = "Kill 200 Beast 108"
+    r = PLAN(true)
+    a[4] = { ns.Route.Stays(r), r.stops.p109 or false, ns.Route:Diagnostics().lastChance }
+    -- (No new plan has it either, for want of room: left to expire all the same.)
+    ns.Route.LAST_CHANCE_SHARE, ns.Route.PLAN_MAX_MINUTES = 0, math.ceil(r.minutes)
+    r = PLAN(true)
+    a[5] = { ns.Route.Stays(r), ns.Route:Diagnostics().lastChance, ns.Route.AgainText(r) }
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, ROUTE_FILES, ROUTE_PRELUDE));
-  const [off, on] = run('enUS');
+  const [off, on, stays, lacks, left] = run('enUS');
+  assert.deepEqual(stays, [true, on.mark, on.datos]);
+  assert.deepEqual(lacks.slice(0, 2), [true, false]);
+  assert.match(lacks[2], /^level 54; taken: none; left: 109 green [\d.]+ xp\/min \([^()]+\)$/);
+  assert.equal(left[0], true, left[2]);
+  assert.match(left[1], /^level 54; taken: none; left: 109 green [\d.]+ xp\/min \(bar 0\.0, no room\)$/);
   assert.deepEqual(off.q, [102, 103, 104], 'the rule off: out');
   assert.equal(off.datos, false);
   assert.deepEqual(off.flags, []);
