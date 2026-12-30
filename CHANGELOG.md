@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.37.0 (addon 1.47.0)
+
+### Added: class quests are planned even when they earn less
+
+Class quests teach abilities and give class gear, but many earn little, so the route left them out. A level 11 warrior handed in Veteran Uzzek and was led away from Path of Defense, the quest he opens.
+
+- **They come along where the plan goes:** in the zones it visits, or less than 10 minutes of travel off the way, at any level. They never take you across the sea by themselves.
+- **At most 5% of the plan's XP an hour, all together.** When the plan is full, its weakest quests make room. A class quest worth its time goes in like any other and uses none of the 5%.
+- A green class quest is planned like any other. A grey one still needs the grey option, and the level limit, elite, dungeon and reputation rules stay as they are.
+- One that opens on the way, or that you walk past, joins the route by the same rule.
+- **Forever's own class quests are found.** Questie files 191 quests for a single class under no zone, so the route never looked for them.
+- **One version of a quest.** Trainers in different cities each give their own version of some class quests, and the game lets you take one. Of quests that rule each other out the plan now holds only one, class quest or not.
+- The new option "Plan class quests" is on by default. A step's details say when it is a class quest, and the AI is told to keep them.
+- On the stand-in the orc's plan from Drygulch Ravine now hands in Veteran Uzzek, picks up Path of Defense and kills the lizards once for it and Stormy Potential, for 1.5% less XP an hour. From Orgrimmar the same quests cost 2.5%. Of 54 first plans, for nine classes at six places, nine take a class quest, for 3.5% at most. Over four hours of play, plan after plan, the experience comes out the same.
+
+### Changed: a ready hand-in goes first when the quest it opens shares work
+
+Quests that need the same creatures are picked up before the work. A quest that a hand-in opens was left out of that, so the same lizards could be killed twice.
+
+- **Now the hand-in comes first, then the pick-up, then the work once,** when the hand-in is ready and the way there is worth it. Both orders are planned and the better one is used.
+- The AI's order is repaired the same way when it works the area first.
+
+### Added: a line in the tracker when the bags have no room
+
+- **"No room in your bags for Searing Collar."** It shows for the next quest that collects something, up to ten steps ahead, so while you may still be near a vendor.
+- An item that stacks on one you carry needs no room, and the free slots of a profession bag don't count.
+
+### Fixed
+
+- **What is here stays in the plan.** A quest that took the place of others because it is in your zone was an ordinary quest again in the next plan, and could drop out when you planned again. It now stays while you are in that zone.
+- `/ia datos` gives the planner's own reason for a quest beside you that is left out. It could say "does not fit the plan" when the quest earned too little.
+
+### Tested
+
+56 random runs with about 1,600 plans, seven of the nine classes among them: no error, no quest nobody offers yet, none over three hours and none over the sea a third time. Planning takes about as long as before, except when both orders of a ready hand-in are weighed: then up to 1.2 seconds instead of 0.7. Tested on the stand-in only.
+
 ## 2.36.0 (addon 1.46.0)
 
 ### Fixed: an accepted quest that stayed off the route

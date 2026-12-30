@@ -8,7 +8,8 @@
 --   - the tracker, a small frame that stays on screen while a route exists:
 --     the current step and the next four, checkmarks that fade out as steps
 --     complete, the distance to the current step, a hint at a quest nearby
---     that shares the current objective's work, Skip, Lock and hide. A
+--     that shares the current objective's work, a line when the bags have no
+--     room for what the next quest collects, Skip, Lock and hide. A
 --     click opens the Route view. Movable, and where it is is kept per
 --     character;
 --   - the Target button over the tracker's header (a secure button of its
@@ -159,6 +160,9 @@ function RouteUI:TrackerData()
   d.hint = Route:Hint()
   -- Most of the work on the other continent (Route.ContinentElsewhere): one line.
   d.elsewhere = Route.ContinentElsewhereText(r)
+  -- An item of the next quest that collects something the bags have no room for (Route.BagShort): one line.
+  local item = Route.BagShort(r)
+  d.bags = item and string.format(L.ROUTE_BAGS_FULL, item) or nil
   -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
   if r.stale then d.stale = L.ROUTE_STALE_SHORT end
@@ -352,11 +356,15 @@ function RouteUI:BuildView()
   K.tooltip(repeatables, L.ROUTE_OPT_REPEATABLES, L.ROUTE_OPT_REPEATABLES_TIP)
   local professions = option("professions", L.ROUTE_OPT_PROFESSIONS)
   professions:SetPoint("TOPLEFT", 0, -96)
-  -- Easy elite quests planned like any other (Route.EliteAsPlain: off). A
-  -- row of its own: the label above runs past the right column.
+  -- Easy elite quests planned like any other (Route.EliteAsPlain: off). Its
+  -- own row's left half: the label above runs past the right column.
   local easyElites = option("easyElites", L.ROUTE_OPT_EASY_ELITES)
   easyElites:SetPoint("TOPLEFT", 0, -120)
   K.tooltip(easyElites, L.ROUTE_OPT_EASY_ELITES, string.format(L.ROUTE_OPT_EASY_ELITES_TIP, Route.ELITE_PLAIN_BELOW))
+  -- The character's class quests planned though they earn less (Route.ClassQuest: on).
+  local classQuests = option("classQuests", L.ROUTE_OPT_CLASS)
+  classQuests:SetPoint("TOPLEFT", 250, -120)
+  K.tooltip(classQuests, L.ROUTE_OPT_CLASS, L.ROUTE_OPT_CLASS_TIP)
   -- The quests whose pick-up the player skipped stay out of later plans
   -- (Route.SkipRecord): this link, shown only while there are some, brings
   -- them all back from the next plan. A row of its own: the labels of the
@@ -395,7 +403,7 @@ function RouteUI:BuildView()
     scroll = scroll, list = list, status = status, planAI = planAI, planLocal = planLocal, back = back,
     grey = grey, waypoint = waypoint, tracker = tracker, lock = lock, resort = resort, levelCap = levelCap,
     greenBelow = greenBelow, hints = hints, professions = professions, repeatables = repeatables, easyElites = easyElites,
-    bringBack = bringBack,
+    classQuests = classQuests, bringBack = bringBack,
   }
   self.rows = {}
   self:PlaceSteps(notesToggle)
@@ -636,6 +644,7 @@ function RouteUI:RefreshView()
   p.professions:SetChecked(Route:Option("professions"))
   p.repeatables:SetChecked(Route:Option("repeatables"))
   p.easyElites:SetChecked(Route:Option("easyElites"))
+  p.classQuests:SetChecked(Route:Option("classQuests"))
   -- The link to bring back skipped quests: its own row, the options a row
   -- taller while it shows (the steps and the status line sit on their top).
   p.bringBack.label:SetText(d.bringBack or "")
@@ -957,6 +966,13 @@ function RouteUI:BuildTracker()
   elsewhere:SetJustifyH("LEFT")
   if elsewhere.SetWordWrap then elsewhere:SetWordWrap(false) end
   elsewhere:Hide()
+  -- No room in the bags for what the next quest collects: one line above that.
+  local bags = t:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  bags:SetPoint("BOTTOMLEFT", 10, 6)
+  bags:SetPoint("RIGHT", -10, 0)
+  bags:SetJustifyH("LEFT")
+  if bags.SetWordWrap then bags:SetWordWrap(false) end
+  bags:Hide()
 
   -- A step just done: its checkmark and title fade out over the current step.
   local fade = t:CreateFontString(nil, "OVERLAY", "GameFontNormal")
@@ -989,7 +1005,7 @@ function RouteUI:BuildTracker()
   self.tracker = t
   self.trackerParts = { header = header, icon = icon, current = current, distance = distance, detail = detail, way = way,
     next = nextLines, fade = fade, lock = lock, skip = skip, close = close, plan = plan, status = status,
-    hint = hint, hintClose = hintClose, elsewhere = elsewhere }
+    hint = hint, hintClose = hintClose, elsewhere = elsewhere, bags = bags }
   return t
 end
 
@@ -1060,7 +1076,13 @@ function RouteUI:RefreshTracker()
   p.elsewhere:SetPoint("RIGHT", -10, 0)
   p.elsewhere:SetText(d.elsewhere and ("|cffffd100" .. d.elsewhere .. "|r") or "")
   p.elsewhere:SetShown(d.elsewhere ~= nil)
-  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + (status and 14 or 0) + (d.hint and 14 or 0) + (d.elsewhere and 14 or 0))
+  local lines = (status and 14 or 0) + (d.hint and 14 or 0) + (d.elsewhere and 14 or 0)
+  p.bags:ClearAllPoints()
+  p.bags:SetPoint("BOTTOMLEFT", 10, 6 + lines)
+  p.bags:SetPoint("RIGHT", -10, 0)
+  p.bags:SetText(d.bags and (STALE_COLOR .. d.bags .. "|r") or "")
+  p.bags:SetShown(d.bags ~= nil)
+  t:SetHeight(78 + math.max(0, #d.rows - 1) * 14 + lines + (d.bags and 14 or 0))
   t:Show()
   -- The Target button: the current step's, over the header as it stands now
   -- (a new height can move the header: see "The Target button").

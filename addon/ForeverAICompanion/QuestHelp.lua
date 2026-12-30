@@ -418,8 +418,8 @@ end
 --     files many quests under an area with no map of its own (every starting
 --     area: Valley of Trials, Northshire...; a dungeon; a camp), which is
 --     never the zone the character is in nor one of the route's, and a class
---     quest under its class (CLASS_SORTS). Those are filed under the zone
---     their quest giver stands in instead (giverZone), after the zone's own;
+--     quest under its class (CLASS_SORTS, NO_SORT). Those are filed under the
+--     zone their quest giver stands in instead (giverZone), after the zone's own;
 --   at: { [quest id] = that zone's area id }, for those quests only.
 -- An area has a map of its own when a zone, city or other map of the
 -- continents has its name (Route.ZoneNames: the same names the route's pool
@@ -431,6 +431,26 @@ local index
 -- 0, holidays, professions and the like, stay out of every zone.)
 local CLASS_SORTS = { [-61] = "WARLOCK", [-81] = "WARRIOR", [-82] = "SHAMAN", [-141] = "PALADIN", [-161] = "MAGE", [-162] = "ROGUE",
   [-261] = "HUNTER", [-262] = "PRIEST", [-263] = "DRUID" }
+-- The sort Questie gives the quests of Forever's own that it has none for.
+-- One only the character's class may take is a class quest too.
+local NO_SORT = -9999
+
+-- Is quest id one of the character's class quests: for that class alone
+-- (requiredClasses is exactly its bit), and filed under no zone (zoneOrSort
+-- below 0: its class's sort, or NO_SORT)? One filed under a zone (gear
+-- handed in, dungeon and raid quests) is a quest like any other. false
+-- while the class or QuestieDB isn't there to ask.
+local ownClass = {} -- { [quest id] = is it one }
+function QuestHelp.ClassQuest(id)
+  if ownClass[id] == nil then
+    local db, token = num(id) and database(), UnitClass and select(2, UnitClass("player"))
+    local classes = db and db.enum.classKeys
+    local bit = token and type(classes) == "table" and num(classes[token])
+    if not bit then return false end
+    ownClass[id] = num(get(db.quest, id, "requiredClasses")) == bit and (num(get(db.quest, id, "zoneOrSort")) or 0) < 0
+  end
+  return ownClass[id]
+end
 
 -- "The Barrens" is also found as "Barrens" in a question.
 local ARTICLES = { "the ", "el ", "la ", "los ", "las " }
@@ -491,11 +511,14 @@ local function buildIndex(db, step)
       local list = byArea[zone]
       if not list then list = {}; byArea[zone] = list end
       list[#list + 1] = id
-    elseif zone and classToken and CLASS_SORTS[zone] == classToken then
-      classQuests[#classQuests + 1] = id
     end
     -- Quests by name (lowercase), to find the ones named in a question.
     local qname = get(db.quest, id, "name")
+    -- (Of those with no sort none the game doesn't have yet: "<NYI> ...".)
+    if zone and classToken and (CLASS_SORTS[zone] == classToken
+      or (zone == NO_SORT and QuestHelp.ClassQuest(id) and type(qname) == "string" and qname:sub(1, 1) ~= "<")) then
+      classQuests[#classQuests + 1] = id
+    end
     if type(qname) == "string" and #qname >= 6 then
       local key = qname:lower()
       local same = byQuest[key]
@@ -4478,7 +4501,8 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- to come: Route.LevelGate), grey =
 -- keep grey quests, easyBelow = keep elite and group quests at least this
 -- many levels below the character (none without it), easyElites = those
--- count like any other quest for the bound, max = quests kept in
+-- count like any other quest for the bound, classQuests = the character's
+-- class quests (QuestHelp.ClassQuest) before all others there, max = quests kept in
 -- all (POOL_MAX), share = { keys, areas, zones }: what the route's quests
 -- need, see below }. Of the other kinds (QuestHelp.Kind) dungeon quests are
 -- kept within the cap (never above it), raid and pvp quests never: the
@@ -4589,6 +4613,7 @@ function QuestHelp:ZoneOutlook(yield, names, opts)
   end
   local function gap(r) return abs((r.level or p.level) - p.level) end
   local function late(r)
+    if opts.classQuests and not (r.above or r.kind) and QuestHelp.ClassQuest(r.id) then return -1 end
     if opts.easyElites and not r.above and (r.kind == "elite" or r.kind == "group") then return 0 end
     return r.above and 2 or ((r.kind or r.late) and 1) or 0
   end
@@ -4692,6 +4717,62 @@ function QuestHelp:Opens(ids, assumed, yield, reqTo)
     end
     yield()
   end
+  return out
+end
+
+-- Versions of one quest, of which the game offers only one: quests that
+-- exclude each other (exclusiveTo, whichever of the two names the other),
+-- and class quests (QuestHelp.ClassQuest) of one name and level that can both
+-- be picked up now, neither opening the other: Forever's own have no
+-- exclusiveTo in the data, and whether they are one for each trainer or the
+-- steps of a chain, the game offers one at a time.
+-- OpenersOf(id): the quests any one of which opens quest id (preQuestSingle).
+-- VersionKey: a class quest's name and level, nil for any other.
+-- OnlyOne(a, b, now): are a and b such versions (now: both can be picked up
+-- now, or are in the log: else only exclusiveTo counts)? Versions(ids): {
+-- [id] = the list of those of `ids` that may be versions of one quest with
+-- it, itself among them } (OnlyOne tells), only for those with another.
+function QuestHelp.OpenersOf(id)
+  local db = database()
+  return db and num(id) and list(get(db.quest, id, "preQuestSingle")) or {}
+end
+function QuestHelp.VersionKey(Q, id)
+  local name = QuestHelp.ClassQuest(id) and get(Q, id, "name")
+  return type(name) == "string" and name .. "|" .. (num(get(Q, id, "questLevel")) or 0) or nil
+end
+function QuestHelp.OnlyOne(a, b, now)
+  local db = database()
+  if not db or not (num(a) and num(b)) or a == b then return false end
+  local Q = db.quest
+  local function has(id, key, other)
+    for _, q in ipairs(list(get(Q, id, key))) do if q == other then return true end end
+    return false
+  end
+  if has(a, "exclusiveTo", b) or has(b, "exclusiveTo", a) then return true end
+  local key = now and QuestHelp.VersionKey(Q, a)
+  if not key or key ~= QuestHelp.VersionKey(Q, b) then return false end
+  local function opens(x, y) return num(get(Q, x, "nextQuestInChain")) == y or has(y, "preQuestSingle", x) or has(y, "preQuestGroup", x) end
+  return not (opens(a, b) or opens(b, a))
+end
+function QuestHelp.Versions(ids)
+  local db = database()
+  local up, byKey, sets, out = {}, {}, {}, {}
+  local function top(id)
+    while up[id] ~= id do id = up[id] end
+    return id
+  end
+  for _, id in ipairs(db and ids or {}) do up[id] = id end
+  for id in pairs(up) do
+    for _, q in ipairs(list(get(db.quest, id, "exclusiveTo"))) do if up[q] then up[top(q)] = top(id) end end
+    local key = QuestHelp.VersionKey(db.quest, id)
+    if key and byKey[key] then up[top(byKey[key])] = top(id) elseif key then byKey[key] = id end
+  end
+  for id in pairs(up) do
+    local t = top(id)
+    sets[t] = sets[t] or {}
+    table.insert(sets[t], id)
+  end
+  for id in pairs(up) do if #sets[top(id)] > 1 then out[id] = sets[top(id)] end end
   return out
 end
 

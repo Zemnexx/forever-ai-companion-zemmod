@@ -7,8 +7,10 @@
 // tests' own check (route-game.js, SANITY), sorting one again on the spot
 // makes it no worse, and nothing fails. And with givers whose list lacks a
 // quest at first (one a hand-in opened just now, or any), and has it later or
-// not: what is picked up is in the route. The seeds are fixed: the same worlds
-// each time.
+// not: what is picked up is in the route. And with class quests, and hand-ins
+// that are ready and open a quest for the creatures of others (MORE). And
+// with two versions of a quest, of which the game offers one (VERSIONS). The
+// seeds are fixed: the same worlds each time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -57,6 +59,27 @@ const WORLD = `
       IN_LOG(h * 100 + 60)
       COMPLETE[h * 100 + 60] = true
     end
+    -- MORE: another complete one opens a quest for the creatures of the last here.
+    if MORE and lastWork then
+      local id, at = h * 100 + 80, near(hub, 60)
+      JOB(id, "Report " .. h, near(hub, 60), nil, LEVEL * RND(20, 80), { map = hub[1], level = LEVEL, back = at })
+      IN_LOG(id)
+      COMPLETE[id] = true
+      JOB(id + 1, "Follow-up " .. h, at, near(hub, 60), LEVEL * RND(5, 120), { map = hub[1], level = LEVEL, same = lastWork, after = id, count = RND(4, 22) })
+      IDS[#IDS + 1] = { id = id + 1, hub = hub, after = id }
+    end
+  end
+  -- (And one in three is a class quest.)
+  for _, e in ipairs(MORE and IDS or {}) do
+    if RND(1, 3) == 1 then QUESTS[e.id].requiredClasses, QUESTS[e.id].zoneOrSort = 2, -141 end
+  end
+  -- VERSIONS: the first quest of each place has another version, by another giver there, that excludes it.
+  for h, hub in ipairs(VERSIONS and HUBS or {}) do
+    local id = h * 100 + 41
+    JOB(id + 30, "Job " .. id, near(hub, 60), near(hub, 120), LEVEL * RND(30, 160), { map = hub[1], level = LEVEL, count = RND(4, 22) })
+    QUESTS[id].exclusiveTo, QUESTS[id + 30].exclusiveTo = { id + 30 }, { id }
+    for _, e in ipairs(IDS) do if e.id == id then e.other = id + 30 end end
+    IDS[#IDS + 1] = { id = id + 30, hub = hub, other = id }
   end
 `;
 
@@ -95,9 +118,12 @@ const PLAY = `
   -- A plan; and sorted again on the spot, no worse than it is: all its
   -- stops, about its minutes (its crossings: route-game.js). Then it goes on
   -- as it was.
+  SEEN = { shared = 0, class = 0 } -- (follow-ups worked together with others; class quests in for less than the bar)
   local function plan(tag)
     local r = PLAN(false)
     look(tag, r)
+    for _, s in pairs(r and r.stops or {}) do if s.predicted and s.group and s.kind == "pickup" then SEEN.shared = SEEN.shared + 1 end end
+    SEEN.class = SEEN.class + #(r and r.classRule and r.classRule.taken or {})
     passed(tag, r)
     if not r then return end
     local saved, n, m = SERIALIZE(r), takes(r)
@@ -210,7 +236,7 @@ const PLAY = `
     -- Picked up though the plan may not have it.
     for _ = 1, rnd(0, 2) do
       local e = IDS[rnd(1, #IDS)]
-      if not inlog(e.id) and not DONE_SET[e.id] and (not e.after or DONE_SET[e.after]) then
+      if not inlog(e.id) and not DONE_SET[e.id] and (not e.after or DONE_SET[e.after]) and not (e.other and (inlog(e.other) or DONE_SET[e.other])) then
         what[#what + 1] = "picked up " .. e.id
         ACCEPT(e.id, QUESTS[e.id].name, XPS[e.id][1])
         RUN_FRAMES(20)
@@ -226,9 +252,9 @@ const PLAY = `
     if rnd(1, 5) == 1 then ns.Core:CharData().route = nil; what[#what + 1] = "a fresh one" end
     plan("plan " .. turn + 1 .. " (" .. table.concat(what, ", ") .. ")")
   end
-  RESULT = ns.Json.Encode({ found = found, plans = SANITY.plans })`;
+  RESULT = ns.Json.Encode({ found = found, plans = SANITY.plans, seen = SEEN })`;
 
-const run = (seed, low, lists = false, turns = 1) => JSON.parse(runLua(`SEED, LOW, LISTS, TURNS = ${seed}, ${low}, ${lists}, ${turns}\n${JOBS}${WORLD}`
+const run = (seed, low, { lists = false, more = false, versions = false, turns = 1 } = {}) => JSON.parse(runLua(`SEED, LOW, LISTS, MORE, VERSIONS, TURNS = ${seed}, ${low}, ${lists}, ${more}, ${versions}, ${turns}\n${JOBS}${WORLD}`
   + BOOT + 'REAL_RULES()\n' + PLAY, {}, ROUTE_FILES, ROUTE_PRELUDE));
 
 // (Each plays two plans and what lies between: about 2 seconds.)
@@ -244,6 +270,48 @@ for (const [low, seeds] of [[true, [28, 36, 37, 189]], [false, [21, 33, 60, 225]
 
 test('givers whose list lacks a quest at first: not judged right after the hand-in that opens it, back when offered after all, and in the route once accepted', () => {
   for (const [seed, low] of [[17, true], [27, true], [5, false], [8, false]]) {
-    assert.deepEqual(run(seed, low, true).found, [], `seed ${seed}, ${low ? 'below' : 'above'} level 20`);
+    assert.deepEqual(run(seed, low, { lists: true }).found, [], `seed ${seed}, ${low ? 'below' : 'above'} level 20`);
   }
+});
+
+test('hand-ins that are ready and open a quest for the creatures of others, and class quests: no plan is wrong with them either', () => {
+  const seen = { shared: 0, class: 0 };
+  for (const [seed, low] of [[3, true], [30, true], [1, false], [12, false]]) {
+    const out = run(seed, low, { more: true });
+    assert.deepEqual(out.found, [], `seed ${seed}, ${low ? 'below' : 'above'} level 20`);
+    for (const k of Object.keys(seen)) seen[k] += out.seen[k];
+  }
+  // (Worked together with others, and in though worth less than the plan's bar.)
+  assert.ok(seen.shared > 0 && seen.class > 0, JSON.stringify(seen));
+});
+
+test('two versions of a quest in each place: never both in a plan, nor one with the other in the log', () => {
+  for (const [seed, low] of [[2, true], [6, true], [4, false], [9, false]]) {
+    assert.deepEqual(run(seed, low, { versions: true, turns: 2 }).found, [], `seed ${seed}, ${low ? 'below' : 'above'} level 20`);
+  }
+});
+
+// The first plan of such a world (MORE), and planned again on the spot, n in
+// all: { its order, its experience per hour }.
+const plans = (seed, low, on, n = 1) => JSON.parse(runLua(`SEED, LOW, LISTS, MORE, TURNS = ${seed}, ${low}, false, true, 1\n${JOBS}${WORLD}`
+  + BOOT + 'REAL_RULES()\n' + `
+  local R, out = ns.Route, {}
+  SANITY_OFF("room", "left")
+  R:SetOption("levelCap", RND(1, 3))
+  R:SetOption("classQuests", ${on})
+  for i = 1, ${n} do local r = PLAN(true) out[i] = { line = LINE(r), rate = r.xpPerHour } end
+  RESULT = ns.Json.Encode(out)`, {}, ROUTE_FILES, ROUTE_PRELUDE));
+
+test('what class quests cost there: the plan gives about 5% less at most than with them planned like any other', () => {
+  // (48: a way that lacks a class quest of the other, but is worth a fifth more. 1%: the order walked against the planner's own count.)
+  for (const [seed, low] of [[3, true], [41, true], [48, false]]) {
+    const [[on], [off]] = [plans(seed, low, true), plans(seed, low, false)];
+    assert.ok(on.rate >= off.rate * 0.94, `seed ${seed}: ${on.rate} against ${off.rate}`);
+  }
+});
+
+test('planned again on the spot: a follow-up keeps sharing its work, though a plan made afresh does not go there by itself', () => {
+  const [first, ...again] = plans(29, true, true, 3);
+  assert.match(first.line, / t280 p281 .* o243 o281 /);
+  for (const r of again) assert.deepEqual(r, first);
 });

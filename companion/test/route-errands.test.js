@@ -330,6 +330,118 @@ test('its bar is the one it passed in the fill, though the plan is better by now
   assert.deepEqual(out.here, [610, 611]);
 });
 
+// Planned again where the character still stands (the owner's click on "Plan
+// again"). AGAIN: a plan, with the plan's rate grown since its fill as above:
+// 610 no longer passes its bar at the last look, so as an ordinary quest of
+// the last plan it would make way for the far ones and come back in the plan
+// after that (seen in the owner's game with 1.46.0).
+const AGAIN = `
+  local order, share = R.LocalOrder, R.FILL_SHARE
+  function R.LocalOrder(...) R.FILL_SHARE = 0.9 return order(...) end
+  function AGAIN()
+    R.FILL_SHARE = share
+    local r = PLAN(true)
+    return { line = LINE(r), here = r.hereFirst or {}, rate = r.xpPerHour, err = R.lastError or false }
+  end
+  R.MAX_STOPS = 30`;
+const times = (script, before = FULL()) => json(`${AGAIN}\n${script}`, before);
+const HERE = `p610 o610 t610 p611 t611 ${far(8)}`;
+
+test('planned again and again from there: what came in for being here stays, and the plan with it', () => {
+  const out = times('for i = 1, 4 do out[i] = AGAIN() end');
+  for (const [i, plan] of out.entries()) assert.deepEqual([plan.line, plan.here, plan.rate, plan.err], [HERE, [610, 611], out[0].rate, false], `plan ${i + 1}`);
+  // The errand done, what it opened stays the same way, though 611 alone counts then.
+  const rest = times(`
+    AGAIN()
+    ACCEPT(610, "Errand 610", 15)
+    COMPLETE[610] = true
+    TURN_IN(610)
+    out.now = AGAIN()
+    COMPLETE[611] = true
+    ACCEPT(611, "Errand 611", 15)
+    out.log = AGAIN()`);
+  assert.match(rest.now.line, /^p611 t611 p651 /);
+  assert.match(rest.log.line, /^t611 p651 /);
+  assert.deepEqual([rest.now.here, rest.log.here], [[611], [611]]);
+});
+
+test('gone to another zone, or part of it elsewhere now: a quest like any other again', () => {
+  const away = times('out.first = AGAIN() GO(1413, 0.5, 0.41) out.next = AGAIN()');
+  assert.deepEqual(away.first.here, [610, 611]);
+  assert.deepEqual([away.next.here, away.next.line], [[], far(10)]);
+  // (As if 651 had been let in here too: what is left of it is in the Barrens.)
+  const part = times('AGAIN() table.insert(R:Current().hereFirst, 651) out.next = AGAIN()');
+  assert.deepEqual([part.next.here, part.next.line], [[610, 611], HERE]);
+});
+
+test('those kept count: never more than HERE_FIRST choices nor HERE_LOSS in all, however often it is planned', () => {
+  const four = FULL(10, `QUESTS[610], QUESTS[611] = nil, nil
+    for i = 1, 4 do ERRAND(620 + i, { 55 - i, 50 }, { 55.5 - i, 50 }, 194 - i) end`);
+  const run = (script) => times(script, four);
+  const same = run('for i = 1, 4 do out[i] = AGAIN() end');
+  for (const plan of same) assert.deepEqual([plan.here, plan.rate], [[622, 623, 624], same[0].rate]);
+  // Fewer allowed by then: the ones worth the least are quests like any other again.
+  const fewer = run('out.first = AGAIN() R.HERE_FIRST = 1 out.next = AGAIN()');
+  assert.deepEqual([fewer.first.here, fewer.next.here], [[622, 623, 624], [623]]);
+  // Less allowed: against the plan without them, which has the far quests they took the place of (the three take 3.9%).
+  const less = run('R.HERE_FIRST = 0 out.off = AGAIN() ns.Core:CharData().route = nil R.HERE_FIRST = 3 out.first = AGAIN() R.HERE_LOSS = 0.03 out.next = AGAIN()');
+  assert.deepEqual([less.first.here, less.next.here], [[622, 623, 624], [623]]);
+  assert.ok(less.first.rate < less.off.rate * 0.97 && less.next.rate >= less.off.rate * 0.97, `${less.first.rate}, ${less.next.rate} against ${less.off.rate}`);
+  // More turn up later: only for what the one kept leaves of both (624 takes 2%, another 2% more).
+  const later = (set) => json(`
+    R.MAX_STOPS = 30
+    local function P() local r = PLAN(true) return { r.hereFirst or {}, r.xpPerHour } end
+    QUESTS[622].requiredLevel, QUESTS[623].requiredLevel = 60, 60
+    out[1] = P()
+    QUESTS[622].requiredLevel, QUESTS[623].requiredLevel = 5, 5
+    ${set}
+    out[2], out[3] = P(), P()`, four).map(([here]) => here.join(' '));
+  assert.deepEqual(later(''), ['624', '622 623 624', '622 623 624']);
+  assert.deepEqual(later('R.HERE_FIRST = 2'), ['624', '623 624', '623 624']);
+  assert.deepEqual(later('R.HERE_LOSS = 0.03'), ['624', '624', '624']);
+});
+
+test('an errand and all it opens came in as one choice, and stay one when each stands by itself', () => {
+  // 610 opens 611 and 613: 4.6% for the three, HERE_FIRST and HERE_LOSS leave no room for counting them twice.
+  const opens = FULL(10, 'ERRAND(613, { 52.5, 50 }, { 53, 50 }, 200, { after = 610 })');
+  const out = times(`
+    R.HERE_FIRST = 1
+    local function P()
+      local a, seen = AGAIN(), {}
+      a.cost = 0
+      for _, e in pairs(R:Current().hereTook or {}) do if not seen[e.id] then seen[e.id], a.cost = true, a.cost + e.cost end end
+      return a
+    end
+    out[1], out[2] = P(), P()
+    ACCEPT(610, "Errand 610", 15)
+    COMPLETE[610] = true
+    TURN_IN(610)
+    out[3], out[4] = P(), P()`, opens);
+  assert.deepEqual(out.map((p) => p.here), [[610, 611, 613], [610, 611, 613], [611, 613], [611, 613]]);
+  assert.deepEqual([out[1].rate, out[3].rate], [out[0].rate, out[2].rate]);
+  for (const p of out) assert.ok(p.cost > 0.04 && p.cost <= 0.05, `${p.cost}`);
+  // A plan of 1.46.0 noted no choices: a follow-up counts with the errand that opens it.
+  const old = times('AGAIN() R:Current().hereTook = nil R.HERE_FIRST = 1 out.next = AGAIN()');
+  assert.deepEqual([old.next.here, old.next.line], [[610, 611], HERE]);
+});
+
+test('a fresh plan without it does not win for that alone', () => {
+  // Worth less than its bar by now, so a plan made afresh leaves it: 5% better, with a margin of 3%.
+  const run = (loss) => times(`
+    R.PLAN_MARGIN = 0.03
+    out.first = AGAIN()
+    XPS[611][2] = 300
+    R.HERE_LOSS = ${loss}
+    out.next = AGAIN()
+    ns.Core:CharData().route = nil
+    out.fresh = AGAIN()`);
+  const kept = run(0.05);
+  assert.deepEqual([kept.next.here, kept.fresh.here, kept.fresh.line], [[610, 611], [], far(10)]);
+  assert.ok(kept.fresh.rate > kept.next.rate * 1.03, `${kept.fresh.rate} against ${kept.next.rate}`);
+  // More than it may cost: like any other, and the fresh plan is used.
+  assert.deepEqual([run(0.01).next.here, run(0.01).next.line], [[], far(10)]);
+});
+
 test('nobody makes room for what is here when it is not worth its bar, the plan ends here or would have to come back for it, nor for a quest that leads elsewhere or has work there', () => {
   const run = (more) => filled(FULL(10, more));
   // 660 handed in here, last: the next plan begins here.
@@ -357,7 +469,7 @@ test('nobody makes room for what is here when it is not worth its bar, the plan 
       XPS[610] = { 12, 900 }
       QUESTS[610].questLevel = 12
       NPCS[7011] = { name = "Barrens Taker", friendlyToFaction = "H", spawns = { [17] = { { 50, 41 } } } }
-      QUESTS[610].finishedBy = { { 7011 } }`, /does not fit the plan/],
+      QUESTS[610].finishedBy = { { 7011 } }`, /^giver \d+ yd away; \d+ xp\/min with the rides, no room in 30 stops \(60 steps\)$/],
     'more of its work in Thunder Bluff': [`
       QUESTS[611] = nil
       XPS[610][2] = 900

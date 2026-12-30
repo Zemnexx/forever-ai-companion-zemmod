@@ -295,7 +295,8 @@ test('Review A\'s thin pool: the hub and the Barrens\' two quests first; then, n
   assert.ok(slow.minutes >= 45, String(slow.minutes));
   assert.equal(slow.short, false);
   assert.equal(slow.datos, 'no hub left: lone quests far away may fill the 45 minutes, 1 taken');
-  assert.equal(slow.why, 'not in the plan (180 minutes at most): worth less per minute than its bar, 75% of the plan\'s (or past 55 stops)');
+  assert.match(slow.why, /^\d+ xp\/min with the rides, bar \d+ \(75% of the plan's rate\)$/);
+  assert.ok(slow.verdicts.some((v) => v.startsWith('304 ') && v.endsWith(slow.why)), 'the verdict /ia datos lists');
   // Before the pace is learned (work factor 1) the same quests take 43 minutes: short, and the reason is the bar, not the lone rule.
   const quick = run('');
   assert.deepEqual(quick.q, slow.q);

@@ -105,6 +105,7 @@ const NOW = 'ns.Route.LEVEL_GATE_BELOW = 0\n';
 
 test('a level 1 orc in the Valley of Trials, limit +1: its quests, their follow-ups and the class quest are planned; the note says what the limit leaves out', () => {
   const run = (cap, globals = {}, extra = '') => json(`${CAP(cap)}${NOW}
+    if CLASS_OFF then ns.Route:SetOption("classQuests", false) end
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()
     RESULT = ns.Json.Encode({ ids = IDS(r), hard = r.excluded.hard or 0, short = ns.Route.ShortText(r) or "", pool = d.pool, filed = d.poolFiled,
@@ -121,9 +122,9 @@ test('a level 1 orc in the Valley of Trials, limit +1: its quests, their follow-
   assert.deepEqual(en.chainLeft, ['789 Sting of the Scorpid (3) after 788: hard', "4402 Galgar's Cactus Apple Surprise (3) after 788: hard"]);
   assert.ok(en.nearby.some((l) => /^p790 Sarkoth: level limit \(\+4, limit \+1\): from level 4$/.test(l)), en.nearby.join('\n'));
   assert.match(run(1, { LOCALE: 'esES' }).short, /Misiones que tu límite \(\+1\) deja fuera: 2, la más cercana a \+4\. .*pasan de tu límite \(\+1\): 2, la más cercana a \+2\. Planea de nuevo al subir de nivel\.$/);
-  // No limit: all of it but what needs level 2 (and Simple Tablet, by its worth in a plan past 45 minutes).
-  const any = run(0);
-  assert.deepEqual(any.ids, [788, 789, 790, 2161, 4402, 4641, 97279]);
+  // No limit: all of it but what needs level 2 (and, without the option for class quests, Simple Tablet, by its worth in a plan past 45 minutes).
+  assert.deepEqual(run(0).ids, [788, 789, 790, 2161, 3065, 4402, 4641, 97279]);
+  assert.deepEqual(run(0, {}, 'CLASS_OFF = true').ids, [788, 789, 790, 2161, 4402, 4641, 97279]);
 });
 
 test('the same for a human in Northshire', () => {

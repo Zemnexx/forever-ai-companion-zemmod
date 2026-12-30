@@ -297,8 +297,28 @@ test('a quest giver right by the character: its quest goes in with its work when
   // Room for its pick-up but not its work: never only picked up.
   const full = run(2);
   assert.deepEqual(full.stops, [false, false, false]);
-  assert.equal(full.why, 'giver 80 yd away, but its work does not fit the plan (180 minutes, 2 stops; 8 close by at most)');
-  assert.deepEqual(full.nearby, ['p900 Next Door: giver 80 yd away, but its work does not fit the plan (180 minutes, 2 stops; 8 close by at most)']);
+  assert.match(full.why, /^giver 80 yd away; \d+ xp\/min with the rides, no room in 2 stops \(60 steps\)$/);
+  assert.deepEqual(full.nearby, [`p900 Next Door: ${full.why}`]);
+});
+
+test('why a quest beside the character is left out: its own verdict, for all of them, though the plan keeps only the first few', () => {
+  const out = json(`
+    ns.Route.MAX_STOPS, ns.Route.VERDICTS_KEPT = 2, 1
+    local r = PLAN(true)
+    RESULT = ns.Json.Encode({ n = r.verdicts.n, kept = #r.verdicts.list, near = r.nearbyLeftOut or {}, saved = r.why ~= nil })`, {}, CAMP + `
+    LOG = {}
+    QUESTS[500] = nil
+    ADD_QUEST(510, "Far One", 1440, 0.10, 0.90, true, 47)
+    ADD_QUEST(511, "Far Two", 1440, 0.12, 0.90, true, 47)
+    GIVER(8900, "Neighbour", 52, 50)
+    OFFER(900, "Next Door", 47, 8900)
+    GIVER(8901, "Other Neighbour", 53, 50)
+    OFFER(901, "Two Doors Down", 47, 8901)
+    GIVE_WORK()
+  `);
+  assert.deepEqual([out.kept, out.n >= 2, out.saved], [1, true, false], 'the plan keeps one; all of them only in memory');
+  assert.equal(out.near.length, 2);
+  for (const line of out.near) assert.match(line, /^p90[01] .*: giver \d+ yd away; [\d,]+ xp\/min with the rides, no room in 2 stops \(60 steps\); 2 quests together$/);
 });
 
 test('the planner: a quest giver close by brings its quest in whole when its work is worth the time; one whose work is across the zone does not', () => {

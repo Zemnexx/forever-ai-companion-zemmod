@@ -497,6 +497,7 @@ export const JOBS = `
 //   opener   a follow-up without the hand-in that opens it before it, nor done
 //   whole    a quest without its hand-in or its work, though they were offered
 //   order    a quest's stops not pick-up, work, hand-in
+//   group    a follow-up picked up after the work it shares began
 //   timed    a quest with a time limit that takes more than TIMED_SHARE of it
 //            from its pick-up on, or one in the log not before all else
 //   level    a pick-up before the level it is planned for
@@ -508,11 +509,19 @@ export const JOBS = `
 //            minute than what it could replace, and the whole plan better for it
 //   left     left out with room for it, though worth KEEP_MARGIN more per
 //            minute than the plan, its stops put where they cost least
+//   class    class quests that take more than CLASS_LOSS off the plan's
+//            experience per minute: those in for less than its bar together, by
+//            the plan's own numbers (r.classRule), or any other worth less than
+//            that too (and 1% more, for the order; not one of the last-chance rule)
 //   log      after any change of the quest log: a quest in it, not failed,
 //            whose kind and the steering allow it, with its work gone from the
 //            route (its steps all gone, skipped along with its opener's, or none)
-// The two before that are worked out here on the plan's own order, by its own time
-// model: the other plan is built (the weakest quests out with what only they
+//   versions two quests to pick up, or one and one in the log, of which the game
+//            offers only one (QuestHelp.OnlyOne)
+//   here     more than HERE_FIRST choices in for being here (r.hereFirst), or
+//            that took more than HERE_LOSS off the plan together (r.hereTook)
+// "room", "left" and "class" are worked out here on the plan's own order, by its own
+// time model: the other plan is built (the weakest quests out with what only they
 // open, a group's work done again without them) and weighed whole.
 // A test that makes such a plan on purpose says so: SANITY_OFF("room", ...);
 // SANITY_TAKE() gives what was found so far, and forgets it.
@@ -562,6 +571,13 @@ export const SANITY = `
         end
         if (h.pickup or 0) > (h.objective or math.huge) or (h.pickup or 0) > (h.turnin or math.huge) or (h.objective or 0) > (h.turnin or math.huge) then
           bad("order", "%s has the stops of %s in the wrong order", where, q)
+        end
+      end
+      local worked = {}
+      for _, s in ipairs(seq) do
+        if s.group and s.kind == "objective" then worked[s.group] = worked[s.group] or s.id
+        elseif s.group and s.kind == "pickup" and s.predicted and worked[s.group] then
+          bad("group", "%s picks up the follow-up %s after %s, its group's work", where, s.id, worked[s.group])
         end
       end
       local late, first = {}, nil
@@ -671,6 +687,25 @@ export const SANITY = `
       end
       return gone
     end
+    local function classes(r, seq, ctx)
+      local rule, all, one = r.classRule, {}, {}
+      if type(rule) ~= "table" or #seq == 0 then return end
+      local now, m1, xp1 = weigh(r, seq, ctx)
+      -- (The bar the last plan's quests keep their place by, as Route.Select has it.)
+      local doneXp, doneMin = R.FinishedIn(ctx, seq, r.at)
+      local new = doneXp > 0 and (xp1 - doneXp) / math.max(m1 - doneMin, r.minMinutes or R.PLAN_MIN_MINUTES, 0.5) or math.huge
+      local bar = R.FILL_SHARE * (1 - R.KEEP_MARGIN) * math.min(now, new)
+      for _, q in ipairs(rule.taken) do all[q] = true end
+      for _, s in ipairs(seq) do if s.classQuest and not all[s.q] and not s.lastChance then one[s.q] = true end end
+      local cost = 1 - rule.xp / math.max(rule.minutes, r.minMinutes or R.PLAN_MIN_MINUTES, 0.5) / math.max(rule.base, 1e-9)
+      if cost > R.CLASS_LOSS + 1e-3 then bad("class", "class quests %s take %.1f%% off the plan's experience", table.concat(rule.taken, "+"), cost * 100) end
+      for q in pairs(one) do
+        local rest, m2, xp2 = weigh(r, without(seq, closure(seq, { [q] = true })), ctx)
+        if now < rest * (1 - R.CLASS_LOSS - 0.01) and (xp1 - xp2) / math.max(m1 - m2, 0.5) < bar then
+          bad("class", "class quest %s takes %.1f%% off the plan's experience, not counted", q, (1 - now / rest) * 100)
+        end
+      end
+    end
     local function better(r, seq, ctx)
       local lb = R.lastBuild
       if not (lb and lb.open and lb.work) or #seq == 0 then return end
@@ -690,11 +725,17 @@ export const SANITY = `
       local function holds(list) return R.CrossingsOf(list, r.at) <= crossed and not R.GateBroken(list) end
       local _, m1, xp1 = weigh(r, seq, ctx)
       -- What could go: each quest, and all the plan has in a zone, the weakest first
-      -- (but those that go before what the plan ends with: r.hereFirst).
+      -- (but those that go before what the plan ends with: r.hereFirst, and the class
+      -- quests planned for less than their bar, with what opens them: r.classRule).
       local sets
       local function weakest()
         local out, seen, zone = {}, {}, {}
         for _, q in ipairs(r.hereFirst or {}) do seen[q] = true end
+        for _, q in ipairs(r.classRule and r.classRule.taken or {}) do seen[q] = true end
+        for i = #seq, 1, -1 do
+          local o = seen[seq[i].q] and seq[i].kind == "pickup" and seq[i].afterTurnin and (seq[i].opener or tonumber(seq[i].afterTurnin:sub(2)))
+          if o then seen[o] = true end
+        end
         local function add(gone, key)
           local _, m2, xp2 = weigh(r, without(seq, closure(seq, gone)), ctx)
           out[#out + 1] = { gone = gone, key = key, r = (xp1 - xp2) / math.max(m1 - m2, 0.5) }
@@ -791,6 +832,27 @@ export const SANITY = `
         end
       end
     end
+    local function versions(r, seq, where)
+      local QH, list = ns.QuestHelp, {}
+      if not (QH and QH.OnlyOne) then return end
+      for q in pairs(R.Log()) do list[#list + 1] = { q = q, now = true, log = true } end
+      for _, s in ipairs(seq) do if s.kind == "pickup" then list[#list + 1] = { q = s.q, now = not s.predicted } end end
+      for i, a in ipairs(list) do
+        for k = i + 1, #list do
+          local b = list[k]
+          if not b.log and QH.OnlyOne(a.q, b.q, a.now and b.now) then bad("versions", "%s has %s and %s, of which the game offers one", where, a.q, b.q) end
+        end
+      end
+    end
+    local function hereFirst(r, where)
+      -- (By choice: a chain or a group came in as one.)
+      local seen, n, cost = {}, 0, 0
+      for _, q in ipairs(r.hereFirst or {}) do
+        local e = r.hereTook[q]
+        if not seen[e.id] then seen[e.id], n, cost = true, n + 1, cost + e.cost end
+      end
+      if n > R.HERE_FIRST or cost > R.HERE_LOSS + 1e-6 then bad("here", "%s has %d choices in for being here, %.1f%% off", where, n, cost * 100) end
+    end
     function SANITY_CHECK(r, where, whole)
       if type(r) ~= "table" or type(r.steps) ~= "table" or type(r.stops) ~= "table" then return end
       SANITY.plans = SANITY.plans + 1
@@ -806,6 +868,9 @@ export const SANITY = `
       if R.CrossingsOf(seq, r.at) > R.CROSS_MAX then bad("size", "%s crosses the sea %d times", where, R.CrossingsOf(seq, r.at)) end
       if (r.minutes or 0) > (r.horizonMax or R.PLAN_MAX_MINUTES) + 5 then bad("size", "%s takes %d min", where, r.minutes) end
       if not (SANITY.off.room and SANITY.off.left) then better(r, seq, ctx) end
+      if not SANITY.off.class then classes(r, seq, ctx) end
+      versions(r, seq, where)
+      hereFirst(r, where)
     end
     local newPlan, resort, onResult = R.NewPlan, R.Resort, R.OnResult
     function R.NewPlan(self, built, yield, opts)

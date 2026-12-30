@@ -504,7 +504,8 @@ export function addMissingCrossings(steps, plan, stops, flights, crossings) {
 // A group of shared work (stops with the same needs.group: quests that need
 // the same creatures, objects or items, or work the same area) is picked up
 // before its area is worked: a pick-up of a group that comes after one of
-// the group's objectives moves to just before the first of them (as
+// the group's objectives moves to just before the first of them, and so does
+// the hand-in that opens one ("opensAfter": repairOrder puts it first) (as
 // Route.RepairGroups in the addon). Kills made before a quest is picked up do
 // not count for it. Returns { steps, moved }.
 export function repairGroupOrder(steps, stops) {
@@ -514,11 +515,19 @@ export function repairGroupOrder(steps, stops) {
     const g = groupOf(st);
     if (g && stops.get(st.stop).kind === 'objective' && !first.has(g)) first.set(g, i);
   });
+  // The hand-in's stop id to the group it opens a pick-up of (the one worked first).
+  const opens = new Map();
+  for (const st of steps) {
+    const g = groupOf(st);
+    const s = st.stop && stops.get(st.stop);
+    if (g && s.kind === 'pickup' && typeof s.opensAfter === 'string' && first.has(g)
+      && !(opens.has(s.opensAfter) && first.get(opens.get(s.opensAfter)) <= first.get(g))) opens.set(s.opensAfter, g);
+  }
   const late = new Map();
   let moved = 0;
   steps.forEach((st, i) => {
-    const g = groupOf(st);
-    if (g && stops.get(st.stop).kind === 'pickup' && first.has(g) && i > first.get(g)) {
+    const g = opens.get(st.stop) || (groupOf(st) && stops.get(st.stop).kind === 'pickup' ? groupOf(st) : undefined);
+    if (g && first.has(g) && i > first.get(g)) {
       if (!late.has(g)) late.set(g, []);
       late.get(g).push(st);
       moved++;
@@ -1254,6 +1263,7 @@ The stops are already chosen: the quests worth the most experience per minute fr
 - Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon". A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it.
 - "elite": true: an elite or group quest ${ELITE_PLAIN_BELOW} or more levels below the character, planned like any other by the player's option. It can be done alone, but its creatures may hit harder and take longer: never call it easy or quick.
 - A stop with "lastChance": true is a quest that loses its value at the character's next level (it turns green or grey, or the game stops offering it): keep it in the order, before the character levels.
+- A stop with "classQuest": true is one of the character's own class quests: it may earn less than the others, because it is planned for what it teaches or gives. Never leave it out for its experience.
 - A pick-up with "xpNeededBefore" goes only after stops that give at least that much experience ("xp" handed in, "killXp"), or leave its quest out whole.
 - Quests of one group are all picked up before the group's area is worked (kills made before a quest is picked up do not count for it), then their objectives are done together in one pass, then they are handed in. A group's pick-up never comes after one of its objectives.
 - Before leaving a town or camp with several quest givers, pick up every quest there that the route will do.

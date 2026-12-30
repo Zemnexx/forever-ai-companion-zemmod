@@ -214,6 +214,7 @@ test('the tests\' own check of a plan finds each kind of mistake, and none in a 
     check("opener", function(p) move(p, "p502", 1) end)
     check("whole", function(p) table.remove(p.steps, at(p, "t111")) end)
     check("order", function(p) move(p, "o111", 1) end)
+    check("group", function(p) p.stops.p112.predicted = true; move(p, "p111", 1); move(p, "o111", 2) end)
     check("timed", function(p) move(p, "p700", 1); move(p, "t700", at(p, "o150") - 1) end)
     check("size", function(p) p.minutes = 200 end)
     check("level", function(p) p.stops.p111.atLevel, p.stops.p111.reqLevel = 60, 60 end)
@@ -230,10 +231,28 @@ test('the tests\' own check of a plan finds each kind of mistake, and none in a 
   assert.match(out.found.opener, /^opener: opener picks up 502 Worth It, 501 is not handed in before it$/);
   assert.match(out.found.whole, /^whole: whole has 111 without its turnin$/);
   assert.match(out.found.order, /^order: order has the stops of 111 in the wrong order$/);
+  assert.match(out.found.group, /^group: group picks up the follow-up p112 after o111, its group's work$/);
   assert.match(out.found.timed, /^timed: timed takes [\d.]+ min from the pick-up of 700 to its hand-in, its limit is 15$/);
   assert.match(out.found.size, /^size: size takes 200 min$/);
   assert.match(out.found.level, /^level: level picks up p111 before its level$/);
   assert.match(out.found.tail, /^tail: tail goes to \w+ after o150, that has no known place$/);
+});
+
+test('why a quest is left out: every verdict is in memory, those of quests the step limit cuts too; one that only a giver close by brings says that its work does not fit', () => {
+  const run = (limits, world) => jobs(`
+    ${limits}
+    local r, n = PLAN(true), 0
+    for _ in pairs(ns.Route.lastBuild.why) do n = n + 1 end
+    RESULT = ns.Json.Encode({ line = LINE(r), all = r.verdicts.n, memory = n, near = r.nearbyLeftOut or {} })`, world);
+  const cut = run('ns.Route.MAX_STEPS = 12 SANITY_OFF("room", "left")', 'for i = 1, 6 do JOB(110 + i, "Camp " .. i, { 52, 48 + i }, { 55, 48 + i }, 3000, { count = 20 }) end');
+  assert.deepEqual([cut.line, cut.all, cut.memory], ['', 6, 6]);
+  // Past the pool's bound, and past the plan's stops.
+  const near = run('ns.Route.POOL_MAX, ns.Route.MAX_STOPS = 0, 6', `
+    for i = 1, 3 do JOB(110 + i, "Camp " .. i, { 49, 48 + i }, { 47, 48 + i }, 3000, { count = 20 }) end
+    JOB(120, "Farther", { 56, 50 }, { 59, 50 }, 3000, { count = 20 })`);
+  assert.deepEqual([near.all, near.memory], [2, 2]);
+  assert.match(near.near[0], /^p113 Camp 3: giver 57 yd away; \d+ xp\/min with the rides, no room in 6 stops \(60 steps\)$/);
+  assert.equal(near.near[1], 'p120 Farther: giver 240 yd away, but its work does not fit the plan (180 minutes, 6 stops; 8 close by at most)');
 });
 
 test('a low-level plan: a complete quest handed in close to a stop of it goes in when it is worth the minutes, else it is left out; there is a plan either way', () => {
