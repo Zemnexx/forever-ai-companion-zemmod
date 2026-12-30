@@ -41,7 +41,7 @@ Class quests teach abilities and give class gear, but many earn little, so the r
 - **At most 5% of the plan's XP an hour, all together.** When the plan is full, its weakest quests make room. A class quest worth its time goes in like any other and uses none of the 5%.
 - A green class quest is planned like any other. A grey one still needs the grey option, and the level limit, elite, dungeon and reputation rules stay as they are.
 - One that opens on the way, or that you walk past, joins the route by the same rule.
-- **Forever's own class quests are found.** Questie files 191 quests for a single class under no zone, so the route never looked for them.
+- **Forever's own class quests are found.** Questie files 26 quests for a single class under no zone, so the route never looked for them.
 - **One version of a quest.** Trainers in different cities each give their own version of some class quests, and the game lets you take one. Of quests that rule each other out the plan now holds only one, class quest or not.
 - The new option "Plan class quests" is on by default. A step's details say when it is a class quest, and the AI is told to keep them.
 - On the stand-in the orc's plan from Drygulch Ravine now hands in Veteran Uzzek, picks up Path of Defense and kills the lizards once for it and Stormy Potential, for 1.5% less XP an hour. From Orgrimmar the same quests cost 2.5%. Of 54 first plans, for nine classes at six places, nine take a class quest, for 3.5% at most. Over four hours of play, plan after plan, the experience comes out the same.
