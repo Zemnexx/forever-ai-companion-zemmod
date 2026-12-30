@@ -35,7 +35,7 @@ test('stops: turn-ins and objectives from the log, pickups from QuestieDB, with 
   assert.deepEqual([out.stops.t100.kind, out.stops.t100.giver, out.stops.t100.map], ['turnin', 'Bhaldaran', 1440]);
   assert.equal(out.stops.t851.giver, 'Gazrog');
   // A group quest in the log (at the character's level: not easy), a dungeon
-  // quest to pick up (no place for its work: not on the way), and two grey ones.
+  // quest to pick up (the character is not in it), and two grey ones.
   assert.deepEqual(out.excluded, { group: 1, dungeon: 1, grey: 2 });
   assert.equal(out.left, 'Left out: 1 group, 1 dungeon, 2 grey.');
   assert.equal(out.questie, true);
@@ -1497,7 +1497,7 @@ test('zones: the outlook\'s numbers from the quest database, the "Zones ahead" l
   // (Kolkar Leaders is in the log, so not to pick up.)
   assert.deepEqual(db.barrens, [1, [24]]);
   assert.equal(db.rows, 1);
-  // The dungeon quest counts (the route takes one only on the way); the grey
+  // The dungeon quest counts (for the route to say it leaves it out); the grey
   // one only with its option ("group" is no option: ignored).
   assert.deepEqual(db.ashenvale, [2, [25, 25]]);
   assert.deepEqual(db.withOptions, [3, [12, 25, 25]]);
@@ -1545,7 +1545,7 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   const out = JSON.parse(greyRun('UnitQuestTrivialLevelRange = function() return 6 end', OFFERED + `
     local r = PLAN(true)
     local a = { o6001 = r.stops.o6001 ~= nil, t6002 = r.stops.t6002 ~= nil, p6000 = r.stops.p6000 ~= nil, p6003 = r.stops.p6003 ~= nil,
-      grey = r.excluded.grey, greenLeft = r.excluded.green or 0, chat = offered(6000), chatGreen = offered(6003), outlook = inOutlook(6000), outlookGreen = inOutlook(6003),
+      grey = r.excluded.grey, dungeon = r.excluded.dungeon, greenLeft = r.excluded.green or 0, chat = offered(6000), chatGreen = offered(6003), outlook = inOutlook(6000), outlookGreen = inOutlook(6003),
       band = ns.Route.LevelBand(36), bandGreen = ns.Route.LevelBand(37), words = ns.Route.DifficultyText(-10, 36),
       wordsGreen = ns.Route.DifficultyText(-9, 37), xp = ns.Route.EstimateXp(36, 46) }
     local d = ns.Route:Diagnostics()
@@ -1568,9 +1568,9 @@ test('grey: at the grey level (36 at 46) a quest is grey everywhere, left out wi
   // as green (it was in the plan before that option).
   assert.equal(out.p6003, false, 'one level above the grey level: green, left to the on-the-way rule');
   assert.equal(out.greenLeft, 1, 'counted as green, not as grey');
-  // (Six, and the group and dungeon quests at 25: easy, but grey, so left
+  // (Six, and the group quest at 25: easy, but grey, so left
   // out as grey with that option off before the on-the-way rule.)
-  assert.equal(out.grey, 8, 'the grey count as before the green option, with the group and dungeon quests at 25');
+  assert.deepEqual([out.grey, out.dungeon], [7, 1], 'the grey count as before the green option, with the group quest at 25; the dungeon quest by its kind');
   assert.equal(out.chatGreen, true);
   assert.equal(out.outlookGreen, true);
   assert.equal(out.bandGreen, 'green');

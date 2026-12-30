@@ -96,7 +96,7 @@ test('a quest only on the way and not near; its zone\'s own words in both langua
   const build = `HUB(list); QS(list, 9, 1413, 50, 50, 5000, 6, { onWay = "elite" })`;
   const en = sel(build);
   assert.deepEqual(en.why, { q9: 'way/far' });
-  assert.match(en.lines[0], /^9 Q9 \(The Barrens\): only on the way \(green, easy elite, dungeon, rare or above the limit\), and not near the plan$/);
+  assert.match(en.lines[0], /^9 Q9 \(The Barrens\): only on the way \(green, easy elite, rare, above the limit or in its dungeon\), and not near the plan$/);
   // Such a quest is no work waiting in a zone: The Barrens has no line of its own. The words, on a zone that had one:
   assert.equal(zone(en, 'The Barrens'), undefined);
   const words = (locale) => runLua(BOOT + `RESULT = ns.Route:ZonesAhead({ outlook = { { name = "The Barrens", min = 53, max = 53, quests = 1, xp = 5000,

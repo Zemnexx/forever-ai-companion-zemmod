@@ -1020,16 +1020,26 @@ end
 -- }, ... } } }: an escort, or a place to explore) and its "extraObjectives"
 -- ({ { spawnlist, icon, text, ... } }: spots to use something at).
 -- Questie's specialFlags 2 marks a quest done by exploring or by an event
--- (an escort among them). An escort: its triggerEnd text starts with
--- Escort, Protect or Lead (in Spanish Escolta, Protege, Guía, Conduce), or
--- it has specialFlags 2 and nothing else to do. Never one to pick up: the
--- route leaves it out ("escort").
-local ESCORT_PATTERNS = { "^escort", "^protect", "^lead%f[%A]", "^escolt", "^proteg", "^guía%f[%A]", "^guia%f[%A]", "^conduc" }
+-- (an escort among them). An escort, someone to walk with or to keep alive,
+-- is told by the words of its triggerEnd and of the quest's own text
+-- (objectivesText): Questie's corrections name many a trigger by where it
+-- ends ("Erland must reach Rane Yorick"), and some of Forever's own have
+-- none. It is one when either text starts with one of ESCORT_STARTS; when
+-- one of ESCORT_SAYS is anywhere in the trigger's, or in the quest's own, for
+-- a quest with a trigger or with nothing to kill, collect or use; or when it
+-- has specialFlags 2 and nothing else to do. Never one to pick up: the route
+-- leaves it out ("escort").
+local ESCORT_STARTS = { "^escort", "^protect", "^defend%f[%A]", "^lead%f[%A]", "^go with%f[%A]", "^keep [^.]- safe", "^show [^.]- the way",
+  "^escolt", "^proteg", "^guía%f[%A]", "^guia%f[%A]", "^conduc" }
+local ESCORT_SAYS = { "escort", "protect%f[%A]", "help [^.]- escape", "help [^.]- break out", "help [^.]- get back", "must survive" }
 
-local function escortText(text)
+local function escortText(text, anywhere)
   if type(text) ~= "string" then return false end
   local lower = text:lower():gsub("^%s+", "")
-  for _, pattern in ipairs(ESCORT_PATTERNS) do
+  for _, pattern in ipairs(ESCORT_STARTS) do
+    if lower:find(pattern) then return true end
+  end
+  for _, pattern in ipairs(anywhere and ESCORT_SAYS or {}) do
     if lower:find(pattern) then return true end
   end
   return false
@@ -1079,7 +1089,9 @@ local function questShape(db, id)
   shape.triggerEnd = te ~= nil
   local text = type(te) == "table" and type(te[1]) == "string" and te[1] or nil
   local spawns = type(te) == "table" and type(te[2]) == "table" and te[2] or nil
-  shape.escort = escortText(text)
+  local own = get(Q, id, "objectivesText")
+  if type(own) == "table" then own = table.concat(own, " ") end
+  shape.escort = escortText(text, true) or escortText(own, text ~= nil or next(shape.kinds) == nil)
   if not shape.escort and spotIn(spawns) then shape.explore, shape.exploreText = spawns, text end
   for _, e in ipairs(list(get(Q, id, "extraObjectives"))) do
     if type(e) == "table" and spotIn(e[1]) then shape.spots = true break end
@@ -1091,11 +1103,7 @@ end
 QuestHelp.EscortText = escortText
 
 -- Does quest id have a place to explore (its triggerEnd's, not an escort's)?
-local function explorable(db, id)
-  local te = get(db.quest, id, "triggerEnd")
-  if type(te) ~= "table" or escortText(te[1]) then return false end
-  return spotIn(te[2]) ~= nil
-end
+local function explorable(db, id) return questShape(db, id).explore ~= nil end
 
 -- Quest ids from this one up are Forever's own (a kind of their own for the
 -- experience the route learns: Route.XpFactors).
@@ -3278,23 +3286,35 @@ end
 
 -- Is one of quest id's creatures to kill elite (QuestieDB's creature rank:
 -- 1 elite, 2 rare elite, 3 boss)? The quest needs it, whatever its tag
--- says. (A kill credit counts as elite when every creature it counts for is.)
+-- says. (A kill credit counts as elite when every creature it counts for is;
+-- an item to collect, when nothing but creatures gives it, no object, vendor
+-- or container, nor the quest's giver, and every one of them is.)
 local function eliteKill(db, id)
   local obj = get(db.quest, id, "objectives")
   if type(obj) ~= "table" then return false end
+  local function entry(e) return num(e) or (type(e) == "table" and num(e[1])) or nil end
   local function elite(npc)
     local rank = num(npc) and num(get(db.npc, npc, "rank"))
     return rank ~= nil and rank >= 1 and rank <= 3
   end
+  local function allElite(ids)
+    for _, npc in ipairs(ids) do if not elite(npc) then return false end end
+    return #ids > 0
+  end
   for _, e in ipairs(list(obj[1])) do
-    local npc = num(e) or (type(e) == "table" and num(e[1])) or nil
-    if npc and elite(npc) then return true end
+    if entry(e) and elite(entry(e)) then return true end
   end
   for _, e in ipairs(list(obj[5])) do
-    local ids = type(e) == "table" and list(e[1]) or {}
-    local all = #ids > 0
-    for _, npc in ipairs(ids) do if not elite(npc) then all = false break end end
-    if all then return true end
+    if type(e) == "table" and allElite(list(e[1])) then return true end
+  end
+  local handed = num(get(db.quest, id, "sourceItemId"))
+  for _, e in ipairs(list(obj[3])) do
+    local item = entry(e)
+    if item and item ~= handed and allElite(list(get(db.item, item, "npcDrops"))) then
+      local other = false
+      for _, key in ipairs({ "objectDrops", "itemDrops", "vendors" }) do other = other or next(list(get(db.item, item, key))) ~= nil end
+      if not other then return true end
+    end
   end
   return false
 end
@@ -3486,8 +3506,9 @@ QuestHelp.byPlace = {}
 -- nothing, the tag it reported before: QuestHelp.QuestTag), then a
 -- battleground's quest (pvp), then the tag's elite flag and the quest log's
 -- suggested group size, then Questie's own checks when Questie is loaded,
--- then its creatures to kill: an elite one makes it an elite quest
--- (eliteKill), though nothing tags it so.
+-- then its creatures to kill, those that drop what it collects included:
+-- an elite one it can't do without makes it an elite quest (eliteKill),
+-- though nothing tags it so ("Hogger").
 -- A tag of a raid, a dungeon or a battleground is taken as it is. Without
 -- one, where its work is says more than the rest: a quest with work found
 -- only inside an instance is a quest of that instance (QuestHelp.WorkInside).
@@ -4506,8 +4527,9 @@ QuestHelp.POOL_MAX = 150   -- quests to pick up in the route's pool at most (see
 -- all (POOL_MAX), share = { keys, areas, zones }: what the route's quests
 -- need, see below }. Of the other kinds (QuestHelp.Kind) dungeon quests are
 -- kept within the cap (never above it), raid and pvp quests never: the
--- route takes an elite, group or dungeon quest only on the way (easy elite
--- and group ones like any other with its option easyElites).
+-- route takes a dungeon quest only inside its dungeon and counts the others,
+-- and an elite or group quest only on the way (easy
+-- ones like any other with its option easyElites).
 --
 -- A quest's level and required level are read first: one the character
 -- can't take or the options leave out is skipped before the full checks

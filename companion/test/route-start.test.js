@@ -245,7 +245,7 @@ test('a hand-in that gives a level: the follow-ups now within the limit join by 
 
 // Level 15 in Durotar. A dungeon's area (2437, no map), its quests given in
 // Durotar: work only inside, a raid's by the game's tag, work in the open.
-test('quests filed under a dungeon and given outside it follow their kind: work inside not planned (a dungeon quest, only on the way), a raid\'s never, work in the open like any other', () => {
+test('quests filed under a dungeon and given outside it follow their kind: work inside not planned (a dungeon quest, only from inside), a raid\'s never, work in the open like any other', () => {
   const out = json(`${CAP(1)}
     local r = PLAN(true)
     local d = ns.Route:Diagnostics()

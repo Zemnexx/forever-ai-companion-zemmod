@@ -535,7 +535,7 @@ test('nearby left out: a quest that can\'t be done alone is not expected (only o
   assert.equal(out.has, false);
   // (The sixteen chores, each with its work by the camp, all fit the two hours.)
   assert.deepEqual(out.nearby, []);
-  assert.equal(out.dungeon, 'dungeon, only taken when it is right where you are or next to your other objectives');
+  assert.equal(out.dungeon, 'dungeon, only planned while you are inside it');
   assert.equal(out.elite, 'elite and not easy (2 levels below you, needs 4)');
   assert.equal(out.easy, 'group quest, only taken when it is easy and right where you are or next to your other objectives');
   assert.equal(out.raid, 'raid, never planned');

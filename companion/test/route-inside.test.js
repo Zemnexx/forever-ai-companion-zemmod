@@ -119,7 +119,7 @@ test('a raid is told from a dungeon by the quest flag and the game\'s tags, neve
     QUESTS[9002] = QUEST_ROW("In Stratholme", 2017, 60, 1)
     QUESTS[9003] = QUEST_ROW("In Stratholme Too", 2017, 60, 1)`);
   assert.deepEqual(out, { allFlagged: 'raid', unknown: 'dungeon', sibling: 'raid', both: 'dungeon', own: 'dungeon',
-    ownWhy: 'dungeon, only taken when it is right where you are or next to your other objectives', group: 'dungeon' });
+    ownWhy: 'dungeon, only planned while you are inside it', group: 'dungeon' });
 });
 
 test('in the log: the same rule by what is left to do; a complete quest is handed in whatever its kind', () => {

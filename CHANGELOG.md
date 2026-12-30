@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.37.0 (addon 1.48.0)
+
+### Fixed: quests in the route that can't be done alone
+
+A level 16 warrior was sent to pick up Trouble at the Docks, a dungeon quest. Its target stands in the outer cave of the Wailing Caverns, close to another objective, and that was enough for the route to take it along. He is a level 18 elite, and so is everything around him.
+
+- **Dungeon quests are only planned while you are in that dungeon.** From outside they are neither picked up nor worked on, however close their places are. A finished one is still handed in. A route made before drops them, with a line in the chat.
+- **A quest that needs an item only elites drop is an elite quest.** The route knew one only by the game's tag, which is often missing until the quest is in the log, or by an elite it has to kill. WANTED: "Hogger" passed as an ordinary quest. 186 quests change, and the options for elite quests hold for them.
+- **More escort quests are recognized,** 93 instead of 52. The route never picks one up, but it told them by how Questie's label starts, and "Kaya Escorted to Camp Aparaje" or "Erland must reach Rane Yorick" passed as places to go to. Now the quest's own text counts too. Places to scout or explore stay as they were.
+- A plan can come out shorter for it: the warrior's takes 61 minutes instead of 105. Played on for four hours, plan after plan, the experience is about the same.
+- The test data now has all the corrections Questie applies in the game. Without them the escorts had not shown up.
+- Tested on the stand-in only.
+
 ## 2.37.0 (addon 1.47.0)
 
 ### Added: class quests are planned even when they earn less

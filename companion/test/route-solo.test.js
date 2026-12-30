@@ -1,12 +1,12 @@
 // Quests that can be done alone (Route.lua, QuestHelp.lua, RouteUI.lua,
 // route.js): raid and pvp quests are never planned (a battleground's quest
 // is pvp); elite and group quests only when easy (Route.ELITE_EASY_BELOW
-// levels below the character or more) and on the way, dungeon quests only on
-// the way (Route.Select's on-the-way pass: every place of the quest close to
-// the character or to an objective the plan takes for another quest, or for
-// a dungeon quest's objectives the character standing in that dungeon), and
+// levels below the character or more) and on the way
+// (Route.Select's on-the-way pass: every place of the quest close to
+// the character or to an objective the plan takes for another quest), and
 // worth the plan's experience per minute, an elite's work taking
-// Route.ELITE_WORK times as long. A complete quest is handed in whatever its
+// Route.ELITE_WORK times as long; dungeon quests only while the character
+// stands in that dungeon (more in route-alone). A complete quest is handed in whatever its
 // kind. The option "Group, elite, dungeon and raid quests" is gone. The game
 // knows a quest's tag only while the quest is in its cache: every tag it
 // reports is kept (QuestHelp.QuestTag), and an elite or group quest the plan
@@ -242,8 +242,8 @@ test('a dungeon quest is taken when the character is inside that dungeon, and le
   assert.equal(outside.inDungeon, false);
   assert.equal(outside.inPlan, false);
   assert.equal(outside.excluded.dungeon, 1);
-  assert.equal(outside.why, 'dungeon, only taken when it is right where you are or next to your other objectives');
-  assert.match(outside.line, /dungeon: taken 0; near but not worth it: 0; not near: 1 \(3401\)/);
+  assert.equal(outside.why, 'dungeon, only planned while you are inside it');
+  assert.match(outside.line, /dungeon: 1 left out \(3401\), planned only inside their dungeon$/);
 });
 
 test('the option "Group, elite, dungeon and raid quests" is gone: no checkbox, and a saved group = true changes nothing', () => {
@@ -288,14 +288,14 @@ test('a quest picked up that can\'t be done alone: the note says why the route l
   assert.equal(en.hard, 'Out of date: you picked up Hard Elite. The route plans quests you can do alone: elite and not easy (1 level below you, needs 4).');
   assert.equal(en.easy, 'Out of date: you picked up Easy Elite. The route plans quests you can do alone: elite, only taken when it is easy and right where you are or next to your other objectives.');
   assert.equal(en.group, 'Out of date: you picked up Hard Group. The route plans quests you can do alone: group quest and not easy (1 level above you, needs 4).');
-  assert.equal(en.dungeon, 'Out of date: you picked up Deep Errand. The route plans quests you can do alone: dungeon, only taken when it is right where you are or next to your other objectives.');
+  assert.equal(en.dungeon, 'Out of date: you picked up Deep Errand. The route plans quests you can do alone: dungeon, only planned while you are inside it.');
   assert.equal(en.raid, 'Out of date: you picked up Raid Errand. The route plans quests you can do alone: raid, never planned.');
   assert.equal(en.pvp, 'Out of date: you picked up Battle Errand. The route plans quests you can do alone: PvP, never planned.');
   const es = run('esES');
   assert.equal(es.hard, 'Desactualizada: recogiste Hard Elite. La ruta planea misiones que puedes hacer sin grupo: de élite y no es fácil (1 nivel por debajo de ti, necesita 4).');
   assert.equal(es.easy, 'Desactualizada: recogiste Easy Elite. La ruta planea misiones que puedes hacer sin grupo: de élite, solo se toma cuando es fácil y está justo donde estás o junto a tus otros objetivos.');
   assert.equal(es.group, 'Desactualizada: recogiste Hard Group. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (1 nivel por encima de ti, necesita 4).');
-  assert.equal(es.dungeon, 'Desactualizada: recogiste Deep Errand. La ruta planea misiones que puedes hacer sin grupo: de mazmorra, solo se toma cuando está justo donde estás o junto a tus otros objetivos.');
+  assert.equal(es.dungeon, 'Desactualizada: recogiste Deep Errand. La ruta planea misiones que puedes hacer sin grupo: de mazmorra, solo se planea mientras estás dentro.');
   assert.equal(es.raid, 'Desactualizada: recogiste Raid Errand. La ruta planea misiones que puedes hacer sin grupo: de banda, nunca se planea.');
   assert.equal(es.pvp, 'Desactualizada: recogiste Battle Errand. La ruta planea misiones que puedes hacer sin grupo: JcJ, nunca se planea.');
   // The levels, both ways and both languages.
@@ -326,8 +326,8 @@ test('the AI is told which quests are on the way and why; the request marks them
   assert.ok(msg.includes('"onWay":"green"'));
   const sys = buildRouteSystem('en');
   assert.match(sys, /Every quest in the stops can be done alone, except those with "onWay" "elite" or "dungeon"\. A quest with "onWay" is in the route only because its places are close to other stops: do its stops next to those stops, and never make a detour for it/);
-  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a dungeon quest\), "above" \(.*\) or "rare"/);
-  assert.match(sys, /raid and pvp: never planned/);
+  assert.match(sys, /"elite" \(an elite or group quest easy for the character, 4 or more levels below\), "dungeon" \(a quest of the dungeon the character is in\), "above" \(.*\) or "rare"/);
+  assert.match(sys, /group and elite: not easy, or not on the way; dungeon: planned only while the character is inside that dungeon; raid and pvp: never planned/);
 });
 
 // Elite and group quests the plan took for normal ones. By the character
@@ -556,13 +556,13 @@ test('an easy elite (4 or more levels below) is unaffected, at the offer window 
   assert.deepEqual(out.log, ['done', 'nil', 'nil']);
   assert.equal(out.chat, 0);
   // (The rule is QuestHelp.Kind with the plan's own Route.KindRule: a dungeon
-  // quest the plan took for a normal one goes too, as one planned only on the way would not.)
+  // quest the plan took for a normal one goes too.)
   assert.deepEqual(out.rule, ['elite 1', 'group 0', 'dungeon 0', 'elite -3', 'nil nil', 'nil nil'],
-    '+1, 0: not easy; a dungeon tag: out, not planned on the way; 3 below: not easy; 4 below: easy; no tag: nothing');
+    '+1, 0: not easy; a dungeon tag: out; 3 below: not easy; 4 below: easy; no tag: nothing');
   assert.equal(out.gameLevel, 'elite -3');
 });
 
-test('after the plan, any kind its rule leaves out goes, as the plan would have: a raid tag at the offer window, a dungeon quest planned as a normal one in the log; one planned on the way stays', () => {
+test('after the plan, any kind its rule leaves out goes, as the plan would have: a raid tag at the offer window, a dungeon quest planned as a normal one in the log; one planned on the way stays inside', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
     local a = {}
@@ -579,17 +579,19 @@ test('after the plan, any kind its rule leaves out goes, as the plan would have:
     a.dungeon = { STATE(r, "p3602"), STATE(r, "o3602"), STATE(r, "t3602") }
     a.chat = SINCE(n)
     a.line = ns.Route:Diagnostics().questTags
-    -- The rule itself: a dungeon quest planned only on the way stays.
-    a.onWay = tostring(ns.Route.HardTag(3602, 30, true, "dungeon"))
+    -- The rule itself: a dungeon quest planned only on the way stays while the character is in a dungeon.
+    a.onWay = { tostring(ns.Route.HardTag(3602, 30, true, "dungeon")) }
+    IsInInstance = function() return true, "party" end
+    a.onWay[2], a.onWay[3] = tostring(ns.Route.HardTag(3602, 30, true, "dungeon")), tostring(ns.Route.HardTag(3602, 30, true))
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + LEY);
   const en = run('enUS');
   assert.deepEqual(en.raid, ['gone:raid', 'gone:raid', 'gone:raid']);
   assert.match(en.rows[0], /raid, never planned$/);
   assert.deepEqual(en.dungeon, ['done', 'gone:dungeon', 'gone:dungeon']);
   assert.deepEqual(en.chat, ['|cff66ccffForever AI:|r Route: Ley of the Land left the route: raid, never planned.',
-    '|cff66ccffForever AI:|r Route: Hold the Line left the route: dungeon, only taken when it is right where you are or next to your other objectives.']);
+    '|cff66ccffForever AI:|r Route: Hold the Line left the route: dungeon, only planned while you are inside it.']);
   assert.match(en.line, /left out of this plan: 3601 raid \+1 at the offer window, 3602 dungeon \+0 in the log$/);
-  assert.equal(en.onWay, 'nil');
+  assert.deepEqual(en.onWay, ['dungeon', 'nil', 'dungeon']);
   const es = run('esES');
   assert.match(es.rows[0], /de banda, nunca se planea$/);
   assert.equal(es.chat[0], '|cff66ccffForever AI:|r Ruta: Ley of the Land queda fuera de la ruta: de banda, nunca se planea.');

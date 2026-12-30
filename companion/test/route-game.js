@@ -520,6 +520,9 @@ export const JOBS = `
 //            offers only one (QuestHelp.OnlyOne)
 //   here     more than HERE_FIRST choices in for being here (r.hereFirst), or
 //            that took more than HERE_LOSS off the plan together (r.hereTook)
+//   alone    a new plan with a quest to pick up or to work on that its kind
+//            leaves out (Route.HardTag: a dungeon's from outside, a raid's, an
+//            elite one not easy...), or an escort to pick up
 // "room", "left" and "class" are worked out here on the plan's own order, by its own
 // time model: the other plan is built (the weakest quests out with what only they
 // open, a group's work done again without them) and weighed whole.
@@ -853,6 +856,16 @@ export const SANITY = `
       end
       if n > R.HERE_FIRST or cost > R.HERE_LOSS + 1e-6 then bad("here", "%s has %d choices in for being here, %.1f%% off", where, n, cost * 100) end
     end
+    local function alone(r, seq, where)
+      local QH, log = ns.QuestHelp, R.Log()
+      for _, s in ipairs(seq) do
+        local q = log[s.q]
+        if s.kind ~= "turnin" and not (q and q.complete) then
+          local kind = R.HardTag(s.q, s.lvl, q, s.onWay, r.easyElites) or s.kind == "pickup" and QH.XpKind(s.q) == "escort" and "escort"
+          if kind then bad("alone", "%s has %s %s: %s", where, s.id, tostring(s.title), kind) end
+        end
+      end
+    end
     function SANITY_CHECK(r, where, whole)
       if type(r) ~= "table" or type(r.steps) ~= "table" or type(r.stops) ~= "table" then return end
       SANITY.plans = SANITY.plans + 1
@@ -871,6 +884,7 @@ export const SANITY = `
       if not SANITY.off.class then classes(r, seq, ctx) end
       versions(r, seq, where)
       hereFirst(r, where)
+      alone(r, seq, where)
     end
     local newPlan, resort, onResult = R.NewPlan, R.Resort, R.OnResult
     function R.NewPlan(self, built, yield, opts)
