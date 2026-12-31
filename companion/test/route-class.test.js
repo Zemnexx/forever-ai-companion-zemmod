@@ -2,10 +2,11 @@
 // default): planned for what they teach or give, though they earn less than
 // the plan's other quests (Route.Select's classFirst). One goes in where the
 // plan goes (a zone it visits, or less than FAR_TRIP_MIN minutes of travel),
-// never over the sea by itself, the longest run of a chain that does; all of
-// them together take CLASS_LOSS (5%) off the plan's experience per minute at
-// most; when there is no room its weakest quests go. The last plan's stay,
-// and one that comes up later joins for what is left of that.
+// never over the sea by itself, the longest run of a chain that does; its
+// stops where they cost least together, not one by one (Route.InsertAtOnce);
+// all of them together take CLASS_LOSS (5%) off the plan's experience per
+// minute at most; when there is no room its weakest quests go. The last plan's
+// stay, and one that comes up later joins for what is left of that.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -144,6 +145,148 @@ test('more than 5% of the plan\'s experience an hour: left out, saying so; a sho
   assert.ok(short.minutes < 45);
 });
 
+test('its giver passed twice, a few yards nearer the last time: picked up on the pass before its work, handed in on the later one; any other quest there is weighed as before', () => {
+  // The camps' givers are the hub: picked up first, handed in last. Picked up 4 yd from the last hand-in, its work and its hand-in are a trip of their own (5.9%).
+  const hub = (kind) => json(`
+    local a, r = PLANNED(true)
+    a.why = ns.Route:RouteReason(r, 700)
+    RESULT = ns.Json.Encode(a)`, `CAMPS(6) ${kind}(700, "Errand", { 51.9, 49 }, { 58, 60 }, 600, { count = 5 })`);
+  const mine = hub('CLASS');
+  assert.deepEqual([mine.taken, mine.err], [[700], false], mine.class);
+  assert.match(mine.line, /^p700 p111 .*p116 o700 o116 .*o111 t111 t700 t112 /);
+  assert.match(mine.class, /700 Errand \(for less than its bar\); they take 4\.\d% off its experience an hour, 5% at most; left out: none tried$/);
+  const other = hub('JOB');
+  assert.deepEqual(quests(other.line), [111, 112, 113, 114, 115, 116]);
+  assert.match(other.why, /: 102 xp\/min against the bar of 234 /);
+});
+
+// CASE(): an order of 0 to 7 stops and a unit to put in it (numbers of its
+// own, the same each time). Some stops are over the sea, on no known continent
+// or, the last ones, with no place; the unit's first pick-up may wait for level
+// 16 (1,000 XP more) or for a hand-in, and it may have a part of the order only.
+// c.no: nothing for Route.InsertAtOnce (a single stop, one with no place or on
+// the other side of the sea, a time limit). EVERY(c): each way to put it in, in
+// its order and with all its stops need, { [ids] = the minutes it adds }, and
+// the fewest.
+const ORDERS = `${SEA}
+  UnitXP, UnitXPMax = function() return 0 end, function() return 1000 end
+  local state, KIND, RANK = 7919.0, { p = "pickup", o = "objective", t = "turnin" }, { pickup = 1, objective = 2, turnin = 3 }
+  local SHAPES = { "p1 o1 t1", "p1 o1 t1", "p1 t1", "o1 t1", "p1 p2 o1 t1", "p1 p2 o1 o2", "t1 p2 o2 t2", "t1" }
+  local function rnd(a, b) state = (state * 16807.0 + 11) % 2147483647.0 return a + math.floor(state % (b - a + 1)) end
+  local function one(n) return rnd(1, n) == 1 end
+  local function place(over) return over and ns.Route.Place(1434, rnd(20, 45), rnd(20, 80)) or ns.Route.Place(1413, rnd(20, 80), rnd(20, 80)) end
+  local function lose(s) s.map, s.x, s.y, s.c, s.wx, s.wy, s.cont = nil end
+  local function stop(id, over)
+    local s = place(over)
+    s.id, s.kind, s.q, s.classQuest = id, KIND[id:sub(1, 1)], tonumber(id:sub(2)), true
+    s.minutes, s.xp, s.killXp = rnd(0, 40) / 10, rnd(0, 1200), rnd(0, 1200)
+    return s
+  end
+  function IDS(list) local l = {} for i, s in ipairs(list or {}) do l[i] = s.id end return table.concat(l, " ") end
+  function CASE()
+    local seq, stops, sea, from = {}, {}, one(2), rnd(1, 7)
+    local to, shape = rnd(from, 7), SHAPES[rnd(1, #SHAPES)]
+    local u, c = { stops = stops, group = shape:find("p1 p2") and 1 or nil, extraMinutes = one(3) and 1.5 or nil }, { rules = {} }
+    for i = 1, rnd(0, 7) do
+      seq[i] = stop(({ "p", "o", "t" })[rnd(1, 3)] .. 10 + i, sea and i >= from and i <= to)
+      if one(2) then seq[i].group = 1 end
+      if one(9) then seq[i].cont, seq[i].c, seq[i].wx, seq[i].wy = nil end
+    end
+    if shape == "o1 t1" and one(2) then table.insert(seq, rnd(1, #seq + 1), stop("p1")) end
+    local over = sea and one(2)
+    for id in shape:gmatch("%S+") do stops[#stops + 1] = stop(id, over) end
+    if shape:find("t1 p2") then stops[2].afterTurnin = "t1" end
+    if stops[1].kind == "pickup" and one(3) then stops[1].atLevel, stops[1].limitLevel, c.rules.level = 16, 16, true end
+    if stops[1].kind == "pickup" and one(2) then
+      stops[1].afterTurnin, c.rules.opener = "t99", true
+      for _, s in ipairs(seq) do if s.kind == "turnin" then stops[1].afterTurnin = s.id end end
+    end
+    for i = one(6) and math.max(1, #seq - rnd(0, 1)) or 99, #seq do lose(seq[i]) end
+    local k, odd = rnd(1, #stops), rnd(1, 40)
+    c.no = #stops < 2 or odd <= 3 or (odd == 4 and #seq > 0)
+    if odd == 1 or odd == 5 then lose(stops[k]) stops[k].inside = odd == 5 or nil
+    elseif odd == 2 then stops[k] = stop(stops[k].id, not over)
+    elseif odd == 3 then stops[k].timed = 30
+    elseif odd == 4 and #seq > 0 then seq[1].timed = 30 end
+    c.seq, c.u, c.here, c.lo, c.hi = seq, u, one(9) and {} or place(sea and one(3)), 1, #seq + 1
+    if one(4) then c.lo = rnd(1, #seq + 1) c.hi = rnd(c.lo, #seq + 1) end
+    c.rules.sea = ns.Route.CrossingsOf(seq, c.here) > 0 or nil
+    return c
+  end
+  local function minutes(ctx, list, here)
+    local m, prev = 0, here
+    for _, s in ipairs(list) do m, prev = m + ns.Route.LegMinutes(ctx, prev, s) + s.minutes, s end
+    return m
+  end
+  local function keeps(c, t, own)
+    local seen, tail = {}, false
+    for _, s in ipairs(t) do
+      if own[s] then
+        if tail or (s.afterTurnin and not seen[s.afterTurnin]) then return false end
+        for _, o in ipairs(t) do
+          local first = o.q == s.q and RANK[o.kind] < RANK[s.kind] or (c.u.group and s.kind == "objective" and o.kind == "pickup" and (own[o] or o.group == 1))
+          if first and not seen[o.id] then return false end
+        end
+      elseif ns.Route.TailAt({ s }) == 1 then tail = true end
+      seen[s.id] = true
+    end
+    return not ns.Route.GateBroken(t) and ns.Route.CrossingsOf(t, c.here) <= ns.Route.CrossingsOf(c.seq, c.here)
+  end
+  function EVERY(ctx, c)
+    local out, least, gap, own, stops, before = {}, nil, {}, {}, c.u.stops, minutes(ctx, c.seq, c.here)
+    for _, s in ipairs(stops) do own[s] = true end
+    local function put(j, from)
+      if j <= #stops then
+        for k = from, c.hi do gap[j] = k put(j + 1, k) end
+        return
+      end
+      local t = {}
+      for k = 1, #c.seq + 1 do
+        for i, s in ipairs(stops) do if gap[i] == k then t[#t + 1] = s end end
+        t[#t + 1] = c.seq[k]
+      end
+      if keeps(c, t, own) then
+        local m = minutes(ctx, t, c.here) - before
+        out[IDS(t)], least = m, math.min(least or m, m)
+      end
+    end
+    put(1, c.lo)
+    return out, least
+  end`;
+
+test('its stops at once: the fewest minutes of every way to put them in that keeps the rules; what the planner takes is that or one by one, whichever is less, and one by one for any other quest', () => {
+  const out = json(`
+    local R, ctx = ns.Route, ns.Route.TimeContext({}, 7)
+    local function same(a, b) return a == b or (a ~= nil and b ~= nil and math.abs(a - b) < 1e-5) end
+    local a = { wrong = {}, n = { less = 0, none = 0, no = 0, level = 0, opener = 0, sea = 0 } }
+    local function count(what, is) a.n[what] = a.n[what] + (is and 1 or 0) end
+    for i = 1, 400 do
+      local c = CASE()
+      local seq, u, extra = c.seq, c.u, c.u.extraMinutes or 0
+      local ways, least = EVERY(ctx, c)
+      if c.no then least = nil end
+      local t, m, hi = R.InsertAtOnce(ctx, seq, u, c.lo, c.hi, c.here)
+      local ok = same(m, least and least + extra) and (not t or same(ways[IDS(t)], least) and hi == c.hi + #u.stops)
+      -- (Route.AddedWorth: anywhere in the order, in no group.)
+      if ok and not u.group and c.hi - c.lo == #seq then
+        local _, single = R.InsertOneByOne(ctx, seq, u, c.lo, c.hi, c.here)
+        local _, taken = R.AddedWorth(u.stops, seq, ctx, c.here)
+        u.stops[#u.stops].classQuest = nil
+        local _, other = R.AddedWorth(u.stops, seq, ctx, c.here)
+        ok = same(taken and taken + extra, m and single and math.min(m, single) or m or single) and same(other and other + extra, single)
+        count("less", m and single and m < single - 1e-5)
+      end
+      count("no", c.no)
+      count("none", not c.no and not least)
+      for rule in pairs(t and c.rules or {}) do count(rule, true) end
+      if not ok then a.wrong[#a.wrong + 1] = string.format("%d: %s into %s: %s, %s min, not %s", i, IDS(u.stops), IDS(seq), IDS(t), tostring(m), tostring(least)) end
+    end
+    RESULT = ns.Json.Encode(a)`, ORDERS);
+  assert.deepEqual(out.wrong, []);
+  // (Each often enough to tell.)
+  for (const [what, n] of Object.entries(out.n)) assert.ok(n >= 25, `${what}: ${JSON.stringify(out.n)}`);
+});
+
 test('all of them together: the one worth the most first, and the next only for what is left of the 5%', () => {
   const second = 'CLASS(701, "Second", { 51, 60 }, { 49, 60 }, 500, { count = 3 })';
   const both = planned(`${ERRAND} ${second}`);
@@ -222,12 +365,12 @@ test('a chain: the longest run of it that keeps to the 5% goes in, each after th
   const two = planned(chain(300, 10));
   assert.deepEqual([two.taken, quests(two.line).includes(702)], [[700, 701], false]);
   assert.match(two.class, /left out: 702 Three: it would take \d+(\.\d)?% off the plan's experience an hour, 5% at most$/);
-  // The first alone would cost too much (5.4%): only with what it opens.
-  const far = (xp) => planned(`CAMPS(6) CLASS(700, "One", { 54, 58 }, nil, 10, { back = { 54, 68 } })
-    CLASS(701, "Two", { 54, 68 }, { 55, 69 }, ${xp}, { count = 3, after = 700 }) CLASS(702, "Three", { 54, 68 }, { 55, 70 }, ${xp}, { count = 3, after = 701 })`);
-  assert.deepEqual(far(920).taken, [700, 701, 702], far(920).class);
+  // The first alone would cost too much (5.5%): only with what it opens.
+  const far = (xp) => planned(`CAMPS(6) CLASS(700, "One", { 54, 58 }, nil, 10, { back = { 54, 73 } })
+    CLASS(701, "Two", { 54, 73 }, { 55, 74 }, ${xp}, { count = 3, after = 700 }) CLASS(702, "Three", { 54, 73 }, { 55, 75 }, ${xp}, { count = 3, after = 701 })`);
+  assert.deepEqual(far(1000).taken, [700, 701, 702], far(1000).class);
   assert.deepEqual(far(100).taken, []);
-  assert.match(far(100).class, /left out: 700 One: it would take 5\.4% off/);
+  assert.match(far(100).class, /left out: 700 One: it would take 5\.5% off/);
   // One in the log, complete: its hand-in, and what that opens.
   const ready = json('IN_LOG(700) COMPLETE[700] = true RESULT = ns.Json.Encode((PLANNED(true)))', chain(600, 3));
   assert.match(ready.line, /t700 .*p701 .*t701 .*p702 .*t702/);
@@ -531,10 +674,10 @@ test('joining later: a class quest a look finds needs only what the 5% still lea
   assert.match(out.far, /^p703 Far: a class quest \d\d\.\d min of travel away$/);
   assert.deepEqual([out.one, out.two, out.worth], ['joined', 'joined', 'joined']);
   // (Its bar: what is left of the 5%; nothing left, the bar of any other.)
-  assert.equal(out.three, 'p702 Three: 83 xp/min over 3.6 min, bar 182');
+  assert.equal(out.three, 'p702 Three: 87 xp/min over 3.5 min, bar 176');
   assert.equal(out.none, 'p702 Three: 90 xp/min over 3.3 min, bar 237');
   assert.match(out.after1, /^on; in the plan: 700 One \(for less than its bar\); they take 2\.8% off its experience an hour, 5% at most;/);
-  assert.match(out.after2, /; they take 4\.8% off its experience an hour, 5% at most;/);
+  assert.match(out.after2, /; they take 4\.7% off its experience an hour, 5% at most;/);
   assert.match(out.last, /704 Worth It, /);
   assert.equal(out.err, false);
 });

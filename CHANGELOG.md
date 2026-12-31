@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.37.0 (addon 1.49.1)
+
+### Fixed: a class quest on the plan's way was left out as too dear
+
+From Ratchet, a level 19 warrior's plan left out Trial at the Field of Giants, the warrior quest of level 20: "it would take 7.9% off the plan's experience an hour, 5% at most". Its giver stands at Camp Taurajo, where that plan stops three times.
+
+- **A class quest is weighed at its best place in the plan.** Its pick-up, work and hand-in were put in one after the other, each where it cost the least by itself. The pick-up went to the last stop at Camp Taurajo, a few yards cheaper, so the rest became a trip of its own: 11 minutes instead of 8. Now they go in at once, where they cost the least together. The quest takes 3.9% off and is in the plan.
+- The limit stays: all class quests together take at most 5% off the plan's experience an hour.
+- Only class quests are weighed this way. Tried for every quest on 18 test characters, the average plan gave 2.7% less experience an hour, so nothing else changes.
+- Tested on the stand-in only.
+
 ## 2.37.0 (addon 1.49.0)
 
 ### Fixed: planning again could change the plan for no reason, or make it worse

@@ -5590,8 +5590,7 @@ end
 -- anyCross: as if CROSS_MAX were not there (why a unit did not go in,
 -- Route.Select's verdicts).
 local function differ(x, y) return (x ~= nil and y ~= nil and x ~= y) and 1 or 0 end
-local function insertUnit(ctx, seq, u, lo, hi, here, anyCross)
-  if u.timed then return Route.InsertRun(ctx, seq, u, lo, hi, here, anyCross) end
+function Route.InsertOneByOne(ctx, seq, u, lo, hi, here, anyCross)
   local t, tail = {}, ctx.noTail and #seq + 1 or Route.TailAt(seq)
   for i, x in ipairs(seq) do t[i] = x end
   local added = u.extraMinutes or 0
@@ -5655,6 +5654,84 @@ local function insertUnit(ctx, seq, u, lo, hi, here, anyCross)
     added = added + bestD + (s.minutes or 0)
   end
   return t, added, hi
+end
+
+-- The same with all of unit u's stops put in at once, in their order, where
+-- they add the least together. One by one, a pick-up goes to the last time the
+-- route passes its giver when that is a few yards nearer, and its work and its
+-- hand-in are a trip of their own from there; at once, it goes to a pass before
+-- its work. Each stop is held to what it needs as above, and none adds a
+-- crossing. nil too when it does not apply: a single stop, one with no place,
+-- stops on both sides of the sea, or a time limit (theirs or of a quest in seq).
+function Route.InsertAtOnce(ctx, seq, u, lo, hi, here)
+  local run, low, side = u.stops, {}, nil
+  if #run < 2 or Route.TimeSpare(seq, ctx) then return nil end
+  local top = math.min(hi, ctx.noTail and #seq + 1 or Route.TailAt(seq))
+  -- low[j]: the first gap of seq stop j may go in (gap k: before seq[k]).
+  for j, s in ipairs(run) do
+    if s.timed or not (placed(s) or s.inside) or differ(side, sideOf(s)) > 0 then return nil end
+    side = side or sideOf(s)
+    local at, found = lo, not s.afterTurnin
+    for i, o in ipairs(seq) do
+      if o.q == s.q and KIND_RANK[o.kind] < KIND_RANK[s.kind] then at = math.max(at, i + 1) end
+      if u.group and s.kind == "objective" and o.kind == "pickup" and o.group == u.group then at = math.max(at, i + 1) end
+      if s.afterTurnin and o.id == s.afterTurnin then at = math.max(at, i + 1); found = true end
+    end
+    for i = 1, j - 1 do if run[i].id == s.afterTurnin then found = true end end
+    if s.atLevel and s.kind == "pickup" then at = math.max(at, Route.GateAt(seq, s) or math.huge) end
+    if not found or at > top then return nil end
+    low[j] = at
+  end
+  -- best[j]: the first j stops in, in the gaps looked at so far: the travel
+  -- they add (m), the last gap used (k), the first of them in it (from) and
+  -- what was in before that gap (rest). open[j]: the same with stop j the last
+  -- one in gap k, the way on from it not counted yet.
+  local best, before, after = { [0] = { m = 0 } }, nil, {}
+  for k = #seq, 1, -1 do after[k] = sideOf(seq[k]) or after[k + 1] end
+  for k = 1, top do
+    local prev, nxt, open = k > 1 and seq[k - 1] or here, seq[k], {}
+    before = sideOf(prev) or before
+    -- (Only where they add no crossing: the land before or after the gap is theirs.)
+    if differ(before, side) + differ(side, after[k]) <= differ(before, after[k]) then
+      for j, s in ipairs(run) do
+        if k >= low[j] then
+          -- (The first of them in this gap, or behind the one before it there.)
+          local b, o = best[j - 1], open[j - 1]
+          local first = b and b.m + legMinutes(ctx, prev, s)
+          local behind = o and o.m + legMinutes(ctx, run[j - 1], s)
+          if behind and not (first and first <= behind + 1e-9) then open[j] = { m = behind, from = o.from, rest = o.rest }
+          elseif first then open[j] = { m = first, from = j, rest = b } end
+        end
+      end
+      for j, o in pairs(open) do
+        local m = o.m + (nxt and legMinutes(ctx, run[j], nxt) - legMinutes(ctx, prev, nxt) or 0)
+        if not best[j] or m < best[j].m - 1e-9 then best[j] = { m = m, k = k, from = o.from, rest = o.rest } end
+      end
+    end
+  end
+  local e, last, t = best[#run], #run, {}
+  if not e then return nil end
+  local added = (u.extraMinutes or 0) + e.m
+  for _, s in ipairs(run) do added = added + (s.minutes or 0) end
+  for i, x in ipairs(seq) do t[i] = x end
+  -- (The last gap first: those before it stay where they are.)
+  while e.k do
+    for j = last, e.from, -1 do table.insert(t, e.k, run[j]) end
+    last, e = e.from - 1, e.rest
+  end
+  return t, added, hi + #run
+end
+
+-- Puts unit u in, as above: a timed quest as one run (Route.InsertRun), any
+-- other one by one, or at once when that adds less and all of it is class
+-- quests (tried for every unit, it gains nothing over many plans).
+local function insertUnit(ctx, seq, u, lo, hi, here, anyCross)
+  if u.timed then return Route.InsertRun(ctx, seq, u, lo, hi, here, anyCross) end
+  local t, added, to = Route.InsertOneByOne(ctx, seq, u, lo, hi, here, anyCross)
+  for _, s in ipairs(u.stops) do if not s.classQuest then return t, added, to end end
+  local t2, added2, to2 = Route.InsertAtOnce(ctx, seq, u, lo, hi, here)
+  if t2 and (not t or added2 < added - 1e-6) then return t2, added2, to2 end
+  return t, added, to
 end
 
 -- The crossings along a route's stops, from where it starts.
