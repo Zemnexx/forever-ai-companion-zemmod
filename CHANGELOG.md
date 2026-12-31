@@ -7,8 +7,11 @@
 From Ratchet, a level 19 warrior's plan left out Trial at the Field of Giants, the warrior quest of level 20: "it would take 7.9% off the plan's experience an hour, 5% at most". Its giver stands at Camp Taurajo, where that plan stops three times.
 
 - **A class quest is weighed at its best place in the plan.** Its pick-up, work and hand-in were put in one after the other, each where it cost the least by itself. The pick-up went to the last stop at Camp Taurajo, a few yards cheaper, so the rest became a trip of its own: 11 minutes instead of 8. Now they go in at once, where they cost the least together. The quest takes 3.9% off and is in the plan.
+- **A class quest also joins the plan that stays.** "Plan again" keeps your plan unless a new one is over 3% better. That plan could lose a class quest but never take one in, so one that came up later had to wait for the next plan. Now one that fits the 5% joins it at its best place, and the note says so. Nothing leaves your plan for it: with no room, it waits.
+- In a plan that stays, the cost of its class quests was measured against the new plan when that one was worse. It read too low, and one more could come in as you passed its giver. It is measured against your own plan now.
 - The limit stays: all class quests together take at most 5% off the plan's experience an hour.
 - Only class quests are weighed this way. Tried for every quest on 18 test characters, the average plan gave 2.7% less experience an hour, so nothing else changes.
+- Not solved: a class quest that costs right about 5% can still come and go from click to click. Of 18 plans, two for each class, a level 12 hunter's does, as it did before.
 - Tested on the stand-in only.
 
 ## 2.37.0 (addon 1.49.0)

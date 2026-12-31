@@ -5357,8 +5357,9 @@ end
 --     only classFirst and hereFirst let one go.
 --     Route:NewPlan also selects without the last plan, and uses that plan
 --     instead when it is worth PLAN_MARGIN more experience per hour. And it
---     has the last plan selected as it stands (opts.stand): that one stays
---     unless the new plan is worth STAY_MARGIN more.
+--     has the last plan selected as it stands (opts.stand): that one stays,
+--     and a class quest it lacks joins it (classFirst), unless the new plan
+--     is worth STAY_MARGIN more.
 --   - Always: a complete quest handed in within NEAR_TURNIN (measured) of
 --     the character; of a stop kept, when it gives experience and its
 --     minutes pass the bar; a quest giver within NEAR_PICKUP of the
@@ -6643,9 +6644,10 @@ end
 -- the pool a level up, Route:LastChanceData: none, the rule off), classBase
 -- = { least, most }: what this plan counts as giving per minute without its
 -- class quests at least, and at most: what another way gives without its own
--- (the info's classes.from, classes.base), stand = { seq, info }: only the
--- stops seq, in that order, nothing weighed (the last plan as it stands), and
--- what the new plan's info says of the others }. Returns the
+-- (the info's classes.from, classes.base), stand = { seq, info }: the last
+-- plan as it stands, only the stops seq, in that order, nothing weighed but
+-- the class quests (by its improve), and what the new plan's info says of the
+-- others }. Returns the
 -- stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
@@ -7313,7 +7315,9 @@ function Route.Select(stops, here, opts)
     return out
   end
   -- The last plan as it stands (opts.stand): its stops go in as they are, in
-  -- its order, and nothing below puts one in, takes one out or moves one.
+  -- its order, and nothing below puts one in, takes one out or moves one but
+  -- the class rule (improve's classFirst): a class quest too dear by now goes,
+  -- and one it lacks comes in, with room for it.
   local stand = opts.stand
   if stand then
     -- (how: a quest of it was in a group, weighed out of one by one (s.single), or alone. Its group now
@@ -7336,6 +7340,14 @@ function Route.Select(stops, here, opts)
       for q, s in pairs(u.qs) do if s.classQuest and opts.prev.class[q] then route.classTook[q] = true end end
       stillHere(u)
       markLast({ units = { u } })
+    end
+    -- (A class quest it lacks leaves its group first, as in a new plan (partGroups): weighed by itself, with all its own work.)
+    local groups = {}
+    for _, u in ipairs(units) do if u.group and (u.nq or 0) > 1 then groups[#groups + 1] = u end end
+    for _, u in ipairs(groups) do
+      local gone = {}
+      for q, s in pairs(u.qs) do if s.classQuest and not how[q] then gone[q] = true end end
+      if next(gone) then leave(u, gone) end
     end
     for _, list in ipairs({ units, ways, nearOnly }) do for _, u in ipairs(list) do all[#all + 1] = u end end
     for _, u in ipairs(all) do
@@ -8762,8 +8774,9 @@ function Route.Select(stops, here, opts)
     -- With no room for it the plan's weakest quests go, whatever they are
     -- worth, one after the other (each with what it opens) until there is
     -- enough: never all of a zone or a group at once, a class quest, one
-    -- nothing takes out (u.must) or what opens it. From then on nothing takes
-    -- it out.
+    -- nothing takes out (u.must) or what opens it. (None of the last plan's as
+    -- it stands, opts.stand: with no room there it stays out.) From then on
+    -- nothing takes it out.
     -- Those already in for less than the bar (classHeld: the last plan's, a
     -- group's) are looked at first: while they cost more than that all
     -- together, the one worth the least goes, and one no longer near.
@@ -8788,6 +8801,7 @@ function Route.Select(stops, here, opts)
       if not onPath(c) and c.detour >= Route.FAR_TRIP_MIN then return false, { why = "far", travel = floor(c.detour + 0.5) } end
       local need, over = lacks(c)
       while true do
+        if stand and (need > 1e-9 or over > 0) then return false, { why = "room" } end
         local out = {}
         if need > 1e-9 or over > 0 then
           weak = weak or weakest(true)
@@ -8836,7 +8850,9 @@ function Route.Select(stops, here, opts)
         any, weak, held = true, nil, classHeld()
         base, own = math.max(base, planRate()), math.max(own, planRate())
       end
-      for _ = 1, stand and 0 or Route.WALKED_TRIES do
+      -- (Into the last plan as it stands: by what that gives without any, not by the new plan's, which may be worse.)
+      if stand then base = math.max(base, rateWithout(held)) end
+      for _ = 1, Route.WALKED_TRIES do
         local allowed, by, c, run = allowedNow(), {}, nil, nil
         local function open(u) return not (u.chosen or u.parted) and allClass(u) and allowed(u) end
         for _, u in ipairs(units) do
@@ -8862,6 +8878,8 @@ function Route.Select(stops, here, opts)
           for q in pairs(run[1].qs) do route.classLeft[q] = why or route.classLeft[q] end
         end
       end
+      -- (Noted of the last plan as it stands: what they take off that, the 5% when only the new plan's being worse keeps them.)
+      if stand then own = math.max(own, math.min(base, planRate() / (1 - Route.CLASS_LOSS))) end
       route.classOver = math.max(1, own / math.max(planRate(), 1e-9))
       return any
     end
@@ -11866,6 +11884,8 @@ function Route:NewPlan(built, yield, opts)
     o.minutes = (Route.OrderMinutes(steps, o.r, ctx, nil, at))
     return o
   end
+  -- Do the steps hold all of the stops seq (MAX_STEPS)? For Route.Select's improve.
+  local function fits(seq) return #Route.StopsOf({ steps = stepsFor(seq, at, flights, ctx), r = { stops = byIdOf(seq) } }) == #seq end
   -- What Route.Select makes of candidates v (last, classBase, stand: its opts).
   -- It marks the stops it keeps, so the plan used is the one picked last.
   local function pick(v, last, classBase, stand)
@@ -11899,7 +11919,6 @@ function Route:NewPlan(built, yield, opts)
         or o2.minutes < o.minutes - Route.RELOCATE_ORDER) then o = o2 end
     end
     -- What was left out, weighed once more over that order (Route.Select's improve).
-    local function fits(seq) return #Route.StopsOf({ steps = stepsFor(seq, at, flights, ctx), r = { stops = byIdOf(seq) } }) == #seq end
     local function improve()
       local changed = false
       for _ = 1, 3 do
@@ -12008,10 +12027,11 @@ function Route:NewPlan(built, yield, opts)
   -- what it has still to do, in its order, from where the character is now,
   -- by today's minutes and experience. A quest of it that is no candidate now
   -- (done elsewhere, skipped, its level, the steer), or only one on the way
-  -- since, leaves it first, whole and with what only it opens.
+  -- since, leaves it first, whole and with what only it opens. A class quest
+  -- it lacks joins it by the class rule (Route.Select's classFirst).
   -- i: the new plan's info; others: the new plans (choose's orders), for the
-  -- quests that join it. nil when nothing of it is left, or when it no longer
-  -- makes a plan: too long, too many stops, or one no way leads to.
+  -- other quests that join it. nil when nothing of it is left, or when it no
+  -- longer makes a plan: too long, too many stops, or one no way leads to.
   local function stands(i, others)
     local now, has, out, anew, seq = {}, {}, {}, {}, {}
     for _, s in ipairs(offered) do now[s.id] = s end
@@ -12049,15 +12069,19 @@ function Route:NewPlan(built, yield, opts)
     local k, b, i2 = pick(use, prev, { most = i.classes and i.classes.base }, { seq = seq, info = i })
     -- (A stop no way leads to now.)
     if #k < #seq then return nil end
-    -- (Its class quests are held to their rule still, Route.Select's improve: one too dear by now, or no longer near, goes.)
-    local k2, b2, i3 = i2.improve(i2.seq, function() return true end)
+    -- (Its class quests are held to their rule still, Route.Select's improve: one too dear by now, or no longer near, goes; one it lacks may come in.)
+    local k2, b2, i3, classes = i2.improve(i2.seq, fits)
     if k2 then
+      Route.MarkAlike(k2, needs, speedRaw, calib.work, built.level)
       k, b, i2 = k2, b2, i3
       st = stepsFor(i2.seq, at, flights, ctx)
+    else
+      i2.classes = classes
     end
-    local o = orderOf(st, k)
+    local o, left = orderOf(st, k), false
     o.info = i2
-    if #k == 0 or o.minutes > horizon + Route.PLAN_OVER then return nil end
+    for _, s in ipairs(seq) do left = left or i2.kept[s.q] == true end
+    if not left or o.minutes > horizon + Route.PLAN_OVER then return nil end
     return k, b, i2, st, o
   end
   -- (again: what became of the last plan as it stands; spare: the quests of a new one it stays without.)
@@ -12076,8 +12100,9 @@ function Route:NewPlan(built, yield, opts)
     -- And before either the last plan as it stands holds, unless that new one
     -- is worth more than STAY_MARGIN more: planning again never makes a plan
     -- worse, and changes it only for a clear gain. But what the new one let in
-    -- for less than its bar and this one lacks, class quests and what is here,
-    -- may cost what it may cost any plan (against), with no margin on top.
+    -- for less than its bar and this one lacks, class quests it could not take
+    -- in itself and what is here, may cost what it may cost any plan (against),
+    -- with no margin on top.
     -- Not one made for something else (prev.same: the options, the notes), nor
     -- for one who has left its way: a new plan begins with what is there.
     again = { why = not prev.same and "asked" or not prev.onWay and "away" or nil }
@@ -12088,7 +12113,8 @@ function Route:NewPlan(built, yield, opts)
       if o then
         local own = against(o, order, { rank = info.kept, here = info.hereTook or {} })
         again.last, again.new, again.lacks = floor(rated(o) + 0.5), floor(rated(order) + 0.5), own < rated(o) or nil
-        again.stays = against(order, o, prev) <= own * (again.lacks and 1 or 1 + Route.STAY_MARGIN) or nil
+        -- (A class quest that joined it is its own too: a new plan that lacks it is rated less by what one may cost.)
+        again.stays = against(order, o, { rank = i.kept, here = prev.here }) <= own * (again.lacks and 1 or 1 + Route.STAY_MARGIN) or nil
       else
         again.why = "over"
       end

@@ -6,7 +6,8 @@
 // stops where they cost least together, not one by one (Route.InsertAtOnce);
 // all of them together take CLASS_LOSS (5%) off the plan's experience per
 // minute at most; when there is no room its weakest quests go. The last plan's
-// stay, and one that comes up later joins for what is left of that.
+// stay, and one that comes up later joins for what is left of that: on the way,
+// and when a plan is asked for again and the last one stays, with room for it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runLua } from './helpers.js';
@@ -568,11 +569,78 @@ test('the last plan stays, its class quests still held to their rule: too dear b
   const none = run(there, `${done} for i = 1, 2 do DONE_SET[110 + i] = true; DONE[#DONE + 1] = 110 + i end`);
   assert.deepEqual([none.first.taken, none.stays, none.last.line, none.last.err], [[700], false, '', false], none.diag);
   assert.match(none.diag, /^not weighed: nothing of it left to do/);
-  // One that comes up with a level is worth its 5% to the plan again too: the new plan with it.
-  const later = run(`${ERRAND} QUESTS[700].requiredLevel = 30`, 'QUESTS[700].requiredLevel = 12');
-  assert.deepEqual([quests(later.first.line).includes(700), later.stays, later.last.taken], [false, false, [700]], later.last.class);
-  assert.ok(later.last.rate < later.first.rate * 0.97 && later.last.rate > later.first.rate * 0.95, `${later.last.rate} after ${later.first.rate}`);
-  assert.match(later.diag, /^replaced: \d+ xp\/h as it stands, the best new plan \d+ \(with class quests, or some for being here, that the last one lacks\)$/);
+});
+
+// Plans on the spot, one after the other, what then says done before each but
+// the first. OFFER(): 999 done, that opens the quests a world has for later.
+const clicks = (world, ...then) => json(`
+    STAY_ON()
+    function OFFER() DONE_SET[999], DONE[#DONE + 1] = true, 999 end
+    local out = {}
+    local function plan()
+      local a, r = PLANNED(true)
+      a.stays, a.diag, a.changed = ns.Route.Stays(r), ns.Route.AgainText(r) or "", ns.Route.ChangedText(r) or ""
+      a.work, a.groups = r.stops.o700 and r.stops.o700.minutes, table.concat(ns.Route:Diagnostics().groups or {}, " ")
+      out[#out + 1] = a
+    end
+    plan()
+    ${then.map((lua) => `${lua} plan()`).join('\n')}
+    RESULT = ns.Json.Encode(out)`, world);
+const SIX = [111, 112, 113, 114, 115, 116];
+
+test('the last plan stays, and a class quest it lacks joins it by the same rule, said as added; nothing changes with the next click; skipped, it is out again', () => {
+  // (Not to be had before a level that comes in between.)
+  const [first, joined, same, skipped] = clicks(`${ERRAND} QUESTS[700].requiredLevel = 30`, 'QUESTS[700].requiredLevel = 12', '',
+    'local _, i = STEP(ns.Route:Current(), "p700") ns.Route:Skip(i)');
+  assert.deepEqual(quests(first.line), SIX);
+  assert.deepEqual([joined.stays, joined.line.replace(/ \w700/g, ''), joined.taken, joined.changed],
+    [true, first.line, [700], 'Changed since the last plan: added Divine Errand (room in the horizon).'], joined.diag);
+  assert.match(joined.class, /^on; in the plan: 700 Divine Errand \(for less than its bar\); they take 4\.\d% off its experience an hour, 5% at most; left out: none tried$/);
+  assert.deepEqual([same.stays, same.line, same.taken, same.changed], [true, joined.line, [700], ''], same.diag);
+  assert.deepEqual([skipped.stays, skipped.line, skipped.taken], [true, first.line, []], skipped.diag);
+  // In a group with one that is worth too little: by itself, and with all the work, that the other does not do for it.
+  const [, alone, still] = clicks(`CAMPS(6) JOB(330, "Poor", { 62, 64 }, { 58, 62 }, 60, { count = 20 })
+    CLASS(700, "Same Beasts", { 56, 60 }, { 58, 62 }, 700, { count = 6, same = 330, after = 999 })`, 'OFFER()', '');
+  assert.match(alone.groups, /330 left out of the group/);
+  for (const r of [alone, still]) assert.deepEqual([r.stays, r.line, quests(r.line), r.taken, r.work], [true, alone.line, [...SIX, 700], [700], 2.4], `${r.diag}; ${r.class}`);
+});
+
+test('no new plan has the class quest that joined: what it costs is not held against the last plan', () => {
+  const [first, ...later] = clicks('CAMPS(6) CLASS(700, "Divine Errand", { 54, 60 }, { 56, 60 }, 600, { count = 5, after = 999 })', `OFFER()
+    local select = ns.Route.Select
+    ns.Route.Select = function(stops, here, opts)
+      local list = {}
+      for _, s in ipairs(stops) do if opts.stand or s.q ~= 700 then list[#list + 1] = s end end
+      return select(list, here, opts)
+    end`, '');
+  for (const r of later) assert.deepEqual([r.stays, r.line.replace(/ \w700/g, ''), r.taken], [true, first.line, [700]], r.diag);
+});
+
+test('two that turn up, and the 5% is enough for one: the other stays out of the last plan on every click, though the new one gives less than that does', () => {
+  // (Six more camps, worth less each: the new plan has them all.)
+  const plans = clicks(`CAMPS(6) for i = 1, 6 do JOB(120 + i, "Later " .. i, { 52, 41 + i }, { 55, 41 + i }, 2300, { count = 20, after = 999 }) end
+    CLASS(700, "Divine Errand", { 54, 60 }, { 56, 60 }, 600, { count = 5, after = 999 }) CLASS(701, "Second", { 51, 60 }, { 49, 60 }, 500, { count = 3, after = 999 })`, 'OFFER()', '', '');
+  for (const r of plans.slice(1)) {
+    assert.deepEqual([r.stays, quests(r.line), r.taken], [true, [...SIX, 701], [701]], `${r.diag}; ${r.class}`);
+    assert.match(r.class, /they take 3\.0% off its experience an hour, 5% at most; left out: 700 Divine Errand: it would take 5\.9% off/);
+  }
+});
+
+test('no room for it in the last plan, by the length or the steps: it stays out, and nothing of that plan goes for it; nor is there a last plan with only that in it', () => {
+  // 57 minutes in 18 steps; a new plan would give a camp for it, and that is too dear.
+  for (const limit of ['PLAN_MAX_MINUTES = 58', 'MAX_STEPS = 19']) {
+    const [first, full] = clicks('CAMPS(6) CLASS(700, "Divine Errand", { 54, 55 }, { 56, 56 }, 300, { count = 5, after = 999 })', `OFFER() ns.Route.${limit}`);
+    assert.deepEqual([full.stays, full.line, full.changed], [true, first.line, ''], `${limit}: ${full.diag}`);
+    assert.match(full.class, /^on; in the plan: none; left out: 700 Divine Errand: no room/, limit);
+  }
+  // Where a new plan does, for the 5% at most, it is that one.
+  const errand = 'CLASS(700, "Divine Errand", { 54, 60 }, { 56, 60 }, 600, { count = 5, after = 999 })';
+  const [, other] = clicks(`CAMPS(6) ${errand}`, 'OFFER() ns.Route.PLAN_MAX_MINUTES = 58');
+  assert.deepEqual([other.stays, quests(other.line), other.taken], [false, [111, 112, 113, 114, 115, 700], [700]], other.diag);
+  assert.match(other.diag, /^replaced: \d+ xp\/h as it stands, the best new plan \d+ \(with class quests, or some for being here, that the last one lacks\)$/);
+  const [, over] = clicks(`CAMPS(2) ${errand}`, 'OFFER() for i = 1, 2 do DONE_SET[110 + i], DONE[#DONE + 1] = true, 110 + i end');
+  assert.deepEqual([over.stays, quests(over.line)], [false, [700]]);
+  assert.match(over.diag, /^not weighed: nothing of it left to do/);
 });
 
 test('the last plan against one chosen afresh: a class quest the fresh one lacks counts what it may cost', () => {
