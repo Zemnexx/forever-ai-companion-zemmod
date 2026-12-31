@@ -78,11 +78,11 @@ test('a dungeon quest is neither picked up nor worked on from outside, though al
 test('picked up after the plan or found by a look, the same: a dungeon quest does not join from outside, and the note says why', () => {
   const run = (tag) => json(`
     local r = PLAN(true)
-    r.stale = nil
+    r.aside = nil
     ${tag}
     UIMAP[3960], ONMAP[1440] = 1440, { { questID = 3960, x = 0.61, y = 0.5 } }
     ACCEPT(3960, "Deep Errand", 30)
-    local a = { joined = r.stops.o3960 ~= nil, stale = ns.Route:StaleText(r) or false }
+    local a = { joined = r.stops.o3960 ~= nil, note = ns.Route:AsideText(r) or false }
     GO(1440, 0.61, 0.52, "Ashenvale")
     r.looks = { n = 0, added = {} }
     a.looked = ns.Route:AddLooked(r, { { id = 3957, name = "Look Below", level = 30, kind = ns.QuestHelp.Kind(3957), giver = "Giver 3957",
@@ -91,10 +91,10 @@ test('picked up after the plan or found by a look, the same: a dungeon quest doe
     -- (Not in QuestieDB's pool: only the log and the look know them.)
     QUEST(3960, "Deep Errand", 30, 61, 50, 61, 50, nil, { requiredLevel = 60 })
     QUEST(3957, "Look Below", 30, 61, 52, 62, 52, nil, { requiredLevel = 60 })`);
-  assert.deepEqual(run(''), { joined: true, stale: false, looked: true }, 'with no tag they join');
+  assert.deepEqual(run(''), { joined: true, note: false, looked: true }, 'with no tag they join');
   const out = run('TAG(3957, 3960)');
   assert.deepEqual([out.joined, out.looked], [false, false]);
-  assert.equal(out.stale, 'Out of date: you picked up Deep Errand. The route plans quests you can do alone: dungeon, only planned while you are inside it.');
+  assert.equal(out.note, 'You picked up Deep Errand. The route plans quests you can do alone: dungeon, only planned while you are inside it.');
 });
 
 test('a route saved by 1.47.0 with dungeon quests on the way drops them with a line in the chat: the pick-up, the work, what they open; not a complete one, and none while the character is inside', () => {

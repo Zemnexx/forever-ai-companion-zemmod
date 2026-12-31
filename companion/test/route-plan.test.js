@@ -256,30 +256,30 @@ test('a quest picked up that the route leaves out: the note says which option in
     ns.Route:SetOption("resort", ${resort})
     local r = PLAN(true)
     ACCEPT(95327, "Small Change", 38)
-    local a = { grey = ns.Route:StaleText(r), diag = ns.Route:Diagnostics().plan.stale }
+    local a = { grey = ns.Route:AsideText(r), diag = ns.Route:Diagnostics().plan.aside }
     -- Above the level limit (+2 by default).
-    r.stale = nil
+    r.aside = nil
     ACCEPT(96001, "Far Too Hard", 51)
-    a.cap = ns.Route:StaleText(r)
+    a.cap = ns.Route:AsideText(r)
     -- A group quest (the game's tag), at the character's level: not easy.
-    r.stale = nil
+    r.aside = nil
     TAGS[96002] = { tagID = 1 }
     ACCEPT(96002, "Bring Friends", 48)
-    a.group = ns.Route:StaleText(r)
-    a.groupDiag = ns.Route:Diagnostics().plan.stale
+    a.group = ns.Route:AsideText(r)
+    a.groupDiag = ns.Route:Diagnostics().plan.aside
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, CAMP + OWNER48);
   for (const resort of [true, false]) {
     const en = run('enUS', resort);
-    assert.equal(en.grey, 'Out of date: you picked up Small Change, a grey quest. The route leaves grey quests out: turn on "Grey quests" in the route\'s options and plan again to include it.', String(resort));
-    assert.equal(en.diag, 'accepted (grey)');
-    assert.equal(en.cap, 'Out of date: you picked up Far Too Hard, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it.');
-    assert.equal(en.group, 'Out of date: you picked up Bring Friends. The route plans quests you can do alone: group quest and not easy (your level, needs 4).');
-    assert.equal(en.groupDiag, 'accepted (group)');
+    assert.equal(en.grey, 'You picked up Small Change, a grey quest. The route leaves grey quests out: turn on "Grey quests" in the route\'s options and plan again to include it.', String(resort));
+    assert.deepEqual(en.diag, ['95327 Small Change: grey']);
+    assert.equal(en.cap, 'You picked up Far Too Hard, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it now.');
+    assert.equal(en.group, 'You picked up Bring Friends. The route plans quests you can do alone: group quest and not easy (your level, needs 4).');
+    assert.deepEqual(en.groupDiag, ['96002 Bring Friends: group']);
   }
   const es = run('esES', true);
-  assert.equal(es.grey, 'Desactualizada: recogiste Small Change, una misión gris. La ruta deja fuera las misiones grises: activa "Misiones grises" en las opciones de la ruta y planea de nuevo para incluirla.');
-  assert.equal(es.cap, 'Desactualizada: recogiste Far Too Hard, por encima del límite de "Misiones más difíciles de la ruta". Sube el límite y planea de nuevo para incluirla.');
-  assert.equal(es.group, 'Desactualizada: recogiste Bring Friends. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (tu nivel, necesita 4).');
+  assert.equal(es.grey, 'Recogiste Small Change, una misión gris. La ruta deja fuera las misiones grises: activa "Misiones grises" en las opciones de la ruta y planea de nuevo para incluirla.');
+  assert.equal(es.cap, 'Recogiste Far Too Hard, por encima del límite de "Misiones más difíciles de la ruta". Sube el límite y planea de nuevo para incluirla ya.');
+  assert.equal(es.group, 'Recogiste Bring Friends. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (tu nivel, necesita 4).');
 });
 
 test('the pool: the eighth best is in it from anywhere on the continent, the same set from two places', () => {

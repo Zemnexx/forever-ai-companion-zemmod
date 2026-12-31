@@ -278,12 +278,12 @@ test('accepted after all, whatever took its steps: its pick-up is done, its work
       out.next = ST(${q + 1})
       out.predicted = { R:Current().stops.p${q}.predicted or false, R:Current().stops.p${q + 1}.predicted or false }
       out.line = LOGGED(${q})
-      out.stale = R:Current().stale and R:Current().stale.why or false`);
+      out.aside = R:Current().aside ~= nil`);
     assert.equal(out.gone, gone, name);
     assert.equal(out.taken, TAKEN, name);
     assert.equal(out.next, TODO, `${name}: its follow-up`);
     assert.deepEqual(out.predicted, [false, true], name);
-    assert.equal(out.stale, false, name);
+    assert.equal(out.aside, false, name);
     const why = gone.split(' ')[1].split(':')[1] || '?';
     assert.deepEqual(out.line.filter((l) => /again/.test(l)), [`to do again: in the log (was gone:${why})`], name);
   }

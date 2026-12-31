@@ -189,16 +189,22 @@ test('plan notes: the stale warning and "Route complete!" stay on their line whi
     local r = PLAN(true)
     ns.UI:Show()
     ns.RouteUI:ShowView()
-    ACCEPT(999, "Unexpected Errand")
+    ns.Route:MarkStale(r, "questie")
     ns.RouteUI:RefreshView()
     local a = { stale = NOTES_STATE() }
     r.stale = nil
+    -- A quest picked up that the route leaves out is no such warning: it is named in the notes.
+    ACCEPT(999, "Unexpected Errand")
+    ns.RouteUI:RefreshView()
+    a.aside, a.left = NOTES_STATE(), ns.RouteUI.viewParts.leftOut.text
     for i = 1, #r.steps do ns.Route:Skip(i) end
     ns.RouteUI:RefreshView()
     a.finished = NOTES_STATE()
     RESULT = ns.Json.Encode(a)`);
   assert.equal(out.stale.area, false, 'folded');
-  assert.match(out.stale.stale, /^\|cffff9933Out of date: you picked up Unexpected Errand/);
+  assert.match(out.stale.stale, /^\|cffff9933Out of date: it was planned before QuestieDB was ready/);
+  assert.deepEqual([out.aside.stale, out.aside.area], ['', false]);
+  assert.match(out.left, /^You picked up Unexpected Errand/);
   assert.equal(out.finished.area, false);
   assert.equal(out.finished.stale, '|cffffffffRoute complete! Plan again for the next part.|r');
 });

@@ -142,7 +142,7 @@ test('the tracker: a line of its own at the bottom, above the others, in the col
     local out = { on = look() }
     FREE[1] = { 9, 0 } out.off = look()
     FREE = {} FREE[0] = { 0, 0 }
-    r.stale = { why = "level", detail = 16, at = 0 }
+    r.stale = { why = "questie", at = 0 }
     r.elsewhereContinent = { continent = "Eastern Kingdoms", quests = 9, toHandIn = 0 }
     out.three = look()
     RESULT = ns.Json.Encode(out)`, BAGS);

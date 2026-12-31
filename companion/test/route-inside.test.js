@@ -159,12 +159,12 @@ test('picked up after the plan: the note says where its work is', () => {
     QUESTS[4001].requiredLevel, QUESTS[4002].requiredLevel = 60, 60
     local r = PLAN(true)
     local a = {}
-    r.stale = nil
+    r.aside = nil
     ACCEPT(4001, "Raid Parts", 30)
-    a.raid = ns.Route:StaleText(r)
-    r.stale = nil
+    a.raid = ns.Route:AsideText(r)
+    r.aside = nil
     ACCEPT(4002, "Dungeon Hunt", 30)
-    a.dungeon = ns.Route:StaleText(r)
+    a.dungeon = ns.Route:AsideText(r)
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
   assert.match(en.raid, /: raid, never planned: its work is inside Naxxramas\.$/);
@@ -267,15 +267,15 @@ test('inside a raid never; a dungeon quest handed in at a town as before; one no
 test('picked up or completed after the plan, handed in inside a dungeon: no step, and the note says why; not complete, its hand-in makes it that dungeon\'s', () => {
   const run = (locale) => json(`${SEE}
     local r = PLAN(true)
-    r.stale = nil
+    r.aside = nil
     READY(4985, "Second Bijou", "Blackrock Spire", 10257)
     FIRE("QUEST_LOG_UPDATE")
     ns.Route:OnLogChanged()
-    RESULT = ns.Json.Encode({ t = r.stops.t4985 ~= nil, stale = ns.Route:StaleText(r) or false, kind = ns.QuestHelp.Kind(4986) or false })`, { LOCALE: locale }, `${WORLD}${HANDS}
+    RESULT = ns.Json.Encode({ t = r.stops.t4985 ~= nil, note = ns.Route:AsideText(r) or false, kind = ns.QuestHelp.Kind(4986) or false })`, { LOCALE: locale }, `${WORLD}${HANDS}
     QUEST(4986, "Errand Below", { { { 70005 } } }, { finishedBy = { { 10257 } } })`);
   const en = run('enUS');
   assert.equal(en.t, false);
-  assert.equal(en.stale, 'Out of date: you picked up Second Bijou, which the route leaves out: handed in inside Blackrock Spire, only taken when you are in it.');
+  assert.equal(en.note, 'You picked up Second Bijou, which the route leaves out: handed in inside Blackrock Spire, only taken when you are in it.');
   assert.equal(en.kind, 'dungeon');
-  assert.match(run('esES').stale, /: se entrega dentro de Blackrock Spire, solo se toma cuando estás dentro\.$/);
+  assert.match(run('esES').note, /: se entrega dentro de Blackrock Spire, solo se toma cuando estás dentro\.$/);
 });

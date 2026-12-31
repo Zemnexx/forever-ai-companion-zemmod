@@ -235,18 +235,18 @@ test('a quest seen daily at a quest giver stays out of the next plan, also after
   assert.equal(after.as, 'daily');
 });
 
-test('picked up: a repeat, a daily and a weekly quest get an out-of-date note in both languages; a first time joins the route; the AI is told', () => {
+test('picked up: a repeat, a daily and a weekly quest get a line in the plan\'s notes in both languages; a first time joins the route; the AI is told', () => {
   const run = (locale) => json(`
     -- (First times planned: the option "Skip repeatable quests" off.)
     ns.Route:SetOption("repeatables", false)
     local r = PLAN(true)
     local a = {}
     local function pick(id, title, key, freq)
-      r.stale = nil
+      r.aside = nil
       LOG[#LOG + 1] = { id = id, title = title, level = 30, frequency = freq }
       FIRE("QUEST_ACCEPTED", id)
       FIRE("QUEST_LOG_UPDATE")
-      a[key] = ns.Route:StaleText(r) or false
+      a[key] = ns.Route:AsideText(r) or false
     end
     REPEAT[3651], XP_OF[3651] = true, 0
     pick(3651, "Runecloth Again", "repeat")
@@ -256,14 +256,14 @@ test('picked up: a repeat, a daily and a weekly quest get an out-of-date note in
     pick(3654, "First Runecloth", "first")
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
-  assert.equal(en.repeat, 'Out of date: you picked up Runecloth Again, a repeatable quest you have done before. The route doesn\'t plan repeats.');
-  assert.equal(en.daily, 'Out of date: you picked up Daily Delivery, a daily quest. The route doesn\'t plan daily or weekly quests.');
-  assert.equal(en.weekly, 'Out of date: you picked up Weekly Bounty, a weekly quest. The route doesn\'t plan daily or weekly quests.');
-  // (A first time is a quest like any other: no place known for its work in this world, so the plain note.)
-  assert.equal(en.first, 'Out of date: you picked up First Runecloth, which is not in the route. Plan again to include it.');
+  assert.equal(en.repeat, 'You picked up Runecloth Again, a repeatable quest you have done before. The route doesn\'t plan repeats.');
+  assert.equal(en.daily, 'You picked up Daily Delivery, a daily quest. The route doesn\'t plan daily or weekly quests.');
+  assert.equal(en.weekly, 'You picked up Weekly Bounty, a weekly quest. The route doesn\'t plan daily or weekly quests.');
+  // (A first time is a quest like any other: no place known for its work in this world, so it waits for one.)
+  assert.equal(en.first, 'You picked up First Runecloth: where it goes isn\'t known yet. It joins the route once the game shows it.');
   const es = run('esES');
-  assert.equal(es.repeat, 'Desactualizada: recogiste Runecloth Again, una misión repetible que ya hiciste. La ruta no planea repeticiones.');
-  assert.equal(es.daily, 'Desactualizada: recogiste Daily Delivery, una misión diaria. La ruta no planea misiones diarias ni semanales.');
-  assert.equal(es.weekly, 'Desactualizada: recogiste Weekly Bounty, una misión semanal. La ruta no planea misiones diarias ni semanales.');
+  assert.equal(es.repeat, 'Recogiste Runecloth Again, una misión repetible que ya hiciste. La ruta no planea repeticiones.');
+  assert.equal(es.daily, 'Recogiste Daily Delivery, una misión diaria. La ruta no planea misiones diarias ni semanales.');
+  assert.equal(es.weekly, 'Recogiste Weekly Bounty, una misión semanal. La ruta no planea misiones diarias ni semanales.');
   assert.match(buildRouteSystem('en'), /"excluded": how many quests the addon left out \(.*"repeat" \(a repeatable quest already done\), daily and weekly: never planned/);
 });

@@ -1,7 +1,8 @@
 // The quest route in the addon (Route.lua, RouteUI.lua), run against a
 // stand-in for the game (route-game.js): the stops it builds, what it leaves
-// out, the local order, every step checking itself off, skips, out-of-date
-// detection, what is kept across a reload, the map waypoint, the view's and
+// out, the local order, every step checking itself off, skips, what the
+// player does after the plan (a quest picked up or abandoned, a level
+// gained), what is kept across a reload, the map waypoint, the view's and
 // the tracker's data, and the AI's answer checked again on arrival.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -125,11 +126,11 @@ test('each step checks itself off: pickup, objective, turn-in, flight, out of or
     -- Turned in.
     TURN_IN(6571)
     a.turnin = KINDS(r)
-    -- Picked up (a delivery: complete at once): part of the route with its hand-in, not out of date.
+    -- Picked up (a delivery: complete at once): part of the route with its hand-in, not one it leaves out.
     COMPLETE[100] = true
     ACCEPT(100, "Wood for the Front")
     a.pickup = KINDS(r)
-    a.pickedUp, a.planned, a.stale = r.pickedUp or 0, r.groupPickedUp or 0, r.stale ~= nil
+    a.pickedUp, a.planned, a.aside = r.pickedUp or 0, r.groupPickedUp or 0, r.aside ~= nil
     TURN_IN(100)
     a.handedIn = KINDS(r)
     -- The flight: landing at Crossroads (the tick checks moving steps every second).
@@ -159,7 +160,7 @@ test('each step checks itself off: pickup, objective, turn-in, flight, out of or
   assert.equal(out.pickup, 'turnin:t6571=done,pickup:p100=done,turnin:t100,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(out.pickedUp, 0, 'its work is in the route: nothing to plan again for');
   assert.equal(out.planned, 1);
-  assert.equal(out.stale, false);
+  assert.equal(out.aside, false);
   assert.equal(out.handedIn, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2,objective:o850,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(out.fly, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851,turnin:t851');
   assert.equal(out.outOfOrder, 'turnin:t6571=done,pickup:p100=done,turnin:t100=done,fly:1>2=done,objective:o850,turnin:t850,pickup:p851=done,turnin:t851=done');
@@ -193,6 +194,8 @@ test('a delivery planned with its hand-in alone that the game does not show comp
 
 test('travel and hearthstone steps check off on arriving; moving steps before a done step count as passed', () => {
   const out = json(`
+    -- Re-sorting off: the order stays as given (it lacks a hand-in, which would join once its quest is finished).
+    ns.Route:SetOption("resort", false)
     local r = PLAN(true)
     -- An order with a hearthstone and a walk, as an answer could give it.
     r.steps = {
@@ -224,39 +227,38 @@ test('travel and hearthstone steps check off on arriving; moving steps before a 
   assert.equal(out.passed, 'travel:The Barrens=done,objective:o850=done,hearth:=done,travel:Ashenvale=done,turnin:t6571=done');
 });
 
-test('out of date: a quest picked up that the route does not have, one abandoned, a level gained', () => {
+test('a quest picked up that the route does not have, one abandoned, a level gained: never out of date; the plan\'s notes name the quest and the level', () => {
   const out = json(`
     -- Re-sorting off: the order stays as planned (see the re-sort tests below).
     ns.Route:SetOption("resort", false)
     local r = PLAN(true)
     local a = {}
+    local function stale() return { ns.Route:StaleText(r) or false, ns.RouteUI:TrackerData().stale or false } end
     ACCEPT(999, "Unexpected Errand")
-    a.accepted = ns.Route:StaleText(r)
-    a.tracker = ns.RouteUI:TrackerData().stale
-    r.stale = nil
+    a.accepted, a.acceptedStale = ns.Route:AsideText(r), stale()
     -- Abandoned: no turn-in follows within a second.
     ABANDON(850)
-    a.waiting = r.stale == nil
+    a.waiting = KINDS(r):find("gone", 1, true) == nil
     RUN_FRAMES(130)
-    a.abandoned = ns.Route:StaleText(r)
-    a.gone = KINDS(r)
-    r.stale = nil
+    a.gone, a.goneStale = KINDS(r), stale()
     -- Turned in is not abandoned.
     TURN_IN(6571)
     RUN_FRAMES(130)
-    a.turnedIn = r.stale == nil
+    a.turnedIn = KINDS(r)
+    LEVEL = 26
     FIRE("PLAYER_LEVEL_UP", 26)
-    a.level = ns.Route:StaleText(r)
+    a.level, a.levelStale = ns.Route:LevelText(r), stale()
     -- It never plans again by itself.
     a.source, a.plannedAt = r.source, r.plannedAt == ns.Route:Current().plannedAt
     RESULT = ns.Json.Encode(a)`);
-  assert.equal(out.accepted, 'Out of date: you picked up Unexpected Errand, which is not in the route. Plan again to include it.');
-  assert.equal(out.tracker, 'out of date');
+  assert.equal(out.accepted, 'You picked up Unexpected Errand, which is not in this route. A new plan weighs it.');
+  assert.deepEqual(out.acceptedStale, [false, false]);
   assert.equal(out.waiting, true);
-  assert.equal(out.abandoned, 'Out of date: you abandoned Kolkar Leaders. Plan again.');
   assert.match(out.gone, /objective:o850=gone,turnin:t850=gone/);
-  assert.equal(out.turnedIn, true);
-  assert.equal(out.level, 'Out of date: you reached level 26, so more quests may be open. Plan again.');
+  assert.deepEqual(out.goneStale, [false, false]);
+  assert.match(out.turnedIn, /turnin:t6571=done/);
+  assert.equal(out.level, 'You reached level 26 since this plan was made: a new plan weighs the quests it opened.');
+  assert.deepEqual(out.levelStale, [false, false]);
   assert.equal(out.source, 'local');
 });
 
@@ -802,7 +804,7 @@ test('re-sort: the quest order is kept, the details stay open on their step, and
   assert.equal(out.wp, '1413:0.515,0.303', 'the waypoint points at the new current step');
 });
 
-test('re-sort: a quest picked up outside the route joins it; one out of reach marks the route out of date; abandoning re-sorts', () => {
+test('re-sort: a quest picked up outside the route joins it; one out of reach is named in the plan\'s notes; abandoning re-sorts', () => {
   const out = json(`
     local r = PLAN(true)
     local a = {}
@@ -813,14 +815,13 @@ test('re-sort: a quest picked up outside the route joins it; one out of reach ma
     FIRE("QUEST_ACCEPTED", 777)
     FIRE("QUEST_LOG_UPDATE")
     a.added = KINDS(r)
-    a.stale = r.stale ~= nil
+    a.aside = r.aside ~= nil
     a.trigger = r.resorted and r.resorted.trigger
     a.left = ns.RouteUI:ViewData().leftOut
-    -- One on the other continent: not placeable here, so the route is out of date.
+    -- One on the other continent: the route doesn't go there.
     ADD_QUEST(778, "Arathi Errand", 1417, 0.5, 0.5)
     FIRE("QUEST_LOG_UPDATE")
-    a.far = ns.Route:StaleText(r)
-    r.stale = nil
+    a.far = ns.Route:AsideText(r)
     -- Abandoned: its steps go and the rest is re-sorted, not out of date.
     ABANDON(850)
     RUN_FRAMES(130)
@@ -831,10 +832,10 @@ test('re-sort: a quest picked up outside the route joins it; one out of reach ma
   assert.match(out.added, /objective:o777\+?/);
   assert.match(out.added, /turnin:t777/);
   assert.ok(out.added.indexOf('o777') < out.added.indexOf('t777'));
-  assert.equal(out.stale, false);
+  assert.equal(out.aside, false);
   assert.equal(out.trigger, 'picked up');
   assert.match(out.left, /Added on the way: Ashenvale Hunt\./);
-  assert.equal(out.far, 'Out of date: you picked up Arathi Errand, which is not in the route. Plan again to include it.');
+  assert.equal(out.far, 'You picked up Arathi Errand, which goes to Arathi Highlands: this route doesn\'t. A new plan weighs it.');
   assert.match(out.abandoned, /objective:o850=gone,turnin:t850=gone/);
   assert.equal(out.abandonTrigger, 'abandoned');
   assert.equal(out.staleAfter, false);
@@ -1763,7 +1764,7 @@ test('the tracker\'s Plan: the view\'s "Plan again", disabled while under way, a
     ns.RouteUI:RefreshTracker()
     a.later = t.status.shown
     -- Out of date shows on that line too, not in the header.
-    r.stale = { why = "level", detail = 26 }
+    r.stale = { why = "questie" }
     ns.RouteUI:RefreshTracker()
     a.stale = { t.header.text, t.status.text }
     -- A failure: the reason, shortened.

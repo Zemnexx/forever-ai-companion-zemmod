@@ -560,14 +560,14 @@ test('one steer rule: a re-sort, and a quest picked up after the plan whose work
     ONMAP[1440] = { { questID = 2310, x = 0.6, y = 0.5 } }
     ACCEPT(2310, "Clerk's Errand", 30)
     a.added = r.stops.o2310 ~= nil
-    a.stale = ns.Route:StaleText(r) or false
+    a.note = ns.Route:AsideText(r) or false
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD + BORDER + `
     NPCS[46003] = { name = "City Rat", spawns = { [1637] = { { 50, 50 }, { 51, 50 }, { 52, 50 }, { 50, 51 } }, [331] = { { 60, 50 }, { 61, 50 } } } }
     QUESTS[2310] = QUEST_ROW("Clerk's Errand", 1637, 30, 46000, { objectives = { { { 46003 } } }, finishedBy = { { 46000 } } })`);
   const en = run('enUS');
   assert.equal(en.resorted, false, 'the re-sort leaves Border Job out whole');
   assert.equal(en.added, false);
-  assert.match(en.stale, /which your steering leaves out/);
+  assert.match(en.note, /which your steering leaves out/);
 });
 
 test('one steer rule: a quest found on the way (a look) whose ender is in an avoided zone, though its stops stand elsewhere, is not added', () => {

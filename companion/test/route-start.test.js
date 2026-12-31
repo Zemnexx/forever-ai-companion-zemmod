@@ -220,7 +220,7 @@ test('after the real hand-in: a follow-up is confirmed though Questie notes the 
   }
 });
 
-test('a hand-in that gives a level: the follow-ups now within the limit join by the look after it; the plan says it is out of date', () => {
+test('a hand-in that gives a level: the follow-ups now within the limit join by the look after it; the plan\'s notes say the level', () => {
   const out = json(`${CAP(1)}${NOW}
     ns.Route.SetOption(ns.Route, "resort", true)
     TURN_IN(4641)
@@ -231,14 +231,14 @@ test('a hand-in that gives a level: the follow-ups now within the limit join by 
     local a = { before = IDS(r) }
     LEVEL = 2
     FIRE("PLAYER_LEVEL_UP", 2)
-    a.stale = ns.Route:StaleText(r) or ""
+    a.level = ns.Route:LevelText(r) or ""
     TURN_IN(788)
     WAIT(15)
     a.after = IDS(r)
     a.planned = IDS(PLAN(true))
     RESULT = ns.Json.Encode(a)`, {}, START + ORC);
   assert.ok(!out.before.includes(789) && !out.before.includes(4402), out.before.join());
-  assert.match(out.stale, /level 2/);
+  assert.match(out.level, /level 2 since this plan was made/);
   assert.ok(out.after.includes(789) && out.after.includes(4402), out.after.join());
   assert.ok(out.planned.includes(789) && out.planned.includes(4402), out.planned.join());
 });

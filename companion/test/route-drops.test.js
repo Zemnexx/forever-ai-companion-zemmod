@@ -184,14 +184,14 @@ test('picked up after the plan: a grind the plan has no room for stays out, and 
   const out = json(`
     QUESTS[4001].requiredLevel, QUESTS[4002].requiredLevel = 60, 60
     local r = PLAN(true)
-    r.stale = nil
+    r.aside = nil
     ACCEPT(4001, "Rare Errand", 53)
-    local a = { rare = r.stops.o4001 ~= nil, text = ns.Route:StaleText(r) }
-    r.stale = nil
+    local a = { rare = r.stops.o4001 ~= nil, text = ns.Route:AsideText(r) }
+    r.aside = nil
     ACCEPT(4002, "Common Errand", 53)
     a.common = r.stops.o4002 ~= nil
     RESULT = ns.Json.Encode(a)`, {}, `${TABLES}${WORLD}${RARE}\n${COMMON}`);
   assert.equal(out.rare, false);
-  assert.equal(out.text, 'Out of date: you picked up Rare Errand, which the route leaves out: about 670 kills for 30 Rare Part (drops 4 to 6% of the time).');
+  assert.equal(out.text, 'You picked up Rare Errand, which the route leaves out: about 670 kills for 30 Rare Part (drops 4 to 6% of the time).');
   assert.equal(out.common, true);
 });

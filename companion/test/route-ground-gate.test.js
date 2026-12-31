@@ -357,7 +357,7 @@ test('reaching Unfriendly opens the tunnel at the next re-sort (its legs priced 
   assert.deepEqual([out.again.secret, out.again.out], ['', 3]);
 });
 
-test('a quest picked up after the plan whose hand-in is out of reach does not join; the plan is out of date, saying why', () => {
+test('a quest picked up after the plan whose hand-in is out of reach does not join; the plan\'s notes say why', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
     NPCS[56400] = { name = "Beast 6400", spawns = { [9001] = { { 60, 40 }, { 61, 40 } } } }
@@ -366,13 +366,13 @@ test('a quest picked up after the plan whose hand-in is out of reach does not jo
     UIMAP[6400] = 3001
     ONMAP[3001] = { { questID = 6400, x = 0.6, y = 0.4 } }
     ACCEPT(6400, "Word for Gamma", 54)
-    RESULT = ns.Json.Encode({ stops = STOPS(r, 6400), stale = r.stale and r.stale.reason or false, text = ns.Route:StaleText(r) or false })`,
+    RESULT = ns.Json.Encode({ stops = STOPS(r, 6400), reason = r.aside and r.aside[1].reason or false, text = ns.Route:AsideText(r) or false })`,
   { LOCALE: locale }, WORLD);
   const out = run('enUS');
-  assert.deepEqual([out.stops, out.stale], ['', 'outOfReach']);
-  assert.equal(out.text, 'Out of date: you picked up Word for Gamma, which the route leaves out: the only way to Gamma Wastes on the ground is '
+  assert.deepEqual([out.stops, out.reason], ['', 'outOfReach']);
+  assert.equal(out.text, 'You picked up Word for Gamma, which the route leaves out: the only way to Gamma Wastes on the ground is '
     + 'the Timbermaw Hold tunnel, whose guards attack you until you are Unfriendly with Timbermaw Hold (you are Hostile now), and you know no flight point there.');
-  assert.match(run('esES').text, /^Desactualizada: recogiste Word for Gamma, que la ruta deja fuera: el único camino por tierra a Gamma Wastes es el túnel de Timbermaw Hold, /);
+  assert.match(run('esES').text, /^Recogiste Word for Gamma, que la ruta deja fuera: el único camino por tierra a Gamma Wastes es el túnel de Timbermaw Hold, /);
 });
 
 test('a crossing seen in the game between two zones only the tunnel joins is closed with it (it went through the tunnel), and /ia datos says so', () => {

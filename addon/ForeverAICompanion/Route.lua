@@ -45,10 +45,13 @@
 --      Route.CheckAnswer checks it again here.
 --   3. Keeping it current, without the AI: each step checks itself off from
 --      the game's state (Route:Check), a step can be skipped by hand (a
---      pick-up skipped stays out of later plans: Route.SkipRecord), and a
---      change the route does not know about (a quest picked up or abandoned,
---      a level gained) marks it out of date. The current step sets the game's
---      map waypoint (Route:UpdateWaypoint).
+--      pick-up skipped stays out of later plans: Route.SkipRecord), and the
+--      route goes on around what the player does: a quest picked up joins it
+--      where it fits, or is named in the plan's notes with the reason
+--      (r.aside), one finished that it left out joins with its hand-in
+--      (Route:AddFinished), one abandoned leaves it, a level gained lets
+--      quests of the log join (Route:LevelOpens). The current step sets the
+--      game's map waypoint (Route:UpdateWaypoint).
 -- The window's Route view and the small tracker are in RouteUI.lua.
 local _, ns = ...
 local L = ns.L
@@ -2022,7 +2025,7 @@ end
 -- Builds every stop the game (and QuestieDB through QuestHelp) gives, before
 -- Route.Select keeps what is worth the time. yield: called between pieces of
 -- work. Returns { stops (list), excluded = { reason = count }, questie,
--- logQuests = { questID = true }, level }.
+-- logQuests = { questID = true, or "ready" for one complete then }, level }.
 -- A quest's goal text in the log (e: its Route.Log entry), or nil.
 local function logGoal(e)
   if type(e) ~= "table" or not e.index then return nil end
@@ -2147,7 +2150,7 @@ function Route:Build(yield)
   local logOut = {}
   for _, id in ipairs(order) do
     local q = log[id]
-    logQuests[id] = true
+    logQuests[id] = q.complete and "ready" or true
     local out = self:LogQuestOut(q, env)
     logOut[id] = out
     if out.notEasy then notEasy[id], easyNeeds[id] = out.rel, out.notEasy end
@@ -11870,10 +11873,12 @@ function Route:NewPlan(built, yield, opts)
   local steerOut, steerWhy = {}, {}
   if steer then built.stops, steerOut, steerWhy = Route.SteerStops(built.stops, needs, steer, built.logQuests) end
   -- Of the versions of one quest one is a candidate, now that all else that
-  -- keeps one out is known. (named: for the diagnostics.)
-  local named, onlyOne = {}, nil
+  -- keeps one out is known: the one in the log, then or by now (the build may
+  -- be an older one: Route:RefillUnderSteer). (named: for the diagnostics.)
+  local named, onlyOne, inLog = {}, nil, Route.Log()
   for _, s in ipairs(built.stops) do named[s.q] = named[s.q] or s.title end
-  built.stops, onlyOne = Route.OnlyOne(built.stops, needs, at, ctx, prev and prev.rank, built.logQuests)
+  for q in pairs(built.logQuests or {}) do inLog[q] = inLog[q] or true end
+  built.stops, onlyOne = Route.OnlyOne(built.stops, needs, at, ctx, prev and prev.rank, inLog)
   -- The plan's length: PLAN_MAX_MINUTES at most, the best there is for the
   -- first PLAN_MIN_MINUTES; the steer's play time, when it sets one, for both
   -- (the least no more than it).
@@ -12380,7 +12385,7 @@ function Route:NewPlan(built, yield, opts)
     v = 1, plannedAt = now(), level = built.level, source = "local", at = at,
     stops = stops, flights = byId, hearth = hearth, crossings = crossById,
     steps = numberSteps(steps), localOrder = ids(steps),
-    excluded = excluded, questie = built.questie, questieLoading = built.questieLoading, quests = built.logQuests,
+    excluded = excluded, questie = built.questie, questieLoading = built.questieLoading, quests = {},
     levelCap = num(self:Option("levelCap")) or 0,
     greenBelow = greens.below, greens = greens, onWayKinds = ways, easyElites = built.easyElites,
     repLeft = Route.RepLeftList(built.repLeft),
@@ -12413,10 +12418,10 @@ function Route:NewPlan(built, yield, opts)
   for id, title in pairs(built.placeWait or {}) do r.placeWait[id] = title end
   -- The quest log as it was for this plan (r.quests grows as quests are
   -- picked up): what the next plan calls "picked up by you".
-  -- ("ready": to hand in then.)
+  -- ("ready": to hand in then. Tables of its own: another plan may be made
+  -- from the same build, Route:RefillUnderSteer.)
   r.planLog = {}
-  local log = Route.Log()
-  for id in pairs(built.logQuests or {}) do r.planLog[id] = log[id] and log[id].complete and "ready" or true end
+  for id, how in pairs(built.logQuests or {}) do r.quests[id], r.planLog[id] = true, how end
   -- The plan's minutes and experience, by the time model, on its own
   -- steps; the kill experience apart (rested included). The plan's horizon
   -- from here on is its length: the AI's order and the route's own are
@@ -12558,8 +12563,9 @@ end
 -- (Route.OrderRate: the steps still to do from where the character stands,
 -- over the order in use's length), so the time the steer freed and nothing
 -- fills counts for nothing. Not
--- when a plan was made since, or a step was checked off meanwhile. Returns
--- whether it started.
+-- when a plan was made since, or a step was checked off meanwhile. (With what
+-- the player did since that Build the fresh plan catches up when it replaces
+-- the order: Route:CatchUp.) Returns whether it started.
 function Route:RefillUnderSteer(r)
   local saved = self.lastBuilt
   self.lastBuilt = nil
@@ -12621,9 +12627,10 @@ function Route:RefillUnderSteer(r)
     self.lastBuild = lb
     fresh.logLeft = self:LogLeft(fresh)
     fresh.stepLog, fresh.handInLog = r.stepLog, r.handInLog
+    -- (Checked off, and what the player did since that Build, before saying which hand-ins it lost.)
+    self:CatchUp(r)
     Route.NoteOrder(fresh, (Route.HandIns(r, Route.Log())), nil, "re-plan under your steering",
       function(q) return fresh.logLeft and fresh.logLeft[q] end)
-    self:Check()
     self:UpdateWaypoint()
     self:Changed()
   end)
@@ -15211,39 +15218,76 @@ function Route:LeaveOutHard(r, log)
   return true
 end
 
--- Out of date ------------------------------------------------------------------------
--- The route only knows the quests it was planned with. A quest picked up that
--- it does not pick up, a quest abandoned, or a level gained mark it out of
--- date: it says so and offers to plan again, and keeps going meanwhile (the
--- abandoned quest's steps are marked gone). It plans again by itself only
--- when the plan was made without QuestieDB (Route:CheckQuestie).
+-- What the player does after the plan ---------------------------------------------------
+-- Nothing the player does puts the plan out of date: the route goes on around it.
+--   - A quest picked up joins the route when it fits, with re-sorting on
+--     (Route:AddQuest). One that doesn't is noted with the reason (r.aside)
+--     and named in the plan's notes (Route:AsideText): for most of them a new
+--     plan would change nothing.
+--   - A quest finished though the route has no hand-in for it (it was set
+--     aside, or the plan or the AI left it out): its hand-in joins when it
+--     fits, with re-sorting on (Route:AddFinished).
+--   - A quest abandoned: its steps are marked gone (Route:Abandoned).
+--   - A level gained: the log's quests that were out for their level join when
+--     they fit now, with re-sorting on (Route:LevelOpens), and the plan's notes
+--     say that a new plan weighs what the level opened (Route:LevelText).
+-- A plan is out of date (r.stale) only when it was made before QuestieDB was
+-- ready and re-sorting is off, so it doesn't plan again by itself (Route:CheckQuestie).
+function Route:MarkStale(r, why)
+  r.stale = { why = why, at = now() }
+end
 
--- reason: for a quest picked up ("accepted"), why the route leaves it out
--- when known (Route:AddQuest), so the note can say what would include it;
--- info: its Route:LogQuestOut (the reputation, the profession, the levels
--- above the character the note names).
-local function markStale(r, why, detail, reason, qlevel, info)
-  if r.stale then return end
-  r.stale = { why = why, detail = detail, reason = reason, at = now(), qlevel = num(qlevel) }
-  if type(info) == "table" then
-    if type(info.gate) == "table" then r.stale.gate = info.gate end
-    if type(info.reach) == "table" then r.stale.reach = info.reach end
-    local pr = type(info.prof) == "table" and info.prof
-    if pr then r.stale.prof = { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } end
-    if type(info.made) == "table" then r.stale.made = info.made end
-    if type(info.handLeft) == "table" then r.stale.handLeft = info.handLeft end
-    if type(info.drop) == "table" then r.stale.drop = info.drop end
-    r.stale.rel = num(info.rel)
+Route.ASIDE_KEPT = 10         -- quests picked up that did not join, kept with the plan at most (the oldest goes)...
+Route.ASIDE_NAMED = 3         -- ...and named in its notes at most, the newest first
+
+-- Quest id's entry in r.aside and its place there, or nil.
+function Route.AsideOf(r, id)
+  for i, e in ipairs(type(r.aside) == "table" and r.aside or {}) do
+    if e.q == id then return e, i end
   end
 end
 
-function Route:MarkStale(r, why) markStale(r, why) end
+-- Notes that quest q (a Route.Log entry), picked up, did not join route r:
+-- one entry a quest in r.aside, the newest last. why: the reason when known
+-- (Route:AddQuest's, or the options': Route:OptionsLeaveOut); info: its
+-- Route:LogQuestOut, for what the note names (the reputation, the
+-- profession, the zone it goes to...). again: it was asked again since
+-- (Route:PlaceFromGame, Route:LevelOpens), so its entry, when it has one,
+-- gets the new reason in its place.
+function Route.SetAside(r, q, why, info, again)
+  local list = type(r.aside) == "table" and r.aside or {}
+  local _, at = Route.AsideOf(r, q.id)
+  if again and not at then return end
+  info = type(info) == "table" and info or {}
+  local function part(key) return type(info[key]) == "table" and info[key] or nil end
+  local pr = part("prof")
+  local e = {
+    q = q.id, title = q.title or ("#" .. q.id), reason = why, qlevel = num(q.level), rel = num(info.rel), away = info.away,
+    -- (needs: how far below the character an elite one has to be.)
+    needs = Route.EliteNeeds(Route:Option("easyElites"), q.group),
+    gate = part("gate"), reach = part("reach"), made = part("made"), handLeft = part("handLeft"), drop = part("drop"),
+    prof = pr and { name = pr.name, rank = pr.rank, have = pr.have, crafted = pr.crafted, noPlace = pr.noPlace } or nil,
+  }
+  if at then table.remove(list, at) end
+  table.insert(list, again and at or #list + 1, e)
+  if #list > Route.ASIDE_KEPT then table.remove(list, 1) end
+  r.aside = list
+end
+
+-- Quest `title` joined route r after the plan: named in the notes for it, no
+-- longer as one out of its reach.
+function Route.NoteAdded(r, title)
+  r.added = r.added or {}
+  r.added[#r.added + 1] = title
+  for i = #(r.notAdded or {}), 1, -1 do if r.notAdded[i] == title then table.remove(r.notAdded, i) end end
+  if r.notAdded and #r.notAdded == 0 then r.notAdded = nil end
+end
 
 local pendingRemoval = {}
 
 -- What the AI left out keeps its stops in the plan, with no step
--- (r.leftOut). Quest q picked up after all: they go, so it joins as one the
--- route does not have (Route:AddQuest).
+-- (r.leftOut). Quest q picked up or finished after all: they go, so it joins
+-- as one the route does not have (Route:AddQuest).
 function Route.TakeLeftOut(r, q)
   if type(r.leftOut) ~= "table" then return end
   local kept = {}
@@ -15254,13 +15298,49 @@ function Route.TakeLeftOut(r, q)
   r.leftOut = kept
 end
 
--- The quest log changed: picked-up quests the route knows become part of it.
--- (A quest the player skipped and then picked up after all: its record goes.)
+-- The quests `list` (Route.Log entries) finished since plan r was made. One
+-- the route has no hand-in for, the player did though it was set aside, or
+-- the plan or the AI left it out: its hand-in joins when it fits
+-- (Route:AddQuest), asked once (r.askedDone). One it has a step for, in any
+-- state, is left to that step's rules (Route:CheckLog), and one whose work it
+-- has, its hand-in not known yet, to Route:AddTurnIns. Returns whether one
+-- joined.
+function Route:AddFinished(r, list)
+  local has, joined = {}, false
+  for _, st in ipairs(r.steps) do if st.stop then has[st.stop] = true end end
+  for _, q in ipairs(list) do
+    local id = q.id
+    if not has["t" .. id] and not (has["o" .. id] and not r.stops["t" .. id]) then
+      r.askedDone[id] = true
+      Route.TakeLeftOut(r, id)
+      local added, why, info = self:AddQuest(r, q)
+      if added then
+        joined = true
+        Route.NoteAdded(r, q.title)
+      else
+        Route.WaitForPlace(r, q, why, info)
+        Route.SetAside(r, q, why, info, true)
+        -- (For /ia datos: Route.HandInsLeft.)
+        r.handInsOut = type(r.handInsOut) == "table" and r.handInsOut or {}
+        r.handInsOut[id] = "finished since the plan, not joined: " .. tostring(why)
+      end
+    end
+  end
+  return joined
+end
+
+-- The quest log changed. A quest picked up that the route has with its work
+-- becomes part of it; any other joins it when it fits (Route:AddQuest), else
+-- it is set aside with the reason (Route.SetAside). The hand-in of a quest
+-- finished that the route has none for joins the same way
+-- (Route:AddFinished). Then the route is re-sorted, once. With re-sorting
+-- off none joins. (A quest the player skipped and then picked up after all:
+-- its record goes.)
 function Route:OnLogChanged(newLevel)
   local r = self:Current()
   local skips = skipStore(false)
   -- (Read with or without a plan: a quest failing is seen, Route:Abandoned.)
-  local log = Route.Log()
+  local log, order = Route.Log()
   if skips and next(skips) then
     for q in pairs(log) do if skips[q] then skips[q] = nil end end
   end
@@ -15268,7 +15348,19 @@ function Route:OnLogChanged(newLevel)
   r.quests = r.quests or {}
   local resort = self:Option("resort")
   local added, fresh = false, false
-  for id, q in pairs(log) do
+  -- The complete quests asked already (Route:AddFinished), and those the plan
+  -- weighed as complete ("ready"): each until it leaves the log. (An empty
+  -- log says nothing: the game may not have read it yet.)
+  if type(r.askedDone) ~= "table" then
+    r.askedDone = {}
+    for id, how in pairs(type(r.planLog) == "table" and r.planLog or {}) do if how == "ready" then r.askedDone[id] = true end end
+  end
+  if #order > 0 then
+    for id in pairs(r.askedDone) do if not log[id] then r.askedDone[id] = nil end end
+  end
+  local finished = {}
+  for _, id in ipairs(order) do
+    local q = log[id]
     if not r.quests[id] then
       r.quests[id] = true
       fresh = true
@@ -15284,18 +15376,14 @@ function Route:OnLogChanged(newLevel)
         r.groupPickedUp = (r.groupPickedUp or 0) + 1
       else
         local joined, why, info = false, nil, nil
-        if resort then joined, why, info = self:AddQuest(r, q) end
-        -- No place from the game yet (it may come a moment after the quest
-        -- is accepted): it joins once there is one (Route:PlaceFromGame).
-        -- (Or its items are the player's to make or buy, unless the game places them.)
-        if not joined and (why == "none" or (why == "noSource" and info and info.mayPlace)) then
-          r.placeWait = r.placeWait or {}
-          r.placeWait[id] = q.title or ("#" .. id)
+        if resort then
+          joined, why, info = self:AddQuest(r, q)
+          if q.complete then r.askedDone[id] = true end
         end
+        if not joined then Route.WaitForPlace(r, q, why, info) end
         if joined then
           added = true
-          r.added = r.added or {}
-          r.added[#r.added + 1] = q.title
+          Route.NoteAdded(r, q.title)
         elseif resort and inRoute then
           r.notAdded = r.notAdded or {}
           r.notAdded[#r.notAdded + 1] = q.title
@@ -15304,18 +15392,17 @@ function Route:OnLogChanged(newLevel)
         else
           -- Re-sorting off (AddQuest not asked): the options alone say why.
           if not resort then why = self:OptionsLeaveOut(q) end
-          local noted = not r.stale
-          markStale(r, "accepted", q.title, why, q.level, info)
-          -- (needs: how far below an elite one has to be, for the note.)
-          if noted then r.stale.q, r.stale.needs = q.id, Route.EliteNeeds(self:Option("easyElites"), q.group) end
+          Route.SetAside(r, q, why, info)
         end
       end
+    elseif resort and q.complete and not q.failed and not r.askedDone[id] then
+      finished[#finished + 1] = q
     end
   end
+  local handIn = #finished > 0 and self:AddFinished(r, finished)
   -- A quest entered the log: the game's place for a stop of the route that has none.
   local placedNow = fresh and self:PlaceFromGame(r, log) or false
   local level = num(newLevel) or num(safe(UnitLevel, "player"))
-  if level and r.level and level > r.level then markStale(r, "level", level) end
   -- A level gained while levels come in minutes: a look for what it brings
   -- within the limit (Route:Tick starts it once the fight is over).
   if num(newLevel) and newLevel < Route.LEVEL_GATE_BELOW then self.levelLook = true end
@@ -15324,7 +15411,7 @@ function Route:OnLogChanged(newLevel)
   local last = r.resorted
   self:Check()
   -- (Unless picking it up already re-sorted the route: a pickup done ahead.)
-  if (added or placedNow) and r.resorted == last then self:Resort(added and "picked up" or "placed") end
+  if (added or handIn or placedNow) and r.resorted == last then self:Resort(added and "picked up" or handIn and "finished" or "placed") end
   self:Changed()
 end
 
@@ -15370,20 +15457,20 @@ end
 -- A quest abandoned (or abandoned after it failed: seen failed in the log)
 -- stays out of later plans like a skip (Route:NoteSkipped), and comes back
 -- the same way: after SKIP_KEEP_DAYS, by "Bring back skipped quests", or
--- picked up again.
-function Route:Abandoned(id)
-  if num(id) then
+-- picked up again. noted: that is recorded already (Route:CatchUp).
+function Route:Abandoned(id, noted)
+  if num(id) and not noted then
     self:NoteSkipped(id, failedSeen[id] and "failed" or "abandoned")
     failedSeen[id] = nil
   end
   local r = self:Current()
   if not r or not r.quests or not r.quests[id] then return end
   r.quests[id] = nil
-  local title
+  local inRoute = false
   for _, st in ipairs(r.steps) do
     local s = st.stop and r.stops[st.stop]
     if s and s.q == id then
-      title = title or s.title
+      inRoute = true
       if not st.state then
         st.state, st.goneWhy = "gone", "abandoned"
         Route.LogStep(r, s, "gone:abandoned (left the log with no hand-in)")
@@ -15391,16 +15478,42 @@ function Route:Abandoned(id)
     end
   end
   -- A quest the route left out (a group quest...) changes nothing in it.
-  if not title then return end
+  if not inRoute then return end
   -- (What only its hand-in opens goes with it.)
   Route.DropQuests(r, { [id] = "abandoned" }, nil, "openerOut")
-  if self:Option("resort") then
-    self:Resort("abandoned")
-  else
-    markStale(r, "abandoned", title)
-  end
+  -- (Re-sorting off: the rest keeps its order.)
+  self:Resort("abandoned")
   self:UpdateWaypoint()
   self:Changed()
+end
+
+-- The plan in use took the place of plan `was`, made from what was read
+-- before that one was in use (Route:RefillUnderSteer): what happened since.
+-- What the player skipped by hand is skipped in it too, and a quest its
+-- giver did not offer is gone; a quest abandoned leaves it (one that left the
+-- log only now may be handed in yet: Route:Tick); those picked up or finished
+-- join it, or are set aside (Route:OnLogChanged).
+function Route:CatchUp(was)
+  local r, gone, refused = self:Current(), {}, {}
+  local log, order = Route.Log()
+  if not r then return end
+  for _, st in ipairs(was and was.steps or {}) do
+    local s = st.stop and was.stops[st.stop]
+    if s and st.state == "skipped" and not st.skippedWith then
+      for i, x in ipairs(r.steps) do if x.stop == st.stop and not x.state then self:Skip(i) break end end
+    elseif s and st.kind == "pickup" and st.goneWhy == "notOffered" then
+      refused[#refused + 1] = s.q
+    end
+  end
+  self:NotOffered(refused)
+  -- (An empty log says nothing, the game may not have read it yet: then only what `was` lost is gone.)
+  local known = was and type(was.quests) == "table" and was.quests or r.quests or {}
+  for id in pairs(r.quests or {}) do
+    local left = not log[id] and (#order > 0 or not known[id])
+    if left and not Route.HandedIn(id, log) and not pendingRemoval[id] then gone[#gone + 1] = id end
+  end
+  for _, id in ipairs(gone) do self:Abandoned(id, true) end
+  self:OnLogChanged()
 end
 
 -- Looking around: after a hand-in, and on the way ----------------------------------------
@@ -16427,10 +16540,11 @@ end
 -- ("levelCap" for "hard"), "noSource", "outOfReach", the kind it is only
 -- on the way by when it is not ("elite", "dungeon", "above", "rare"),
 -- "grind" (an item that seldom drops makes it too long: info.drop),
--- "notes" (the steer), "elsewhere" (not in the route's zones or on its
--- continent), "full" (MAX_STOPS) or "none" (nothing could be placed); and
--- the Route:LogQuestOut with it (its reputation, its profession, reach:
--- the zone and gates of a stop out of reach).
+-- "notes" (the steer), "elsewhere" (placed, but not in the route's zones or
+-- on its continent: info.away, the zone of the stop that isn't), "full"
+-- (MAX_STOPS) or "none" (nothing could be placed); and the
+-- Route:LogQuestOut with it (its reputation, its profession, reach: the
+-- zone and gates of a stop out of reach).
 function Route:AddQuest(r, q)
   local level = num(safe(UnitLevel, "player")) or 1
   -- The game's number for it, learned for every character before the factors are read.
@@ -16478,7 +16592,10 @@ function Route:AddQuest(r, q)
   local way = o and o.onWay or (t and t.onWay)
   if not q.complete then
     if not (o and placed(o)) then return false, way or "none", info end
-    if not fits(o) then return false, "elsewhere", info end
+    if not fits(o) then
+      info.away = o.zone
+      return false, "elsewhere", info
+    end
     new[#new + 1] = o
   end
   -- (A hand-in the route has already, the one that was all of a quest's
@@ -16493,7 +16610,13 @@ function Route:AddQuest(r, q)
   elseif t then
     outside = true
   end
-  if #new == 0 then return false, outside and "elsewhere" or "none", info end
+  if #new == 0 then
+    -- (A complete quest's hand-in. With no place its zone is only the log's
+    -- header, where the quest belongs: it waits for its place.)
+    if not (outside and placed(t)) then return false, "none", info end
+    info.away = t.zone
+    return false, "elsewhere", info
+  end
   -- Only on the way by its kind (the plan's rule): only when it is on the
   -- way now, and worth the plan's experience per minute where it goes in.
   way = nil
@@ -16603,6 +16726,16 @@ local function gamePlace(kind, q, onMap)
   end
 end
 
+-- Quest q did not join route r (why, info: Route:AddQuest's): with no place
+-- from the game yet (it may come a moment after the quest is accepted), or
+-- its items the player's to make or buy unless the game places them, it
+-- waits for one.
+function Route.WaitForPlace(r, q, why, info)
+  if why ~= "none" and not (why == "noSource" and info and info.mayPlace) then return end
+  r.placeWait = r.placeWait or {}
+  r.placeWait[q.id] = q.title or ("#" .. q.id)
+end
+
 local function notePlaced(r, text)
   r.placedLater = r.placedLater or {}
   if #r.placedLater >= Route.PLACED_KEPT then table.remove(r.placedLater, 1) end
@@ -16674,9 +16807,10 @@ function Route:PlaceFromGame(r, log)
       -- (Gone from the log, or in the route by now.)
       r.placeWait[id] = nil
     elseif placed(gamePlace(q.complete and "turnin" or "objective", q, onMap)) then
-      local joined, why = self:AddQuest(r, q)
+      local joined, why, info = self:AddQuest(r, q)
       if joined or why ~= "none" then r.placeWait[id] = nil end
-      -- (Placed now, and off the route: only a new plan takes it.)
+      -- (Placed now, and off the route: only a new plan takes it. One set aside: for that reason now.)
+      if not joined and why ~= "none" then Route.SetAside(r, q, why, info, true) end
       if not joined and why ~= "none" and type(r.logLeft) == "table" and r.logLeft[id] then
         r.logLeft[id] = "placed by the game since the plan, not joined: " .. tostring(why)
         for i = #(r.handLeft or {}), 1, -1 do if r.handLeft[i].q == id then table.remove(r.handLeft, i) end end
@@ -16685,21 +16819,7 @@ function Route:PlaceFromGame(r, log)
       end
       if joined then
         changed = true
-        r.added = r.added or {}
-        r.added[#r.added + 1] = title
-        -- No longer out of the route's reach, nor what made it out of date.
-        for i = #(r.notAdded or {}), 1, -1 do if r.notAdded[i] == title then table.remove(r.notAdded, i) end end
-        if r.notAdded and #r.notAdded == 0 then r.notAdded = nil end
-        local st = r.stale
-        if st and st.why == "accepted" and st.detail == title and (st.reason == "none" or st.reason == "noSource") then
-          r.stale = nil
-          -- (Another quest picked up off the route still waits: out of date for that one.)
-          local other
-          for oid in pairs(r.placeWait) do
-            if log[oid] and not r.stops["p" .. oid] and not (r.planLog and r.planLog[oid]) and (not other or oid < other) then other = oid end
-          end
-          if other then markStale(r, "accepted", r.placeWait[other], "none", log[other].level) end
-        end
+        Route.NoteAdded(r, title)
         local s = r.stops["o" .. id] or r.stops["t" .. id]
         notePlaced(r, string.format("%d %s joined (%s)", id, tostring(title), tostring(s and s.zone or "?")))
       end
@@ -16709,14 +16829,58 @@ function Route:PlaceFromGame(r, log)
   return changed
 end
 
--- From Tick, every PLACE_EVERY seconds.
+-- A level gained since plan r was made: the quests of the log that were out
+-- for their level then (above the plan's limit: Route:LogQuestOut's "hard",
+-- or "above", only on the way) are asked again, once a level
+-- (r.levelAsked), and join like one picked up when they fit the route now
+-- (Route:AddQuest). One within the limit then is not: the plan weighed it
+-- and left it out as not worth it. With re-sorting on, not in combat or an
+-- instance (Route:CanLook). Not from the level's own event: the game may
+-- still give the old level there. Returns whether one joined.
+function Route:LevelOpens(r)
+  local level = num(safe(UnitLevel, "player"))
+  if not level or not num(r.level) or level <= math.max(r.level, num(r.levelAsked) or 0) or not self:CanLook() then return false end
+  r.levelAsked = level
+  local cap, joined = num(r.levelCap) or num(self:Option("levelCap")) or 0, false
+  local function wasTooHigh(q)
+    if cap <= 0 or (num(q.level) or 0) - r.level <= cap then return false end
+    local env = self:LogEnv(r.level)
+    env.cap = cap
+    local ok, out = pcall(self.LogQuestOut, self, q, env)
+    return ok and (out.why == "hard" or out.way == "above")
+  end
+  local log, order = Route.Log()
+  for _, id in ipairs(order) do
+    local q = log[id]
+    -- (Not in r.quests: just picked up, Route:OnLogChanged asks it.)
+    if not q.complete and not q.failed and r.quests and r.quests[id] and not r.stops["o" .. id] and not r.stops["t" .. id] and wasTooHigh(q) then
+      local ok, added, why, info = pcall(self.AddQuest, self, r, q)
+      if not ok then
+        self.lastError = tostring(added):sub(1, 120)
+      elseif added then
+        joined = true
+        Route.NoteAdded(r, q.title)
+      else
+        Route.WaitForPlace(r, q, why, info)
+        -- (Set aside for its level: for the reason it stays out for now.)
+        local e = Route.AsideOf(r, id)
+        if e and (e.reason == "levelCap" or e.reason == "above") then Route.SetAside(r, q, why, info, true) end
+      end
+    end
+  end
+  if joined and not self:Resort("picked up") then self:Changed() end
+  return joined
+end
+
+-- From Tick, every PLACE_EVERY seconds: the places, and a level gained since.
 function Route:CheckPlaces(t)
   if t - (self.placesCheckedAt or -1e9) < self.PLACE_EVERY then return end
   self.placesCheckedAt = t
   local r = self:Current()
-  if not r or not self:PlaceFromGame(r) then return end
+  if not r then return end
   -- (Re-sorting off: the order stays, the view shows the place.)
-  if not self:Resort("placed") then self:Changed() end
+  if self:PlaceFromGame(r) and not self:Resort("placed") then self:Changed() end
+  self:LevelOpens(r)
 end
 
 -- Has the player clearly gone elsewhere? Checked every ELSEWHERE_EVERY
@@ -18165,46 +18329,84 @@ function Route.ChainDroppedText(r)
   return string.format(L.ROUTE_CHAIN_DROPPED, table.concat(l, ", "))
 end
 
--- Why the route is out of date, or nil.
+-- Why the route is out of date, or nil. (A mark an older version saved, for
+-- a quest picked up or abandoned or a level gained, says nothing now.)
 function Route:StaleText(r)
   r = r or self:Current()
-  local s = r and r.stale
-  if not s then return nil end
-  if s.why == "accepted" then
-    local title = tostring(s.detail)
-    local reason = s.reason
-    if reason == "grey" then return string.format(L.ROUTE_STALE_ACCEPTED_GREY, title, L.ROUTE_OPT_GREY) end
-    if reason == "repeatable" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEATABLE, title, L.ROUTE_OPT_REPEATABLES) end
-    if reason == "repeat" then return string.format(L.ROUTE_STALE_ACCEPTED_REPEAT, title) end
-    if reason == "grind" and type(s.drop) == "table" then return string.format(L.ROUTE_STALE_ACCEPTED_WHY, title, Route.DropText(s.drop)) end
-    if reason == "daily" then return string.format(L.ROUTE_STALE_ACCEPTED_DAILY, title) end
-    if reason == "weekly" then return string.format(L.ROUTE_STALE_ACCEPTED_WEEKLY, title) end
-    if KIND_WHY[reason] then
-      -- (An elite or group quest: not easy, or not on the way.)
-      local level = num(safe(UnitLevel, "player")) or r.level
-      local rel = num(s.qlevel) and s.qlevel > 0 and level and s.qlevel - level or nil
-      local hard = Route.IsElite(reason) and rel ~= nil and rel > -(num(s.needs) or Route.ELITE_EASY_BELOW)
-      return string.format(L.ROUTE_STALE_ACCEPTED_KIND, title, Route.KindReason(reason, hard and rel or nil, nil, s.q, s.needs))
-    end
-    -- (Above the limit: too far above, or within LATER_LEVELS but not on the way.)
-    if reason == "levelCap" or reason == "above" then return string.format(L.ROUTE_STALE_ACCEPTED_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
-    if reason == "failed" then return string.format(L.ROUTE_STALE_ACCEPTED_FAILED, title) end
-    if reason == "notes" then return string.format(L.ROUTE_STALE_ACCEPTED_NOTES, title, L.ROUTE_STEER_TITLE) end
-    -- (By the rules a plan reads a quest in the log by: Route:LogQuestOut, Route:AddQuest.)
-    local why
-    if reason == "rep" then why = Route.RepReason(s.gate)
-    elseif reason == "outOfReach" then why = Route.OutOfReachReason(s.reach)
-    elseif reason == "profession" then why = string.format(L.ROUTE_WHY_PROFESSION_LEFT, tostring(type(s.prof) == "table" and s.prof.name or "?"))
-    elseif reason == "noSource" then why = Route.MadeReason(s.made)
-    elseif reason == "handInside" then why = Route.HandLeftReason(s.handLeft or {})
-    elseif reason == "rare" then why = L.ROUTE_WHY_RARE end
-    if why then return string.format(L.ROUTE_STALE_ACCEPTED_WHY, title, why) end
-    return string.format(L.ROUTE_STALE_ACCEPTED, title)
+  return r and type(r.stale) == "table" and r.stale.why == "questie" and L.ROUTE_STALE_QUESTIE or nil
+end
+
+-- Why a quest picked up is not in the route, as a sentence for the plan's
+-- notes, with what would include it. e: its entry in r.aside (Route.SetAside).
+function Route.AsideReason(e)
+  local title, reason = tostring(e.title), e.reason
+  local level, qlevel = num(safe(UnitLevel, "player")), num(e.qlevel) and e.qlevel > 0 and e.qlevel or nil
+  if reason == "grey" then return string.format(L.ROUTE_ASIDE_GREY, title, L.ROUTE_OPT_GREY) end
+  if reason == "repeatable" then return string.format(L.ROUTE_ASIDE_REPEATABLE, title, L.ROUTE_OPT_REPEATABLES) end
+  if reason == "repeat" then return string.format(L.ROUTE_ASIDE_REPEAT, title) end
+  if reason == "grind" and type(e.drop) == "table" then return string.format(L.ROUTE_ASIDE_WHY, title, Route.DropText(e.drop)) end
+  if reason == "daily" then return string.format(L.ROUTE_ASIDE_DAILY, title) end
+  if reason == "weekly" then return string.format(L.ROUTE_ASIDE_WEEKLY, title) end
+  if KIND_WHY[reason] then
+    -- (An elite or group quest: not easy, or not on the way.)
+    local rel = qlevel and level and qlevel - level or nil
+    local hard = Route.IsElite(reason) and rel ~= nil and rel > -(num(e.needs) or Route.ELITE_EASY_BELOW)
+    return string.format(L.ROUTE_ASIDE_KIND, title, Route.KindReason(reason, hard and rel or nil, nil, e.q, e.needs))
   end
-  if s.why == "abandoned" then return string.format(L.ROUTE_STALE_ABANDONED, tostring(s.detail)) end
-  if s.why == "questie" then return L.ROUTE_STALE_QUESTIE end
-  if s.why == "level" then return string.format(L.ROUTE_STALE_LEVEL, tonumber(s.detail) or 0) end
-  return L.ROUTE_STALE
+  -- (Above the limit: too far above, or within LATER_LEVELS but not on the
+  -- way. Within it by now, a level gained or the limit raised: a new plan weighs it.)
+  if reason == "levelCap" or reason == "above" then
+    local cap = num(Route:Option("levelCap")) or 0
+    local within = qlevel and level and (cap <= 0 or Route.LimitLevel(e.q, qlevel, level) - level <= cap)
+    if not within then return string.format(L.ROUTE_ASIDE_CAP, title, L.ROUTE_OPT_LEVEL_TITLE) end
+  end
+  if reason == "failed" then return string.format(L.ROUTE_ASIDE_FAILED, title) end
+  if reason == "notes" then return string.format(L.ROUTE_ASIDE_NOTES, title, L.ROUTE_STEER_TITLE) end
+  if reason == "elsewhere" and e.away then return string.format(L.ROUTE_ASIDE_ELSEWHERE, title, tostring(e.away)) end
+  -- (It waits for the game's place: Route:PlaceFromGame.)
+  if reason == "none" then return string.format(L.ROUTE_ASIDE_NONE, title) end
+  -- (By the rules a plan reads a quest in the log by: Route:LogQuestOut, Route:AddQuest.)
+  local why
+  if reason == "rep" then why = Route.RepReason(e.gate)
+  elseif reason == "outOfReach" then why = Route.OutOfReachReason(e.reach)
+  elseif reason == "profession" then why = string.format(L.ROUTE_WHY_PROFESSION_LEFT, tostring(type(e.prof) == "table" and e.prof.name or "?"))
+  elseif reason == "noSource" then why = Route.MadeReason(e.made)
+  elseif reason == "handInside" then why = Route.HandLeftReason(e.handLeft or {})
+  elseif reason == "rare" then why = L.ROUTE_WHY_RARE end
+  if why then return string.format(L.ROUTE_ASIDE_WHY, title, why) end
+  return string.format(L.ROUTE_ASIDE, title)
+end
+
+-- The entries of r.aside whose quest is still aside, the newest first: in
+-- the log now, with no work or hand-in in the route. (Checked when read, so
+-- nothing is removed when a quest leaves the log or joins later.)
+function Route.AsideNow(r)
+  local list, out = type(r) == "table" and type(r.aside) == "table" and r.aside or {}, {}
+  if #list == 0 then return out end
+  local log = Route.Log()
+  for i = #list, 1, -1 do
+    local e = list[i]
+    if log[e.q] and not r.stops["o" .. e.q] and not r.stops["t" .. e.q] then out[#out + 1] = e end
+  end
+  return out
+end
+
+-- For the plan's notes: the quests picked up since the plan that the route
+-- leaves out, each with why (ASIDE_NAMED of them, a line each, then how
+-- many more), or nil.
+function Route:AsideText(r)
+  local lines, list = {}, Route.AsideNow(r or self:Current())
+  for i = 1, math.min(#list, Route.ASIDE_NAMED) do lines[i] = Route.AsideReason(list[i]) end
+  if #list > #lines then lines[#lines + 1] = string.format(L.ROUTE_ASIDE_MORE, #list - #lines) end
+  return #lines > 0 and table.concat(lines, "\n") or nil
+end
+
+-- For the plan's notes: a level gained since the plan was made, or nil.
+function Route:LevelText(r)
+  r = r or self:Current()
+  local level = num(safe(UnitLevel, "player"))
+  if not (r and level and num(r.level) and level > r.level) then return nil end
+  return string.format(L.ROUTE_LEVEL_SINCE, level)
 end
 
 -- "Planned at 14:05 · AI order (model)" / "local order (by experience per minute)".
@@ -19651,10 +19853,16 @@ function Route:Diagnostics()
   d.plan = {
     source = r.source, steps = total, done = done, plannedAt = date("%Y-%m-%d %H:%M", r.plannedAt or 0),
     dropped = r.dropped, ai = r.ai and (r.ai.state .. (r.ai.error and (": " .. r.ai.error) or "")) or nil,
-    stale = r.stale and (r.stale.reason and string.format("%s (%s)", tostring(r.stale.why), tostring(r.stale.reason)) or r.stale.why) or nil,
+    stale = self:StaleText(r) and r.stale.why or nil,
     questieAtPlan = r.questie, replanned = r.replanned,
     resorted = r.resorted and string.format("%s %s, %d moved", date("%H:%M", r.resorted.at or 0), tostring(r.resorted.trigger), r.resorted.moved or 0) or nil,
   }
+  -- The quests picked up since that the route leaves out, the newest first,
+  -- each with the reason by its name in the code (Route:AddQuest's; with re-sorting off, only what the options say).
+  for _, e in ipairs(Route.AsideNow(r)) do
+    d.plan.aside = d.plan.aside or {}
+    table.insert(d.plan.aside, string.format("%d %s: %s", e.q, tostring(e.title), tostring(e.reason or "not asked, re-sorting off")))
+  end
   d.resort = self:Option("resort")
   d.levelCap = num(self:Option("levelCap")) or 0
   if ns.QuestHelp and ns.QuestHelp.TrivialRange then

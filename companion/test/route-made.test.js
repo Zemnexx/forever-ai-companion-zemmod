@@ -99,21 +99,21 @@ test('the creature\'s item done, the made ones left: no longer work to plan', ()
   assert.equal(out.why, 'needs items you make or buy: Thorium Bar, Hi-Explosive Bomb, Unstable Trigger');
 });
 
-test('picked up after the plan: out of date, saying why; it joins if the game places it a moment later', () => {
+test('picked up after the plan: the plan\'s notes say why it is not in; it joins if the game places it a moment later', () => {
   const out = json(`
     local r = PLAN(true)
     LOG[#LOG + 1] = Q6026
     FIRE("QUEST_ACCEPTED", 6026)
     FIRE("QUEST_LOG_UPDATE")
-    local a = { stops = r.stops.o6026 ~= nil or r.stops.t6026 ~= nil, stale = ns.Route:StaleText(r) or false }
+    local a = { stops = r.stops.o6026 ~= nil or r.stops.t6026 ~= nil, note = ns.Route:AsideText(r) or false }
     UIMAP[6026] = 1413
     ONMAP[1413] = { { questID = 6026, x = 0.52, y = 0.52 } }
     FIRE("QUEST_LOG_UPDATE")
     RUN_FRAMES(500)
-    a.after, a.staleAfter = r.stops.o6026 ~= nil, ns.Route:StaleText(r) or false
+    a.after, a.noteAfter = r.stops.o6026 ~= nil, ns.Route:AsideText(r) or false
     RESULT = ns.Json.Encode(a)`, {}, WORLD + 'Q6026 = table.remove(LOG) table.remove(LOG)');
   assert.equal(out.stops, false);
-  assert.equal(out.stale, "Out of date: you picked up That's Asking A Lot, which the route leaves out: needs items you make or buy: Thorium Bar, Golden Rod, Hi-Explosive Bomb and 1 more.");
+  assert.equal(out.note, "You picked up That's Asking A Lot, which the route leaves out: needs items you make or buy: Thorium Bar, Golden Rod, Hi-Explosive Bomb and 1 more.");
   assert.equal(out.after, true);
-  assert.equal(out.staleAfter, false);
+  assert.equal(out.noteAfter, false);
 });

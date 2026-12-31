@@ -183,7 +183,7 @@ test('an errand in the log, or picked up after the plan, is no more above the li
     out.before = r.stops.o613 ~= nil
     ACCEPT(613, "Errand 613", 19)
     r = R:Current()
-    out.joined = { r.stops.o613 ~= nil or r.stops.t613 ~= nil, r.stale ~= nil }
+    out.joined = { r.stops.o613 ~= nil or r.stops.t613 ~= nil, r.aside ~= nil }
     -- Found by the look after a hand-in that opens them: right here, 7 above.
     DONE[#DONE + 1], DONE_SET[999] = 999, true
     NOW = NOW + 30

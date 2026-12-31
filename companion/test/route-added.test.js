@@ -150,14 +150,14 @@ test('a quest whose work needs a rare creature 800 yd away: left out when it is 
     ACCEPT(5405, "Boars", 30)
     ACCEPT(5422, "Far Out", 30)
     a.added = r.stops.o5422 ~= nil
-    a.stale = ns.Route:StaleText(r) or false
+    a.note = ns.Route:AsideText(r) or false
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, RARE);
   const en = run('enUS');
   assert.equal(en.atPlan, false);
   assert.equal(en.added, false, 'not parked at the spawn');
-  assert.equal(en.stale, 'Out of date: you picked up Far Out, which the route leaves out: its work needs a rare creature: only planned when right where you are or next to your other objectives.');
+  assert.equal(en.note, 'You picked up Far Out, which the route leaves out: its work needs a rare creature: only planned when right where you are or next to your other objectives.');
   const es = run('esES');
-  assert.equal(es.stale, 'Desactualizada: recogiste Far Out, que la ruta deja fuera: su trabajo necesita una criatura rara: solo se planea cuando está justo donde estás o junto a tus otros objetivos.');
+  assert.equal(es.note, 'Recogiste Far Out, que la ruta deja fuera: su trabajo necesita una criatura rara: solo se planea cuando está justo donde estás o junto a tus otros objetivos.');
 });
 
 // A long quest in the log (30 boars 800 yd east, handed in at the camp);
@@ -197,12 +197,12 @@ test('a quest above the level limit picked up afterwards joins only on the way, 
     local a = { o601 = o and { o.onWay, o.block, o.later or false } or false, t601 = r.stops.t601 ~= nil }
     ACCEPT(602, "Far Hill", 50)
     a.o602 = r.stops.o602 ~= nil
-    a.stale = ns.Route:StaleText(r) or false
+    a.note = ns.Route:AsideText(r) or false
     RESULT = ns.Json.Encode(a)`, {}, ABOVE);
   assert.deepEqual(out.o601, ['above', 1, true]);
   assert.equal(out.t601, true);
   assert.equal(out.o602, false, 'not on the way');
-  assert.equal(out.stale, 'Out of date: you picked up Far Hill, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it.');
+  assert.equal(out.note, 'You picked up Far Hill, above the "Hardest quests in the route" limit. Raise the limit and plan again to include it now.');
 });
 
 test('a quest picked up afterwards: its objective\'s minutes, kill experience and work factor as a plan gives them, at the work factor in use', () => {
@@ -240,7 +240,7 @@ test('a quest picked up afterwards whose items are found nowhere: no objective, 
   const run = (locale) => json(`
     local r = PLAN(true)
     ACCEPT(5430, "Seed Grain", 30)
-    local a = { added = r.stops.o5430 ~= nil or r.stops.t5430 ~= nil, stale = ns.Route:StaleText(r) or false }
+    local a = { added = r.stops.o5430 ~= nil or r.stops.t5430 ~= nil, note = ns.Route:AsideText(r) or false }
     r = PLAN(true)
     a.planned = r.stops.o5430 ~= nil
     a.excluded = r.excluded.noSource or 0
@@ -249,11 +249,11 @@ test('a quest picked up afterwards whose items are found nowhere: no objective, 
     QUESTS[5430] = QUEST_ROW("Seed Grain", 331, 30, 8001, { objectives = { nil, nil, { { 5431 } } }, finishedBy = { { 8001 } } })`);
   const en = run('enUS');
   assert.equal(en.added, false);
-  assert.equal(en.stale, 'Out of date: you picked up Seed Grain, which the route leaves out: needs items you make or buy: Morrowgrain.');
+  assert.equal(en.note, 'You picked up Seed Grain, which the route leaves out: needs items you make or buy: Morrowgrain.');
   assert.equal(en.planned, false);
   assert.equal(en.excluded, 1);
   const es = run('esES');
-  assert.match(es.stale, /^Desactualizada: recogiste Seed Grain, que la ruta deja fuera: necesita objetos que fabricas o compras: Morrowgrain\.$/);
+  assert.match(es.note, /^Recogiste Seed Grain, que la ruta deja fuera: necesita objetos que fabricas o compras: Morrowgrain\.$/);
 });
 
 test('a hand-in added once the game places it (no ender in QuestieDB): worth its quest\'s experience, as its objective was, with its minutes', () => {

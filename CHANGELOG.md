@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.37.0 (addon 1.51.0)
+
+### Fixed: the plan called itself out of date for almost anything you did
+
+Steps done out of order re-sorted the route as they should. But picking up a quest the route leaves out, or gaining a level, marked the whole plan "out of date, plan again", and that stayed until the next plan. At the Crossroads at level 21, 139 of the 163 quests you could pick up did it. For most of them (grey, dungeon, repeatable, group) planning again would change nothing.
+
+- **Nothing you do puts the plan out of date.** The route goes on around it, and the tracker stays quiet.
+- **A quest the route leaves out is named in the plan notes, with the reason:** "You picked up The Rescue, which goes to Hillsbrad Foothills: this route doesn't. A new plan weighs it." The newest three are named, then how many more.
+- **Finish such a quest anyway and its hand-in joins the route,** when it is in a zone the route visits or the one you are in. The same goes for a quest of your log that the plan or the AI had left out.
+- **A level gained** is a line in the plan notes. A quest in your log that was above your level limit when the plan was made joins once you are high enough and it fits the route.
+- With re-sorting off nothing joins and the order stays yours. The notes say what is left out.
+- "Out of date" is left for one case: a plan made before QuestieDB was ready, with re-sorting off.
+- `/ia datos` lists what was left out since the plan (`plan.aside`).
+
+### Fixed: a quest picked up while the AI was answering could drop out of the route
+
+- When the AI's answer brought new steering and a fresh plan replaced the route, a quest picked up in the meantime was gone from it. It stays now. A quest you abandoned, skipped or were not offered in the meantime no longer comes back.
+- Tested on the stand-in only. The first plans of 18 test characters are the same as before.
+
 ## 2.37.0 (addon 1.50.0)
 
 ### Quests in your log come before harder new ones

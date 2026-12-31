@@ -101,6 +101,9 @@ function RouteUI:ViewData()
   d.stale = Route:StaleText(r)
   d.advice = r.advice and string.format(L.ROUTE_ADVICE, r.advice) or nil
   local left = {}
+  -- What happened since the plan: the quests picked up that it leaves out, each with why, and a level gained.
+  left[#left + 1] = Route:AsideText(r)
+  left[#left + 1] = Route:LevelText(r)
   left[#left + 1] = Route.AITravelText(r)
   left[#left + 1] = Route.AIZonesText(r)
   left[#left + 1] = Route.AILeftText(r)
@@ -165,7 +168,7 @@ function RouteUI:TrackerData()
   d.bags = item and string.format(L.ROUTE_BAGS_FULL, item) or nil
   -- Just re-sorted: say so for a moment, so the new order doesn't look like a glitch.
   if self.noteUntil and GetTime() < self.noteUntil then d.note = L.ROUTE_RESORTED_NOTE else self.noteUntil = nil end
-  if r.stale then d.stale = L.ROUTE_STALE_SHORT end
+  if Route:StaleText(r) then d.stale = L.ROUTE_STALE_SHORT end
   if #r.steps == 0 then
     -- A plan with no steps is not a finished one: what it is, and why (Route.ShortReasons).
     local why = Route.ShortReasons(r)

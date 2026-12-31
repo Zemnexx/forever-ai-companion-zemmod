@@ -55,7 +55,7 @@ test('a follow-up with no place for its work is not planned; picked up anyway be
     WAIT(5)
     -- Accepted: the game has no place for it yet.
     ACCEPT(704, "Scarlet Diversions", 48)
-    a.atAccept = { o = r.stops.o704 ~= nil, stale = ns.Route:StaleText(r) or false, waiting = ns.Route:Diagnostics().waitingForPlace or false }
+    a.atAccept = { o = r.stops.o704 ~= nil, note = ns.Route:AsideText(r) or false, waiting = ns.Route:Diagnostics().waitingForPlace or false }
     WAIT(6)
     a.stillNone = r.stops.o704 == nil
     -- The game's place comes.
@@ -68,7 +68,7 @@ test('a follow-up with no place for its work is not planned; picked up anyway be
     a.beforeFly = (i and fly and i < fly) or false
     a.kinds = KINDS(r)
     a.trigger = r.resorted and r.resorted.trigger or false
-    a.staleAfter = ns.Route:StaleText(r) or false
+    a.noteAfter = ns.Route:AsideText(r) or false
     a.added = r.added or false
     local d = ns.Route:Diagnostics()
     a.placedLater = d.placedLater or false
@@ -79,7 +79,7 @@ test('a follow-up with no place for its work is not planned; picked up anyway be
   assert.equal(en.planned, false, 'QuestieDB has no place for its work: never only picked up, so not planned');
   assert.deepEqual(en.chains, ['704 Scarlet Diversions (48) after 700: no place for its work']);
   assert.equal(en.atAccept.o, false, 'no place yet: not in the route');
-  assert.match(en.atAccept.stale, /^Out of date: you picked up Scarlet Diversions/);
+  assert.match(en.atAccept.note, /^You picked up Scarlet Diversions: where it goes isn't known yet/);
   assert.equal(en.atAccept.waiting, '704 Scarlet Diversions');
   assert.equal(en.stillNone, true);
   assert.deepEqual(en.o704, [1440, 30, 70, 'Ashenvale'], 'the game\'s place');
@@ -87,7 +87,7 @@ test('a follow-up with no place for its work is not planned; picked up anyway be
   assert.equal(en.beforeFly, true, 'worked before the flight to the Barrens: ' + en.kinds);
   assert.match(en.kinds, /turnin:t700=done,objective:o704,turnin:t704,fly:/);
   assert.equal(en.trigger, 'placed');
-  assert.equal(en.staleAfter, false, 'in the route now: no longer out of date');
+  assert.equal(en.noteAfter, false, 'in the route now: no longer named as left out');
   assert.deepEqual(en.added, ['Scarlet Diversions']);
   assert.match(en.placedLater, /704 Scarlet Diversions joined \(Ashenvale\)/);
   assert.equal(en.waitingAfter, false);
@@ -169,36 +169,36 @@ test('re-sorting off: the stop takes the game\'s place, the order stays as plann
   assert.equal(out.resorted, false);
 });
 
-test('a quest entering the log gives the waiting stops the game\'s place at once; one picked up off the route waits for its own and joins (no longer out of date), or is forgotten once it leaves the log', () => {
+test('a quest entering the log gives the waiting stops the game\'s place at once; one picked up off the route waits for its own and joins (no longer named as left out), or is forgotten once it leaves the log', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
     PLACES()
     -- Picked up off the route, no place from the game yet: they wait.
     ACCEPT(882, "Errand Elsewhere", 25)
-    local a = { o880 = r.stops.o880.map ~= nil, trigger = r.resorted and r.resorted.trigger or false, stale = ns.Route:StaleText(r) or false }
+    local a = { o880 = r.stops.o880.map ~= nil, trigger = r.resorted and r.resorted.trigger or false, note = ns.Route:AsideText(r) or false }
     ACCEPT(883, "Second Errand", 25)
     a.waiting = ns.Route:Diagnostics().waitingForPlace or false
-    -- The game's place for the first: it joins; the route is out of date for the second now.
+    -- The game's place for the first: it joins; only the second is named now.
     UIMAP[882] = 1440
     table.insert(ONMAP[1440], { questID = 882, x = 0.55, y = 0.45 })
     RUN_FRAMES(400)
     a.o882 = r.stops.o882 ~= nil
-    a.staleNow = ns.Route:StaleText(r) or false
+    a.noteNow = ns.Route:AsideText(r) or false
     a.added = r.added or false
     ABANDON(883)
     RUN_FRAMES(400)
-    a.waitingAfter = ns.Route:Diagnostics().waitingForPlace or false
+    a.waitingAfter, a.noteAfter = ns.Route:Diagnostics().waitingForPlace or false, ns.Route:AsideText(r) or false
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, NO_PLACE);
   const en = run('enUS');
   assert.equal(en.o880, true, 'placed without waiting for the next check');
   assert.equal(en.trigger, 'placed');
-  assert.equal(en.stale, 'Out of date: you picked up Errand Elsewhere, which is not in the route. Plan again to include it.');
+  assert.equal(en.note, 'You picked up Errand Elsewhere: where it goes isn\'t known yet. It joins the route once the game shows it.');
   assert.equal(en.waiting, '882 Errand Elsewhere, 883 Second Errand');
   assert.equal(en.o882, true);
   assert.deepEqual(en.added, ['Errand Elsewhere']);
-  assert.equal(en.staleNow, 'Out of date: you picked up Second Errand, which is not in the route. Plan again to include it.');
-  assert.equal(en.waitingAfter, false);
+  assert.equal(en.noteNow, 'You picked up Second Errand: where it goes isn\'t known yet. It joins the route once the game shows it.');
+  assert.deepEqual([en.waitingAfter, en.noteAfter], [false, false]);
   const es = run('esES');
   assert.equal(es.o882, true);
-  assert.match(es.staleNow, /Second Errand/);
+  assert.equal(es.noteNow, 'Recogiste Second Errand: aún no se sabe adónde lleva. Se une a la ruta en cuanto el juego lo muestre.');
 });

@@ -132,7 +132,7 @@ test('on, in the log: an easy elite is planned anywhere; with a suggested group 
     table.insert(ONMAP[1440], { questID = 3814, x = 0.2, y = 0.8 })
     ACCEPT(3814, "Late Elite", 24)
     a[4] = IN_PLAN(ns.Route:Current(), 3814)
-    a[5] = ns.Route:StaleText(ns.Route:Current()) or false
+    a[5] = ns.Route:AsideText(ns.Route:Current()) or false
     RESULT = ns.Json.Encode({ a = a, line = ns.Route.OnWayText(r) })`, {}, WORLD);
   const on = run(true);
   assert.deepEqual(on.a, [true, false, false, true, false]);
@@ -206,9 +206,9 @@ test('on: one 3 below stays in the route at its offer window and once picked up;
     r = PLAN(true)
     a.again = IN_PLAN(r, 3821)
     TAGS[3824] = { tagID = 1 }
-    r.stale = nil
+    r.aside = nil
     ACCEPT(3824, "Two Picked Up", 28)
-    a.note = ns.Route:StaleText(r)
+    a.note = ns.Route:AsideText(r)
     RESULT = ns.Json.Encode(a)`, {}, WORLD + THREE);
   assert.equal(out.offer, false);
   assert.equal(out.kept, true);

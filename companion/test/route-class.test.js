@@ -808,9 +808,9 @@ test('picked up by the player, hours of killing for its items: by what the 5% le
   const run = (xp, option = '', camps = 11) => json(`
     ${option}
     local r = PLAN(true)
-    r.stale = nil
+    r.aside = nil
     ACCEPT(705, "Divine Parts", 15)
-    RESULT = ns.Json.Encode({ joined = r.stops.o705 ~= nil, class = RULE(), text = ns.Route:StaleText(r) or false, taken = r.classRule and r.classRule.taken or {} })`, `
+    RESULT = ns.Json.Encode({ joined = r.stops.o705 ~= nil, class = RULE(), text = ns.Route:AsideText(r) or false, taken = r.classRule and r.classRule.taken or {} })`, `
     CAMPS(${camps})
     CLASS(705, "Divine Parts", { 54, 58 }, { 56, 58 }, ${xp}, { after = 999 })
     ITEMS[80705] = { name = "Rare Part", npcDrops = { 50705 } }
@@ -826,7 +826,7 @@ test('picked up by the player, hours of killing for its items: by what the 5% le
   assert.equal(run(600, OFF, 2).joined, false);
   for (const less of [run(5300), run(5600, OFF)]) {
     assert.equal(less.joined, false);
-    assert.equal(less.text, 'Out of date: you picked up Divine Parts, which the route leaves out: about 55 kills for 11 Rare Part (drops 20% of the time).');
+    assert.equal(less.text, 'You picked up Divine Parts, which the route leaves out: about 55 kills for 11 Rare Part (drops 20% of the time).');
   }
 });
 

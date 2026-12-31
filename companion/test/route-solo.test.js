@@ -272,10 +272,10 @@ test('a quest picked up that can\'t be done alone: the note says why the route l
     local r = PLAN(true)
     local a = {}
     local function pick(id, title, level, tag, key)
-      r.stale = nil
+      r.aside = nil
       TAGS[id] = tag
       ACCEPT(id, title, level)
-      a[key] = ns.Route:StaleText(r)
+      a[key] = ns.Route:AsideText(r)
     end
     pick(3501, "Hard Elite", 29, { tagID = 0, isElite = true }, "hard")
     pick(3502, "Easy Elite", 25, { tagID = 0, isElite = true }, "easy")
@@ -285,19 +285,19 @@ test('a quest picked up that can\'t be done alone: the note says why the route l
     pick(3506, "Battle Errand", 30, { tagID = 41 }, "pvp")
     RESULT = ns.Json.Encode(a)`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
-  assert.equal(en.hard, 'Out of date: you picked up Hard Elite. The route plans quests you can do alone: elite and not easy (1 level below you, needs 4).');
-  assert.equal(en.easy, 'Out of date: you picked up Easy Elite. The route plans quests you can do alone: elite, only taken when it is easy and right where you are or next to your other objectives.');
-  assert.equal(en.group, 'Out of date: you picked up Hard Group. The route plans quests you can do alone: group quest and not easy (1 level above you, needs 4).');
-  assert.equal(en.dungeon, 'Out of date: you picked up Deep Errand. The route plans quests you can do alone: dungeon, only planned while you are inside it.');
-  assert.equal(en.raid, 'Out of date: you picked up Raid Errand. The route plans quests you can do alone: raid, never planned.');
-  assert.equal(en.pvp, 'Out of date: you picked up Battle Errand. The route plans quests you can do alone: PvP, never planned.');
+  assert.equal(en.hard, 'You picked up Hard Elite. The route plans quests you can do alone: elite and not easy (1 level below you, needs 4).');
+  assert.equal(en.easy, 'You picked up Easy Elite. The route plans quests you can do alone: elite, only taken when it is easy and right where you are or next to your other objectives.');
+  assert.equal(en.group, 'You picked up Hard Group. The route plans quests you can do alone: group quest and not easy (1 level above you, needs 4).');
+  assert.equal(en.dungeon, 'You picked up Deep Errand. The route plans quests you can do alone: dungeon, only planned while you are inside it.');
+  assert.equal(en.raid, 'You picked up Raid Errand. The route plans quests you can do alone: raid, never planned.');
+  assert.equal(en.pvp, 'You picked up Battle Errand. The route plans quests you can do alone: PvP, never planned.');
   const es = run('esES');
-  assert.equal(es.hard, 'Desactualizada: recogiste Hard Elite. La ruta planea misiones que puedes hacer sin grupo: de élite y no es fácil (1 nivel por debajo de ti, necesita 4).');
-  assert.equal(es.easy, 'Desactualizada: recogiste Easy Elite. La ruta planea misiones que puedes hacer sin grupo: de élite, solo se toma cuando es fácil y está justo donde estás o junto a tus otros objetivos.');
-  assert.equal(es.group, 'Desactualizada: recogiste Hard Group. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (1 nivel por encima de ti, necesita 4).');
-  assert.equal(es.dungeon, 'Desactualizada: recogiste Deep Errand. La ruta planea misiones que puedes hacer sin grupo: de mazmorra, solo se planea mientras estás dentro.');
-  assert.equal(es.raid, 'Desactualizada: recogiste Raid Errand. La ruta planea misiones que puedes hacer sin grupo: de banda, nunca se planea.');
-  assert.equal(es.pvp, 'Desactualizada: recogiste Battle Errand. La ruta planea misiones que puedes hacer sin grupo: JcJ, nunca se planea.');
+  assert.equal(es.hard, 'Recogiste Hard Elite. La ruta planea misiones que puedes hacer sin grupo: de élite y no es fácil (1 nivel por debajo de ti, necesita 4).');
+  assert.equal(es.easy, 'Recogiste Easy Elite. La ruta planea misiones que puedes hacer sin grupo: de élite, solo se toma cuando es fácil y está justo donde estás o junto a tus otros objetivos.');
+  assert.equal(es.group, 'Recogiste Hard Group. La ruta planea misiones que puedes hacer sin grupo: de grupo y no es fácil (1 nivel por encima de ti, necesita 4).');
+  assert.equal(es.dungeon, 'Recogiste Deep Errand. La ruta planea misiones que puedes hacer sin grupo: de mazmorra, solo se planea mientras estás dentro.');
+  assert.equal(es.raid, 'Recogiste Raid Errand. La ruta planea misiones que puedes hacer sin grupo: de banda, nunca se planea.');
+  assert.equal(es.pvp, 'Recogiste Battle Errand. La ruta planea misiones que puedes hacer sin grupo: JcJ, nunca se planea.');
   // The levels, both ways and both languages.
   const levels = json(`
     local en, es = ns.Locales.en, ns.Locales.es

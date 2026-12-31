@@ -103,24 +103,24 @@ test('the default is on; a saved "off" is kept, and the checkbox shows it', () =
   assert.deepEqual(after, { option: false, box: false, planned: true });
 });
 
-test('the texts in both languages: the option, its tip, the reason, the out-of-date note; the AI is told of the option', () => {
+test('the texts in both languages: the option, its tip, the reason, the line in the plan\'s notes; the AI is told of the option', () => {
   const run = (locale) => json(`
     local r = PLAN(true)
     -- Picked up: a first-time repeatable quest.
     REPEAT[3751] = true
     ACCEPT(3751, "Peckish Again", 30)
     local L = ns.L
-    RESULT = ns.Json.Encode({ option = L.ROUTE_OPT_REPEATABLES, tip = L.ROUTE_OPT_REPEATABLES_TIP, note = ns.Route:StaleText(r),
+    RESULT = ns.Json.Encode({ option = L.ROUTE_OPT_REPEATABLES, tip = L.ROUTE_OPT_REPEATABLES_TIP, note = ns.Route:AsideText(r),
       why = ns.Route.KindReason("repeatable", nil, L) })`, { LOCALE: locale }, WORLD);
   const en = run('enUS');
   assert.equal(en.option, 'Skip repeatable quests');
   assert.match(en.tip, /^Leaves out every quest that can be done again, the first time too/);
-  assert.equal(en.note, 'Out of date: you picked up Peckish Again, a repeatable quest: left out by the option "Skip repeatable quests".');
+  assert.equal(en.note, 'You picked up Peckish Again, a repeatable quest: left out by the option "Skip repeatable quests".');
   assert.equal(en.why, 'repeatable: left out by the option "Skip repeatable quests"');
   const es = run('esES');
   assert.equal(es.option, 'Saltar misiones repetibles');
   assert.match(es.tip, /^Deja fuera toda misión que se puede repetir, también la primera vez/);
-  assert.equal(es.note, 'Desactualizada: recogiste Peckish Again, una misión repetible: la deja fuera la opción "Saltar misiones repetibles".');
+  assert.equal(es.note, 'Recogiste Peckish Again, una misión repetible: la deja fuera la opción "Saltar misiones repetibles".');
   assert.equal(es.why, 'repetible: la deja fuera la opción "Saltar misiones repetibles"');
   assert.match(buildRouteSystem('en'), /"repeatable": every other repeatable quest, by the player's option "Skip repeatable quests"/);
 });

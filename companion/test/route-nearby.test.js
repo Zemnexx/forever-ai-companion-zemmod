@@ -71,7 +71,7 @@ test('above the limit: quests 3-4 levels above from a giver on the route are nev
   assert.equal(out.xp, without.xp);
 });
 
-test('above the limit: no limit plans them whole like any quest, a +5 never; one picked up anyway does not join (the plan is out of date)', () => {
+test('above the limit: no limit plans them whole like any quest, a +5 never; one picked up anyway does not join (the plan\'s notes say why)', () => {
   const out = json(`
     local a = {}
     ns.Route:SetOption("levelCap", 0)
@@ -83,13 +83,13 @@ test('above the limit: no limit plans them whole like any quest, a +5 never; one
     -- Picked up anyway: not in the route, and the route says why.
     ACCEPT(600, "Long Walks on the Beach", 50)
     a.o600 = r.stops.o600 ~= nil
-    a.stale = ns.Route:StaleText(r) or false
+    a.note = ns.Route:AsideText(r) or false
     a.notAdded = r.notAdded and #r.notAdded or 0
     RESULT = ns.Json.Encode(a)`, {}, CAMP + LATER);
   assert.deepEqual(out.any, [true, true, true], 'with no limit it is an ordinary quest, with its work');
   assert.equal(out.anyP603, false, 'red (+5) is never offered');
   assert.equal(out.o600, false);
-  assert.match(out.stale, /^Out of date: you picked up Long Walks on the Beach/);
+  assert.match(out.note, /^You picked up Long Walks on the Beach, above the "Hardest quests in the route" limit/);
   assert.equal(out.notAdded, 0);
 });
 

@@ -201,8 +201,11 @@ test('a quest accepted by hand, one finished since, one ready close by now: each
     -- (1,600 yd from 346's hand-in before, 1,280 now.)
     GO(1413, 0.5, 0.58)
     out[3] = MADE()
+    -- (Re-sorting off: with it on its hand-in joins at once, before any new plan, route-not-stale.test.js.)
+    R:SetOption("resort", false)
     COMPLETE[350] = true
     FIRE("QUEST_LOG_UPDATE")
+    R:SetOption("resort", true)
     out[4], out[5] = MADE(), MADE()
     -- Skipped by the player, it is not back for being in the log.
     local _, i = STEP(R:Current(), "o330")

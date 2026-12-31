@@ -1,4 +1,5 @@
-// A fresh plan under a new steer (Route:RefillUnderSteer) and flight times
+// A fresh plan under a new steer (Route:RefillUnderSteer), with what the
+// player did since the plan it replaces (Route:CatchUp), and flight times
 // learned from the flights flown (Route.LearnFlight). Each zone map is 4000
 // yd across: one map unit is 40 yd.
 import test from 'node:test';
@@ -80,6 +81,108 @@ test('a new steer that frees most of the plan: a fresh plan under it, from where
   assert.equal(en.ai2, 'done');
   const es = run('esES');
   assert.match(es.notes, /^Un plan nuevo con tu orientación sustituyó a la ruta: unos [\d.]+ PX\/hora frente a [\d.]+\./);
+});
+
+test('a fresh plan that replaces the order knows what the player did while the AI answered: a quest picked up joins it or has its note, one finished is handed in, one abandoned or not offered is gone, one skipped stays skipped', () => {
+  // In the log when the plan is made: Old Errand by the Ashen Jobs, and Far Off,
+  // not worth its way in a corner of Ashenvale. The game offers only one of
+  // Ashen Job 3 and Picked Up Meanwhile.
+  const world = `${WORLD(12)}
+    OFFER(2301, "Picked Up Meanwhile", 1440, 52, 50, 30)
+    OFFER(2302, "Old Errand", 1440, 56, 50, 30)
+    OFFER(2303, "Far Off", 1440, 5, 95, 30)
+    for id = 2301, 2303 do QUESTS[id].requiredLevel = 60 end
+    QUESTS[2003].exclusiveTo = { 2301 }
+    GetQuestLogRewardXP = function(id) return id == 2303 and 10 or 900 end
+    LOG = { { header = "Ashenvale" }, { id = 2302, title = "Old Errand", level = 30 }, { id = 2303, title = "Far Off", level = 30 } }`;
+  const out = json(ANSWER.replace('  r.ai = { state', `
+    a.plan = { r.stops.o2302 ~= nil, r.stops.o2303 ~= nil, r.stops.p2003 ~= nil }
+    ACCEPT(2301, "Picked Up Meanwhile", 30)
+    ACCEPT(2304, "Grey Meanwhile", 12)
+    COMPLETE[2303] = true
+    FIRE("QUEST_LOG_UPDATE")
+    ABANDON(2302)
+    RUN_FRAMES(130)
+    -- (As if it had failed first: what is known of it stays.)
+    ns.Route.SkipRecord(2302).why = "failed"
+    for i, st in ipairs(r.steps) do if st.stop == "p2001" then ns.Route:Skip(i) break end end
+    -- (Its giver's window did not list it.)
+    ns.Route:NotOffered({ 2002 })
+    a.joined, a.left = r.stops.o2301 ~= nil, #r.aside
+    PRINTED = {}
+    r.ai = { state`) + FINISH + `
+    local cur = ns.Route:Current()
+    a.replaced, a.final = cur ~= r, KINDS(cur)
+    a.aside, a.added = ns.Route:AsideText(cur) or "", cur.added or {}
+    a.abandoned = { cur.quests[2302] or false, ns.Route.SkipRecord(2302).why }
+    a.said = table.concat(PRINTED, " ")
+    RESULT = ns.Json.Encode(a)`, {}, world);
+  assert.deepEqual(out.plan, [true, false, true]);
+  assert.deepEqual([out.joined, out.left, out.replaced], [true, 1, true]);
+  assert.match(out.final, /objective:o2301,/, 'picked up: its work is in the fresh plan');
+  assert.match(out.final, /turnin:t2301(,|$)/);
+  assert.match(out.aside, /^You picked up Grey Meanwhile, a grey quest\.[^\n]*$/, 'picked up and left out: its note');
+  assert.match(out.final, /turnin:t2303(,|$)/, 'finished: its hand-in');
+  assert.deepEqual(out.added.sort(), ['Far Off', 'Picked Up Meanwhile']);
+  assert.doesNotMatch(out.said, /still to hand in/, 'nothing said of a hand-in lost: it is there');
+  assert.doesNotMatch(out.final, /[ot]2302(,|$)/, 'abandoned: none of its steps to do');
+  assert.deepEqual(out.abandoned, [false, 'failed']);
+  assert.match(out.final, /pickup:p2001=skipped/, 'skipped by hand, its work with it');
+  assert.match(out.final, /objective:o2001=skipped/);
+  assert.match(out.final, /pickup:p2002=gone/, 'not offered: gone, its work with it');
+  assert.match(out.final, /objective:o2002=gone/);
+  assert.doesNotMatch(out.final, /p2003/, 'the other of the two the game offers one of');
+});
+
+test('a fresh plan that replaces the order while the log reads empty (the game may not have read it yet): only the quest known to be abandoned leaves it', () => {
+  // Two errands by the Ashen Jobs in the log; one is abandoned while the AI answers.
+  const world = `${WORLD(12)}
+    OFFER(2302, "Old Errand", 1440, 56, 50, 30)
+    OFFER(2303, "Other Errand", 1440, 56, 52, 30)
+    for id = 2302, 2303 do QUESTS[id].requiredLevel = 60 end
+    LOG = { { header = "Ashenvale" }, { id = 2302, title = "Old Errand", level = 30 }, { id = 2303, title = "Other Errand", level = 30 } }`;
+  const out = json(ANSWER.replace('  r.ai = { state', `
+    a.plan = { r.stops.o2302 ~= nil, r.stops.o2303 ~= nil }
+    ABANDON(2302)
+    RUN_FRAMES(130)
+    local kept = LOG
+    LOG = {}
+    r.ai = { state`) + FINISH + `
+    local cur = ns.Route:Current()
+    a.replaced, a.empty = cur ~= r, KINDS(cur)
+    LOG = kept
+    FIRE("QUEST_LOG_UPDATE")
+    a.read = KINDS(cur)
+    RESULT = ns.Json.Encode(a)`, {}, world);
+  assert.deepEqual([...out.plan, out.replaced], [true, true, true]);
+  for (const steps of [out.empty, out.read]) {
+    assert.match(steps, /objective:o2303,/);
+    assert.match(steps, /turnin:t2303(,|$)/);
+    assert.doesNotMatch(steps, /[ot]2302(,|$)/);
+  }
+});
+
+test('catching up with the log: a quest that has only just left it is not taken for abandoned, it may be handed in yet; one missing from it with no word of it is', () => {
+  const out = json(`
+    local r = PLAN(true)
+    local function LEAVES(id) for i, e in ipairs(LOG) do if e.id == id then table.remove(LOG, i) break end end end
+    COMPLETE[850] = true
+    FIRE("QUEST_LOG_UPDATE")
+    local a = { before = KINDS(r) }
+    -- (The game's event for the hand-in comes a moment after the quest left the log.)
+    LEAVES(850)
+    FIRE("QUEST_REMOVED", 850)
+    -- (Abandoned while the plan was being made, say.)
+    LEAVES(6571)
+    ns.Route:CatchUp()
+    a.after = KINDS(r)
+    FIRE("QUEST_TURNED_IN", 850, 900, 0)
+    a.handedIn = KINDS(r)
+    RESULT = ns.Json.Encode(a)`);
+  assert.match(out.before, /turnin:t6571(,|$)/);
+  assert.match(out.after, /turnin:t850(,|$)/);
+  assert.match(out.after, /turnin:t6571=gone/);
+  assert.match(out.handedIn, /turnin:t850=done/);
 });
 
 test('a fresh plan between 10% and 25% better replaces the order under a new steer (REFILL_MARGIN, not PLAN_MARGIN); one under 10% does not', () => {
