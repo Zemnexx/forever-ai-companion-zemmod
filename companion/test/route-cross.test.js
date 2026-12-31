@@ -495,8 +495,9 @@ test('the whole plan is weighed: a fresh plan far better than the kept one repla
 test('the whole plan is weighed: a fresh plan better by less than PLAN_MARGIN does not replace the last plan', () => {
   // Less across the sea: the fresh plan crosses for about 4% more, each
   // over its own length. (Plans of 80 minutes at most: the last plan's leave no room
-  // for the crossing, so the plan that keeps them stays as it was.)
-  const out = json(`ns.Route.PLAN_MAX_MINUTES = 80
+  // for the crossing, so the plan that keeps them stays as it was. Every quest here is of the log,
+  // the fresh plan has more of them and would win for that: LOG_LOSS off, see route-log-first.test.js.)
+  const out = json(`ns.Route.PLAN_MAX_MINUTES, ns.Route.LOG_LOSS = 80, 0
     for i = 1, 4 do XP[8100 + i] = math.floor(XP[8100 + i] * 0.6); XP[8200 + i] = math.floor(XP[8200 + i] * 0.6) end` + LAST_PLAN + `
     local a = { first = KINDS(old), oldRate = old.xpPerHour }
     local r = PLAN(true)
@@ -572,12 +573,12 @@ test('a swap that does not raise the plan\'s rate is not taken: Kalimdor Chore 2
 });
 
 test('the swap loop goes past a candidate that cannot make room for the next one that can', () => {
-  // The whole-plan weighing off (PLAN_MARGIN), to see the swap loop alone:
+  // The whole-plan weighing off (PLAN_MARGIN; LOG_LOSS: all of them are of the log), to see the swap loop alone:
   // Stranglethorn is the best new work, but no quest of the last plan is
   // weak enough to make its 37 minutes of room; a quest by Camp Mojache,
   // worth less, can.
   const out = json(FULL + 'ns.Route.ZONE_CHANGE_MIN = 0\n' + LAST_PLAN + `
-    ns.Route.PLAN_MARGIN = 100
+    ns.Route.PLAN_MARGIN, ns.Route.LOG_LOSS = 100, 0
     for i = 1, 4 do XP[8100 + i] = XP[8100 + i] * 3; XP[8200 + i] = XP[8200 + i] * 3 end
     ADD_QUEST(8300, "Mojache Task", 1444, 0.5, 0.46, false, 47); XP[8300] = 2500
     local swaps

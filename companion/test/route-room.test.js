@@ -93,6 +93,7 @@ test('the exchange: with it off the full plan keeps the worse work; with it noth
   const out = json(`
     local R, a = ns.Route, {}
     R.LEVEL_GATE_BELOW, R.MAX_STOPS, R.PLAN_MARGIN = 15, 14, 100
+    R.LOG_LOSS = 0 -- (the last plan's quests held by that margin alone: those picked up here are of the log)
     for i = 1, 6 do XPS[110 + i][2] = 14000 end
     HIDE()
     PLAN(false)
@@ -367,6 +368,7 @@ test('the last look: an order walked that takes longer than the plan may loses i
     local R, a = ns.Route, {}
     SANITY_OFF("room", "left")
     R.LEVEL_GATE_BELOW, R.MAX_STOPS, R.PLAN_MARGIN = 15, 14, 100
+    R.LOG_LOSS = 0 -- (the last plan's quests held by that margin alone: those picked up here are of the log)
     R.EXCHANGE_ROUNDS, R.SWAP_MAX, R.WALKED_TRIES = 0, 0, 0
     for i = 1, 6 do XPS[110 + i][2] = 14000 end
     HIDE()

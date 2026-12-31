@@ -650,7 +650,9 @@ end
 -- know completed yet: one handed in by assumption (QuestHelp:Opens: p.real,
 -- the quests really completed), or in the last QUESTIE_LATE seconds
 -- (justDone: Questie notes a hand-in in its own time)? Then the no of its
--- IsDoable says nothing (questieGate); our own checks judge them.
+-- IsDoable says nothing (questieGate); our own checks judge them. The same for
+-- one that only leads to it (breadcrumbs): Questie hides a quest while such a
+-- one is in the log.
 QuestHelp.QUESTIE_LATE = 60
 function QuestHelp.PreUnsure(db, id, p)
   local real, t = p.real or p.completed, GetTime and GetTime() or 0
@@ -661,6 +663,9 @@ function QuestHelp.PreUnsure(db, id, p)
   end
   if any and not one then return true end
   for _, q in ipairs(list(get(db.quest, id, "preQuestGroup"))) do
+    if p.completed[q] and not sure(q) then return true end
+  end
+  for _, q in ipairs(list(get(db.quest, id, "breadcrumbs"))) do
     if p.completed[q] and not sure(q) then return true end
   end
   return false

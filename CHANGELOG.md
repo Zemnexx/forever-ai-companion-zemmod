@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.37.0 (addon 1.50.0)
+
+### Quests in your log come before harder new ones
+
+A level 21 warrior at the Crossroads had three finished quests and two at the right level waiting in Stonetalon. The plan went to two new quests of level 23 near Camp Taurajo and then over the sea to Hillsbrad. Without those two it starts in Stonetalon and gives 1.3% less experience in the same 174 minutes.
+
+- **What is in your log goes first.** When a plan has new quests two or more levels above you and leaves out quests of your log, a second plan is made without those new ones. It is used when it does more of your log, for at most as much less experience an hour as those quests are worth, never more than 5%. The harder quests wait until you have levelled; the view and `/ia datos` (`logFirst`) say so. Your class quests don't wait, and a quest you have accepted is never held back.
+- The plan that stays is weighed the same way: a new one with more of your log may be a little worse and still take its place.
+
+### Fixed: a trip to another zone counted too little
+
+- **Finished quests count for the trip there.** On land only quests with work counted, so a zone where you mostly hand in looked poor. Stonetalon: 130 experience a minute instead of 190. Trips over the sea already counted them.
+- **A quest that a finished one leads to is known.** Questie hides Super Reaper 6000 while Ziz Fizziks is in your log, and the route took that for "not available". Now it comes with the hand-in.
+- After an update that changes how plans are made, the first plan is always a new one.
+- Tested on the stand-in only: none of 18 test characters' plans changed. Planning can take a few seconds longer when the second plan is made.
+
 ## 2.37.0 (addon 1.49.1)
 
 ### Fixed: a class quest on the plan's way was left out as too dear

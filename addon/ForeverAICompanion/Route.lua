@@ -313,11 +313,14 @@ local function charData()
   return ns.Core and ns.Core.CharData and ns.Core:CharData() or nil
 end
 
--- The options that say which quests a plan may have, as one text (r.wishes).
+-- The options that say which quests a plan may have, as one text (r.wishes),
+-- and the planning rules it is made by (RULES: one more with an update that
+-- changes them, so the first plan after it is a new one).
 Route.WISHES = { "levelCap", "greenBelow", "grey", "easyElites", "classQuests", "professions", "repeatables" }
+Route.RULES = 2
 function Route:Wishes()
-  local out = {}
-  for i, key in ipairs(Route.WISHES) do out[i] = key .. "=" .. tostring(self:Option(key)) end
+  local out = { "rules=" .. Route.RULES }
+  for i, key in ipairs(Route.WISHES) do out[i + 1] = key .. "=" .. tostring(self:Option(key)) end
   return table.concat(out, " ")
 end
 
@@ -2554,7 +2557,8 @@ Route.PREFIX_MAX = 8          -- quests of one area weighed together at most
 -- batch: the travel there, across the sea too, shared by all of them), as
 -- an area's are (PREFIX_MAX); taken, they go in together, each of their
 -- areas a block of the plan in the order the route reaches them
--- (Route.LocalOrder works area by area). Under PLAN_MIN_MINUTES a batch
+-- (Route.LocalOrder works area by area). The zone's complete quests go along
+-- (PREFIX_MAX in all). Under PLAN_MIN_MINUTES a batch
 -- (BATCH_QUESTS quests with work, or BATCH_WORK minutes of work, in one
 -- zone) or a cheap insertion (CHEAP_MIN minutes of travel added at most)
 -- has no bar at all, and a lone quest far away waits. When no hub that can
@@ -2563,7 +2567,7 @@ Route.PREFIX_MAX = 8          -- quests of one area weighed together at most
 -- best lone quests far away go in after all, while they are worth
 -- FILL_SHARE of the plan's experience per minute (Route.Select's loneFar).
 -- When nothing qualifies the plan is short, and says why (Route.ShortText).
-Route.BATCH_MAX = 6           -- quests of one zone weighed together at most (each zone batch: 5 more choices to weigh, at most)
+Route.BATCH_MAX = 6           -- quests with work of one zone weighed together at most (each zone batch: 7 more choices to weigh, at most)
 Route.BATCH_ZONES = 12        -- zones weighed as batches at most for one choice: those whose best quest is worth the most
 Route.BATCH_QUESTS = 2        -- a batch: this many quests with work in one zone at least...
 Route.BATCH_WORK = 15         -- ...or this many minutes of work there
@@ -2594,6 +2598,16 @@ Route.HERE_LOSS = 0.05
 -- (Route.Select's classFirst; the option classQuests): what they may take
 -- off its experience per minute at most, all together.
 Route.CLASS_LOSS = 0.05
+-- The log first (Route:NewPlan): a new plan with quests to pick up
+-- WAIT_LEVELS or more above the character that leaves out quests of the log
+-- is chosen once more without those (Route.Select's opts.wait; not the class
+-- quests, which have CLASS_LOSS). That one is used when it has more of the
+-- log, for as much less experience per hour as that is worth of its
+-- experience, LOG_LOSS at most (0: the rule is off); and as much is a plan
+-- with more of the log let off against another one, PLAN_MARGIN or
+-- STAY_MARGIN fading with it.
+Route.WAIT_LEVELS = 2
+Route.LOG_LOSS = 0.05
 Route.PLAN_MARGIN = 0.05      -- a plan chosen afresh replaces the last plan's when this much better per hour, each over its own length
 Route.STAY_MARGIN = 0.03      -- ...and the better of the two the last plan as it stands (Route:NewPlan)
 Route.PLAN_OVER = 5           -- minutes the order a plan is walked in may take past the plan's length: over that its weakest quests go
@@ -5318,11 +5332,11 @@ end
 --     a hand-in) lies within CLUSTER_YARDS of each other's are one area; the
 --     route goes from area to area. Starting from the character, it adds the
 --     area (its best PREFIX_MAX quests weighed together, so a trip is shared),
---     a zone's best quests with work of areas it doesn't go to (a zone
---     batch, BATCH_MAX at most, for the BATCH_ZONES zones whose best quest is
---     worth the most: the next hub, the way there and between its areas
---     shared; taken, its areas keep a block each, in the order the route
---     reaches them) or the single quest in an area it already goes to with
+--     a zone's best quests of areas it doesn't go to (a zone batch, BATCH_MAX
+--     with work at most and its complete ones, for the BATCH_ZONES zones whose
+--     best quest is worth the most: the next hub, the way there and between
+--     its areas shared; taken, its areas keep a block each, in the order the
+--     route reaches them) or the single quest in an area it already goes to with
 --     the best experience per minute where the route stands at that point
 --     (the travel from its end, flights counted), each stop where it costs
 --     the least; while one passes the bar (FILL_SHARE of the plan's
@@ -5356,7 +5370,9 @@ end
 --     where the character still stands (opts.prev.here) are in for good:
 --     only classFirst and hereFirst let one go.
 --     Route:NewPlan also selects without the last plan, and uses that plan
---     instead when it is worth PLAN_MARGIN more experience per hour. And it
+--     instead when it is worth PLAN_MARGIN more experience per hour (and that
+--     one once more without quests well above the character, opts.wait, when
+--     it leaves out quests of the log: LOG_LOSS). And it
 --     has the last plan selected as it stands (opts.stand): that one stays,
 --     and a class quest it lacks joins it (classFirst), unless the new plan
 --     is worth STAY_MARGIN more.
@@ -6254,10 +6270,11 @@ end
 -- follow-ups it opens (a cheap errand may open the best quest around:
 -- Route.ChainOf); each area not in the route with its best
 -- units together (by their worth alone, PREFIX_MAX at most); and each zone
--- with its best units of areas not in the route together (a zone batch,
--- BATCH_MAX at most, for the BATCH_ZONES zones whose best unit is worth the
--- most; only a prefix spanning two areas or more: one area's is that area's
--- own), as one new area; and the trips across the sea over several zones
+-- with work with its best units of areas not in the route together (a zone
+-- batch, BATCH_MAX with work at most, PREFIX_MAX with its complete quests to
+-- hand in, for the BATCH_ZONES zones whose best unit is worth the most; only
+-- a prefix spanning two areas or more: one area's is that area's own), as
+-- one new area; and the trips across the sea over several zones
 -- (Route.SeaTrips). allowed: a unit it may take now (Route.Select's
 -- split rule), any without it. Each choice has its shape (Route.ChoiceShape)
 -- before `fits` weighs it.
@@ -6319,8 +6336,9 @@ local function choices(ctx, route, units, yield, fits, allowed)
       Route.PrefixChoices(ctx, route, list, nil, 2, function(_, c) weigh(c) end)
       yield()
     end
-    -- (Its units with work for its zone's batch, an area with a place only:
-    -- a delivery or a hand-in joins a hub where it costs little, on its own.)
+    -- (Its units for its zone's batch, an area with a place only: those with
+    -- work and the complete quests to hand in, whose way there is the same. A
+    -- delivery joins a hub where it costs little, on its own.)
     local z = not e.a.unplaced and e.a.zone
     local there = z and side and sideOf(e.a.seed)
     if there and there ~= side then
@@ -6333,7 +6351,8 @@ local function choices(ctx, route, units, yield, fits, allowed)
       if not zl then zl = { zone = z, l = {}, areas = 0 }; byZone[z] = zl; zoneList[#zoneList + 1] = zl end
       local any = false
       for _, x in ipairs(l) do
-        if (x.u.nWork or 0) > 0 then zl.l[#zl.l + 1] = x; any = true end
+        local isWork = (x.u.nWork or 0) > 0
+        if isWork or Route.UnitWork(x.u).handIn then zl.l[#zl.l + 1] = x; any, zl.work = true, zl.work or isWork end
       end
       if any then zl.areas = zl.areas + 1 end
     end
@@ -6342,7 +6361,7 @@ local function choices(ctx, route, units, yield, fits, allowed)
   -- as one new area (its parts merged when it is taken: apply).
   local batches = {}
   for _, zl in ipairs(zoneList) do
-    if zl.areas > 1 then
+    if zl.areas > 1 and zl.work then
       table.sort(zl.l, byRatio)
       batches[#batches + 1] = zl
     end
@@ -6353,14 +6372,18 @@ local function choices(ctx, route, units, yield, fits, allowed)
   end)
   for i = 1, math.min(#batches, Route.BATCH_ZONES) do
     local zl = batches[i]
-    local list, parts, seen, firstK = {}, {}, {}, nil
-    for k = 1, math.min(#zl.l, Route.BATCH_MAX) do
-      local u = zl.l[k].u
-      list[k] = u
-      if not seen[u.area] then
-        seen[u.area] = true
-        parts[#parts + 1] = u.area
-        if #parts == 2 then firstK = k end
+    local list, parts, seen, works, firstK = {}, {}, {}, 0, nil
+    for _, x in ipairs(zl.l) do
+      local u = x.u
+      local isWork = (u.nWork or 0) > 0
+      if #list < Route.PREFIX_MAX and not (isWork and works >= Route.BATCH_MAX) then
+        list[#list + 1] = u
+        if isWork then works = works + 1 end
+        if not seen[u.area] then
+          seen[u.area] = true
+          parts[#parts + 1] = u.area
+          if #parts == 2 then firstK = #list end
+        end
       end
     end
     if firstK then
@@ -6647,8 +6670,9 @@ end
 -- (the info's classes.from, classes.base), stand = { seq, info }: the last
 -- plan as it stands, only the stops seq, in that order, nothing weighed but
 -- the class quests (by its improve), and what the new plan's info says of the
--- others }. Returns the
--- stops kept (each with its block), `beyond` = { other = { name = { q =
+-- others }, wait (quests to pick up that many levels above the character or
+-- more stay out, LOG_LOSS: but class quests, and those the last plan as it
+-- stands has). Returns the stops kept (each with its block), `beyond` = { other = { name = { q =
 -- true } }, zone = { name = { q = true } }, later = { q = true } }, and info
 -- = { outlook, minutes (the plan's, as worked out here), swaps = { { add,
 -- drop } }, kept = { [q] = true }, worth = { [q] = experience per minute },
@@ -6681,7 +6705,8 @@ end
 -- did: classInfo; when improve changes nothing it returns that, its fourth),
 -- open and work (the units left out, and Route.GroupWork's context: for the
 -- tests' own check of a plan), expire (last chance and left out, all of
--- them, by quest: for opts.stand) }.
+-- them, by quest: for opts.stand), waits ({ [q] = its pick-up }: those
+-- opts.wait kept out) }.
 function Route.Select(stops, here, opts)
   opts = opts or {}
   local yield = opts.yield or function() end
@@ -7236,9 +7261,10 @@ function Route.Select(stops, here, opts)
     end
     return true
   end
+  -- (Nor does one that waits, opts.wait below.)
   local function allowedNow()
     local zones = zonesOf(route.seq)
-    return function(u) return not u.split or coveredBy(u, zones) end
+    return function(u) return not u.waits and (not u.split or coveredBy(u, zones)) end
   end
   -- Quests planned for a level still to come (s.atLevel) whose experience
   -- before them went with a quest taken out: put in again where it is reached,
@@ -7313,6 +7339,28 @@ function Route.Select(stops, here, opts)
       units[#units + 1], out[#out + 1] = v, v
     end
     return out
+  end
+  -- The quests to pick up that wait (opts.wait), whichever list they are in:
+  -- marked before anything is weighed, out of their group first (the others
+  -- count all their own work then). Not a class quest (classFirst), nor those
+  -- the last plan as it stands has: that one is judged whole.
+  local waits = {}
+  if opts.wait then
+    local all = {}
+    for _, list in ipairs({ units, ways, nearOnly }) do for _, u in ipairs(list) do all[#all + 1] = u end end
+    for _, u in ipairs(all) do
+      local gone, n, held = {}, 0, { u }
+      for q, s in pairs(u.qs) do
+        if s.kind == "pickup" and not s.classQuest and (num(s.rel) or 0) >= opts.wait and not (opts.stand and opts.prev.rank[q]) then
+          gone[q], waits[q], n = true, s, n + 1
+        end
+      end
+      if n > 0 and n < u.nq then
+        leave(u, gone)
+        held = replaced[u].left
+      end
+      for _, v in ipairs(n > 0 and held or {}) do v.waits, v.blocked = true, true end
+    end
   end
   -- The last plan as it stands (opts.stand): its stops go in as they are, in
   -- its order, and nothing below puts one in, takes one out or moves one but
@@ -7431,8 +7479,8 @@ function Route.Select(stops, here, opts)
       -- (A group the last plan took only some quests of, one by one: not
       -- kept whole, which would bring back the others its bar left out. The
       -- fill weighs it, and the split below keeps those quests by the bar
-      -- the last plan's keep their place by, u.lastPlan.)
-      if part and u.group and (u.nq or 0) > 1 then r0 = nil end
+      -- the last plan's keep their place by, u.lastPlan. Nor one that waits.)
+      if u.waits or part and u.group and (u.nq or 0) > 1 then r0 = nil end
       -- (A class quest the last plan took for less than its bar: in for good, classFirst looks at it again.)
       local class = false
       for q in pairs(u.qs) do if allClass(u) and opts.prev.class and opts.prev.class[q] then class = true end end
@@ -7946,7 +7994,7 @@ function Route.Select(stops, here, opts)
       for q in pairs(u.qs) do if (stand.info.onWay[q] or "far") ~= "far" then isNear[u] = true end end
     end
     for _, u in ipairs(stand and {} or ways) do
-      local kinds, toPick, ok = {}, false, not u.after or inSeq[u.after] or false
+      local kinds, toPick, ok = {}, false, not u.waits and (not u.after or inSeq[u.after]) or false
       for _, s in ipairs(u.stops) do
         kinds[s.kind] = true
         if s.kind == "pickup" or s.forPickup then toPick = true end
@@ -8481,6 +8529,7 @@ function Route.Select(stops, here, opts)
         end
       end
     end
+    leftOut({ qs = waits }, { why = "wait" })
     for _, u in ipairs(units) do leftOut(u) end
     for _, u in ipairs(ways) do
       local q = next(u.qs)
@@ -8537,7 +8586,7 @@ function Route.Select(stops, here, opts)
     end
     -- (What could still go in, as weighed: the units left out.)
     local open = {}
-    for _, u in ipairs(units) do if not (u.chosen or u.parted or u.noValue) then open[#open + 1] = u end end
+    for _, u in ipairs(units) do if not (u.chosen or u.parted or u.noValue or u.waits) then open[#open + 1] = u end end
     local hereFirst, hereTook = {}, {}
     for _, u in ipairs(units) do
       for q in pairs(u.hereFirst and u.chosen and u.qs or {}) do hereFirst[#hereFirst + 1], hereTook[q] = q, { id = u.hereFirst, cost = u.hereCost or 0 } end
@@ -8553,7 +8602,7 @@ function Route.Select(stops, here, opts)
       levelLeft = levelLeft, hereFirst = #hereFirst > 0 and hereFirst or nil,
       hereTook = next(hereTook) and hereTook or nil, hereCost = hereCost(hereHeld()),
       groupLeft = next(groupLeft) and groupLeft or nil, lastChance = lastInfo, verdicts = verdictInfo, why = why, improve = improve,
-      open = open, work = shareWork, trimmed = trimmed, classes = classes, expire = expire }
+      open = open, work = shareWork, trimmed = trimmed, classes = classes, expire = expire, waits = next(waits) and waits or nil }
   end
   -- The order the plan is walked in is not the one the fill weighed, area
   -- by area: a hand-in at a hub the plan comes to later was a ride of its
@@ -11496,8 +11545,9 @@ end
 -- What changed since the last plan: { added = { { q, title, why } }, dropped
 -- = { ... } }, why = "picked" (picked up by you), "opened" (opened by a
 -- hand-in), "better" (better value), "room" (room in the horizon),
--- "handed" (handed in), "horizon" (out of the horizon); nil when nothing did.
-function Route.Changes(prev, keptQ, stops, swaps, log, better, low)
+-- "handed" (handed in), "horizon" (out of the horizon), "wait" (well above
+-- the character: the log first, Route.LOG_LOSS); nil when nothing did.
+function Route.Changes(prev, keptQ, stops, swaps, log, better, low, waits)
   if not prev then return nil end
   local titles, predictedQ = {}, {}
   for _, s in ipairs(stops or {}) do
@@ -11519,7 +11569,7 @@ function Route.Changes(prev, keptQ, stops, swaps, log, better, low)
   end
   for _, q in ipairs(sortedKeys(prev.rank)) do
     if not keptQ[q] then
-      local why = completed(q) and "handed" or (low and low[q]) and "low" or (swapOut[q] or better) and "better" or "horizon"
+      local why = completed(q) and "handed" or (waits and waits[q]) and "wait" or (low and low[q]) and "low" or (swapOut[q] or better) and "better" or "horizon"
       dropped[#dropped + 1] = { q = q, title = prev.titles[q], why = why }
     end
   end
@@ -11533,26 +11583,43 @@ function Route.Stays(r) return type(r.again) == "table" and r.again.stays and no
 
 -- The same for /ia datos (r.again: { stays, last, new (what each gives an
 -- hour), lacks (the new one had class quests or some for being here that the
--- last one lacks), why (the last one was not weighed), ai (since then in the
--- AI's order) }): "stays: 14272 xp/h as it stands, the best new plan 14395
--- (more than 3% better needed)".
-Route.AGAIN_WHY = { asked = "other options or notes, or the route's own order asked for in place of the AI's",
+-- last one lacks), log (it had more of the log), why (the last one was not
+-- weighed), ai (since then in the AI's order) }): "stays: 14272 xp/h as it
+-- stands, the best new plan 14395 (more than 3% better needed)".
+Route.AGAIN_WHY = { asked = "other options or notes, new planning rules (an update), or the route's own order asked for in place of the AI's",
   away = "you have left its way",
   over = "nothing of it left to do, or no longer a plan (too long, too many stops, or one no way leads to)" }
 function Route.AgainText(r)
   local e = type(r) == "table" and type(r.again) == "table" and r.again or nil
   if not e then return nil end
   if e.why then return "not weighed: " .. (Route.AGAIN_WHY[e.why] or tostring(e.why)) end
+  local with = {}
+  if e.log then with[1] = "with more of the quest log than the last one" end
+  if e.lacks then with[#with + 1] = "with class quests, or some for being here, that the last one lacks" end
   return string.format("%s: %d xp/h as it stands, the best new plan %d (%s)%s", e.stays and "stays" or "replaced", num(e.last) or 0, num(e.new) or 0,
-    e.lacks and "with class quests, or some for being here, that the last one lacks" or string.format("more than %d%% better needed", floor(Route.STAY_MARGIN * 100 + 0.5)),
+    #with > 0 and table.concat(with, "; ") or string.format("more than %d%% better needed", floor(Route.STAY_MARGIN * 100 + 0.5)),
     e.ai and ", since then in the AI's order" or "")
+end
+
+-- /ia datos: what came of the choice without the quests to pick up well above
+-- the character (Route.LOG_LOSS; r.logFirst), nil when none was made: "on:
+-- without 843, 98093 (2 or more levels above): 12456 xp/h against 12616, 4420
+-- xp of the log's quests against 1750" (the log's quests only one of the two
+-- has); not used, why.
+function Route.LogFirstText(r)
+  local e = type(r) == "table" and type(r.logFirst) == "table" and r.logFirst or nil
+  if not e then return nil end
+  local how = e.on and (Route.Stays(r) and "on in the new plan" or "on")
+    or (num(e.most) or 0) > 0 and string.format("not used, more than %.1f%% less an hour", e.most * 100) or "not used, no more of the log"
+  return string.format("%s: without %s (%d or more levels above): %d xp/h against %d, %d xp of the log's quests against %d", how,
+    table.concat(e.without, ", "), Route.WAIT_LEVELS, num(e.rate) or 0, num(e.other) or 0, num(e.log) or 0, num(e.otherLog) or 0)
 end
 
 -- "Changed since the last plan: added Bluff Errand (picked up by you);
 -- dropped Oasis (handed in)." or nil (CHANGED_NAMED of each at most).
 Route.CHANGED_NAMED = 4
 Route.CHANGE_WHY = { picked = "ROUTE_WHY_PICKED", opened = "ROUTE_WHY_OPENED", better = "ROUTE_WHY_BETTER", room = "ROUTE_WHY_ROOM",
-  handed = "ROUTE_WHY_HANDED", horizon = "ROUTE_WHY_HORIZON", low = "ROUTE_WHY_LOW" }
+  handed = "ROUTE_WHY_HANDED", horizon = "ROUTE_WHY_HORIZON", low = "ROUTE_WHY_LOW", wait = "ROUTE_WHY_WAIT" }
 function Route.ChangedText(r)
   local c = r and r.changed
   if type(c) ~= "table" then return nil end
@@ -11567,7 +11634,8 @@ function Route.ChangedText(r)
   end
   local parts = {}
   local b = type(c.better) == "table" and c.better
-  if b and num(b.fresh) and num(b.kept) then
+  -- (One that gives no more is used for what it has: a class quest, more of the log.)
+  if b and num(b.fresh) and num(b.kept) and b.fresh > b.kept then
     parts[#parts + 1] = string.format(L.ROUTE_CHANGED_BETTER, Route.Thousands(b.fresh), Route.Thousands(b.kept))
   end
   parts[#parts + 1] = list(c.added, "ROUTE_CHANGED_ADDED")
@@ -11877,21 +11945,23 @@ function Route:NewPlan(built, yield, opts)
     for _, s in ipairs(list) do out[s.id] = s end
     return out
   end
-  -- The order `steps` of the stops k, with what its rate needs: { steps, r, minutes }.
+  -- The order `steps` of the stops k, with what its rate needs: { steps, r, minutes, xp }.
   local function orderOf(steps, k)
     yield()
     local o = { steps = steps, r = { stops = byIdOf(k), at = at, hearth = hearth, crossings = crossById, rested = rested } }
-    o.minutes = (Route.OrderMinutes(steps, o.r, ctx, nil, at))
+    o.minutes, o.xp = Route.OrderMinutes(steps, o.r, ctx, nil, at)
     return o
   end
   -- Do the steps hold all of the stops seq (MAX_STEPS)? For Route.Select's improve.
   local function fits(seq) return #Route.StopsOf({ steps = stepsFor(seq, at, flights, ctx), r = { stops = byIdOf(seq) } }) == #seq end
   -- What Route.Select makes of candidates v (last, classBase, stand: its opts).
   -- It marks the stops it keeps, so the plan used is the one picked last.
+  -- wait: Route.WAIT_LEVELS once the log goes first (below).
+  local wait
   local function pick(v, last, classBase, stand)
     local k, b, i = Route.Select(v.offered, at, { outlook = v.outlook, flights = flights, level = built.level,
       prev = last, yield = yield, speed = speed, speedRaw = speedRaw, hearth = hearth, needs = needs, horizon = horizon,
-      minMinutes = minMinutes, rested = rested, lastChance = lastChance, classBase = classBase, stand = stand })
+      minMinutes = minMinutes, rested = rested, lastChance = lastChance, classBase = classBase, stand = stand, wait = wait })
     Route.MarkAlike(k, needs, speedRaw, calib.work, built.level)
     yield()
     return k, b, i
@@ -11955,7 +12025,11 @@ function Route:NewPlan(built, yield, opts)
   -- plan's PrevOf: one of its quests) that o has not? against: what plan o then
   -- counts for against p: less by what is left of CLASS_LOSS, so all of them
   -- take no more than that off the plan without any. And the same by HERE_LOSS
-  -- for what the last plan let in for being here and p still has so.
+  -- for what the last plan let in for being here and p still has so. And by
+  -- logLess: less by what p has more of the log, as a share of p's experience,
+  -- LOG_LOSS at most. logOnly: the experience (rewards) of the quests of the
+  -- log that o has and p has not. fades: what is left of a margin with that
+  -- (less) let off: all of it with nothing let off, none with all of LOG_LOSS.
   local function rated(o)
     return (Route.OrderRate(o.steps, o.r, ctx, math.min(horizon, math.max(minMinutes, math.ceil(o.minutes - 1e-9))), at))
   end
@@ -11968,11 +12042,21 @@ function Route:NewPlan(built, yield, opts)
     for id, s in pairs(p.r.stops) do if s.classQuest and not o.r.stops[id] and not (last and not last.rank[s.q]) then return true end end
     return false
   end
+  local function logOnly(o, p)
+    local xp, seen = 0, {}
+    for _, s in pairs(p.r.stops) do seen[s.q] = true end
+    for _, s in pairs(o.r.stops) do
+      if built.logQuests[s.q] and not seen[s.q] then seen[s.q] = true; xp = xp + (num(s.xp) or 0) end
+    end
+    return xp
+  end
+  local function logLess(o, p) return 1 - math.min(Route.LOG_LOSS, math.max(0, logOnly(p, o) - logOnly(o, p)) / math.max(p.xp, 1)) end
+  local function fades(margin, less) return Route.LOG_LOSS > 0 and margin * math.max(0, 1 - (1 - less) / Route.LOG_LOSS) or margin end
   local function against(o, p, last)
     local here, left = {}, 1
     for _, q in ipairs(last and p.info.hereFirst or {}) do here[q] = last.here[q] end
     for id, s in pairs(p.r.stops) do if here[s.q] and not o.r.stops[id] then left = math.min(1, (1 - Route.HERE_LOSS) / (1 - (o.info.hereCost or 0))) end end
-    return rated(o) * left * (lacks(o, p, last) and math.min(1, (1 - Route.CLASS_LOSS) / (1 - classCost(o))) or 1)
+    return rated(o) * left * logLess(o, p) * (lacks(o, p, last) and math.min(1, (1 - Route.CLASS_LOSS) / (1 - classCost(o))) or 1)
   end
   -- The last plan holds unless a fresh plan, chosen without it, is worth
   -- more than PLAN_MARGIN more experience per hour (Route.OrderRate), each
@@ -12020,6 +12104,35 @@ function Route:NewPlan(built, yield, opts)
       for _, e in ipairs(marks) do
         for k in pairs(e.s) do if e.was[k] == nil then e.s[k] = nil end end
         for k, v in pairs(e.was) do e.s[k] = v end
+      end
+    end
+  end
+  -- The log first (Route.LOG_LOSS): chosen once more without the quests to
+  -- pick up well above the character (class quests aside), when it has such
+  -- and leaves out quests of the log. That one is used when it has more of
+  -- the log, for as much as that may cost (logLess); the last plan's quests
+  -- then come in without them too. logFirst: what came of it
+  -- (Route.LogFirstText).
+  local logFirst
+  do
+    local hard = {}
+    for _, s in pairs(order.r.stops) do
+      if s.kind == "pickup" and not s.classQuest and (num(s.rel) or 0) >= Route.WAIT_LEVELS then hard[#hard + 1] = s.q end
+    end
+    table.sort(hard)
+    if #hard > 0 and Route.LOG_LOSS > 0 and logOnly({ r = { stops = offered } }, order) > 0 then
+      yield()
+      local back = marked(kept, info.outlook)
+      wait = Route.WAIT_LEVELS
+      local k, b, i, st, o = choose(false, use)
+      local most = 1 - logLess(order, o)
+      logFirst = { on = most > 0 and rated(o) >= rated(order) * (1 - most) or nil, without = hard, most = most,
+        rate = rated(o), other = rated(order), log = logOnly(o, order), otherLog = logOnly(order, o) }
+      if logFirst.on then
+        kept, beyond, info, steps, order = k, b, i, st, o
+      else
+        wait = nil
+        back()
       end
     end
   end
@@ -12091,8 +12204,10 @@ function Route:NewPlan(built, yield, opts)
     yield()
     -- (Its class quests are not blamed for what else a fresh plan does better.)
     kept, beyond, info, steps, order = choose(true, use, { most = info.classes and info.classes.base })
-    -- (A class quest of the last plan is not lost to that, nor what is here: against.)
-    if against(fresh, order, prev) > rated(order) * (1 + (info.trimmed and 0 or Route.PLAN_MARGIN)) then
+    -- (A class quest of the last plan is not lost to that, nor what is here: against. And this one
+    -- counts for less by what the fresh one has more of the log, the margin fading with it.)
+    local less = logLess(order, fresh)
+    if against(fresh, order, prev) > rated(order) * less * (1 + (info.trimmed and 0 or fades(Route.PLAN_MARGIN, less))) then
       better = { fresh = rated(fresh), kept = rated(order) }
       back()
       kept, beyond, info, steps, order = fk, fb, fi, fs, fresh
@@ -12102,7 +12217,7 @@ function Route:NewPlan(built, yield, opts)
     -- worse, and changes it only for a clear gain. But what the new one let in
     -- for less than its bar and this one lacks, class quests it could not take
     -- in itself and what is here, may cost what it may cost any plan (against),
-    -- with no margin on top.
+    -- with no margin on top; for what it has more of the log the margin fades.
     -- Not one made for something else (prev.same: the options, the notes), nor
     -- for one who has left its way: a new plan begins with what is there.
     again = { why = not prev.same and "asked" or not prev.onWay and "away" or nil }
@@ -12112,9 +12227,10 @@ function Route:NewPlan(built, yield, opts)
       local k, b, i, st, o = stands(info, { fresh, order })
       if o then
         local own = against(o, order, { rank = info.kept, here = info.hereTook or {} })
-        again.last, again.new, again.lacks = floor(rated(o) + 0.5), floor(rated(order) + 0.5), own < rated(o) or nil
+        less = logLess(o, order)
+        again.last, again.new, again.lacks, again.log = floor(rated(o) + 0.5), floor(rated(order) + 0.5), own < rated(o) * less or nil, less < 1 or nil
         -- (A class quest that joined it is its own too: a new plan that lacks it is rated less by what one may cost.)
-        again.stays = against(order, o, { rank = i.kept, here = prev.here }) <= own * (again.lacks and 1 or 1 + Route.STAY_MARGIN) or nil
+        again.stays = against(order, o, { rank = i.kept, here = prev.here }) <= own * (1 + (again.lacks and 0 or fades(Route.STAY_MARGIN, less))) or nil
       else
         again.why = "over"
       end
@@ -12386,9 +12502,9 @@ function Route:NewPlan(built, yield, opts)
   end
   if r.chains then table.sort(r.chains, function(a, b) return a.id < b.id end) end
   -- (The last one, when it stays: only what joined it, or left it.)
-  r.changed = Route.Changes(prev, keptQ, offered, info.swaps, built.logQuests, better, info.low)
-  -- (What became of the last plan: Route.AgainText.)
-  r.again = again
+  r.changed = Route.Changes(prev, keptQ, offered, info.swaps, built.logQuests, better, info.low, info.waits)
+  -- (What became of the last plan: Route.AgainText. And of the choice for the log's sake: Route.LogFirstText.)
+  r.again, r.logFirst = again, logFirst
   if again and again.stays then
     -- (Its order with the AI's texts, and still the AI's when it was.)
     local todo = {}
@@ -12914,9 +13030,9 @@ function Route:RouteReason(r, id, rel)
     if not lb.reached[s.id] then return string.format("kept, past the step limit (%d)", Route.MAX_STEPS) end
     return "in the plan, since done or removed"
   end
-  -- Only in the new plan the last one was not changed for.
+  -- Only in the new plan the last one was not changed for, or held back for the log's.
   local stays = lb.why and lb.why[id]
-  if stays and stays.why == "stays" then return Route.VerdictDiag(stays) end
+  if stays and (stays.why == "stays" or stays.why == "wait") then return Route.VerdictDiag(stays) end
   for _, e in ipairs(lb.left or {}) do if e.q == id then return "not grouped (giver out of the way)" end end
   -- Left its group for its share (Route.GroupShares), and not worth it on
   -- its own either (one read only for the work it shares is not weighed alone).
@@ -13351,6 +13467,7 @@ function Route.VerdictWhy(e, texts)
     return string.format(texts.ROUTE_VERDICT_TIMED, num(e.limit) or 0) .. (num(e.need) and string.format(texts.ROUTE_VERDICT_TIMED_MIN, math.ceil(e.need)) or "")
   end
   if e.why == "group" then return string.format(texts.ROUTE_VERDICT_GROUP, rate, bar) end
+  if e.why == "wait" then return string.format(texts.ROUTE_VERDICT_WAIT, Route.WAIT_LEVELS) end
   if e.why == "way" then return e.kind == "far" and texts.ROUTE_VERDICT_WAY_FAR or texts.ROUTE_VERDICT_WAY_LOW end
   if e.why == "crossings" then
     return string.format(e.kind == "both" and texts.ROUTE_VERDICT_BOTH_SIDES or texts.ROUTE_VERDICT_CROSSINGS, Route.CROSS_MAX)
@@ -13402,6 +13519,7 @@ function Route.VerdictDiag(e)
   elseif e.why == "order" then out = "could not be placed in the plan's order"
   elseif e.why == "swap" then out = "a better quest took its place"
   elseif e.why == "stays" then out = "in the new plan, which was not enough better: the last one stays (lastPlan)"
+  elseif e.why == "wait" then out = string.format("%d or more levels above: it waits, the log's quests first (logFirst)", Route.WAIT_LEVELS)
   elseif e.why == "none" then out = "gives no experience"
   elseif e.why == "away" then out = "on another continent no known way reaches"
   else out = tostring(e.why) end
@@ -19689,8 +19807,8 @@ function Route:Diagnostics()
     for _, e in ipairs(r.changed.dropped or {}) do parts[#parts + 1] = string.format("-%d %s (%s)", e.q, tostring(e.title), e.why) end
     d.changed = table.concat(parts, ", ")
   end
-  -- What became of the plan before it: whether that one stays (Route:NewPlan).
-  d.lastPlan = Route.AgainText(r)
+  -- What became of the plan before it: whether that one stays (Route:NewPlan). And whether the log went first.
+  d.lastPlan, d.logFirst = Route.AgainText(r), Route.LogFirstText(r)
   -- The AI's order against the route's own (Route:OnResult): rated over one
   -- length (Route.RateLength), with the minutes each takes (none with the
   -- app's own rates); its travel for the same stops, and its experience.

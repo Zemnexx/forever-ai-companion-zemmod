@@ -189,8 +189,9 @@ test('a quest accepted by hand, one finished since, one ready close by now: each
     IN_LOG(345) IN_LOG(346) IN_LOG(350)
     COMPLETE[346] = true`;
   const [first, taken, near, finished, again, skipped] = json(`
-    -- (No room for more in it, and 350 far above the level limit.)
-    R.MAX_STOPS = 18
+    -- (No room for more in it, and 350 far above the level limit. LOG_LOSS off: with it a new plan 1% worse that has 345 and
+    -- 346 of the log replaces the last one, route-log-first.test.js.)
+    R.MAX_STOPS, R.LOG_LOSS = 18, 0
     out[1] = MADE()
     ACCEPT(330, "By Hand", 15)
     ACCEPT(340, "Worth Little", 15)
@@ -220,7 +221,7 @@ test('a quest accepted by hand, one finished since, one ready close by now: each
   for (const has of ['not opts.prev', 'opts.prev']) {
     const one = json(`
       local select = R.Select
-      R.MAX_STOPS = 18
+      R.MAX_STOPS, R.LOG_LOSS = 18, 0
       out[1] = MADE()
       ACCEPT(330, "By Hand", 15)
       R.MAX_STOPS = 55
