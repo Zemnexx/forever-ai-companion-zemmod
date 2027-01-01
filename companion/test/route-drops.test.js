@@ -11,7 +11,8 @@ const json = (script, globals = {}, before = '') => JSON.parse(runLua(before + B
 const near = (a, b, d = 0.01) => assert.ok(Math.abs(a - b) <= d, `${a} is not ${b}`);
 
 // QuestieDB's tables as it ships them: text, percents, comments and all. A
-// creature's key can be an item's number ([80002] in the first block).
+// creature's key can be an item's number ([80002] in the first block). Two
+// items drop only on their quest (CMANGOS): 80003, and 80010 at a flat 15%.
 const TABLES = `
   WOWHEAD = [[return {
     [80001] = { -- Rare Part [80009]
@@ -26,29 +27,55 @@ const TABLES = `
     [80004]={[70006]=2.0},
     [80005] = { [70001] = 10.0 },
     [80006] = { [70007] = 11.0 },
+    [80010] = { -- Lion Blood
+        [70011] = 29.5,
+        [70012] = 22.5,
+        [70013] = 15.0,
+        [70015] = 29.5,
+        [70016] = 4.0,
+        [70017] = 29.5,
+        [70018] = 2307.1429,
+    },
 }]]
   CMANGOS = [[return {
     [80003] = { [70004] = 40.0 },
+    [80010] = { -- Lion Blood
+        [70011] = 15.0,
+        [70012] = 15.0,
+        [70013] = 15.0,
+        [70014] = 15.0,
+        [70015] = 15.0,
+        [70016] = 15.0,
+        [70017] = 15.0,
+        [70018] = 15.0,
+    },
 }]]
   SUPPORT = { QuestieClassicItemDrops = { wowheadData = WOWHEAD, cmangosData = CMANGOS },
-    QuestieItemDropCorrections = { Era = { [80004] = { [70006] = 25 }, [80002] = { [70003] = -1 } } } }
+    QuestieItemDropCorrections = { Era = { [80004] = { [70006] = 25 }, [80002] = { [70003] = -1 },
+      [80010] = { [70015] = -2, [70016] = -1, [70017] = 10 } } } }
   LibQuestieDB.Support = { Get = function(name) return SUPPORT[name] end }
 `;
 
-test('the rate: corrections first, then the quest-only table (never Wowhead for an item it has), then Wowhead', () => {
+test('the rate: corrections first, then for an item of the quest-only table the higher of its number and Wowhead\'s (none for a creature it lacks), then Wowhead', () => {
   const rates = `
     local R = ns.QuestHelp.DropRate
     local function s(v) return v or "-" end
     RESULT = ns.Json.Encode({ from = (ns.QuestHelp.DropRows(80001) or {}).from or "-", wow = s(R(80001, 70001)), none = s(R(80001, 70009)), noItem = s(R(80009, 1)),
-      key = s(R(80002, 70003)), quest = s(R(80003, 70004)), questOther = s(R(80003, 70005)), fixed = s(R(80004, 70006)) })`;
-  const want = { wow: 4, none: '-', noItem: '-', key: 80, quest: 40, questOther: '-', fixed: 25 };
+      key = s(R(80002, 70003)), quest = s(R(80003, 70004)), questOther = s(R(80003, 70005)), fixed = s(R(80004, 70006)),
+      higher = s(R(80010, 70011)), equal = s(R(80010, 70013)), questAlone = s(R(80010, 70014)), over = s(R(80010, 70018)),
+      namesQuest = s(R(80010, 70015)), namesWow = s(R(80010, 70016)), fixedQuest = s(R(80010, 70017)) })`;
+  const want = { wow: 4, none: '-', noItem: '-', key: 80, quest: 40, questOther: '-', fixed: 25,
+    // A flat 15% in the quest-only table, by what Wowhead has (29.5, 15, nothing, 2307) ...
+    higher: 29.5, equal: 15, questAlone: 15, over: 100,
+    // ... and by the correction: -2 (Wowhead 29.5), -1 (Wowhead 4), a percent (Wowhead 29.5).
+    namesQuest: 15, namesWow: 4, fixedQuest: 10 };
   assert.deepEqual(json(rates, {}, TABLES), { from: 'QuestieDB', ...want });
   // Questie started: its own tables, the same answers.
   assert.deepEqual(json(rates, {}, `${TABLES}
     local db = { tableWowhead = load(WOWHEAD)(), tablePserver = load(CMANGOS)(), tableCorrections = SUPPORT.QuestieItemDropCorrections.Era }
     QuestieLoader = { ImportModule = function(_, name) return name == "DropDB" and db or {} end }
     LibQuestieDB.Support = nil`), { from: 'Questie', ...want });
-  assert.deepEqual(json(rates), { from: '-', wow: '-', none: '-', noItem: '-', key: '-', quest: '-', questOther: '-', fixed: '-' });
+  assert.deepEqual(json(rates), { from: '-', ...Object.fromEntries(Object.keys(want).map((k) => [k, '-'])) });
 });
 
 // Level 53 in Ashenvale: three ordinary quests, and item quests near them.
@@ -111,6 +138,22 @@ test('the work: kills per item by the rates of the creatures there, by their spa
   near(out[3].kills, 45, 0.1);
   assert.equal(out[3].drops, false, 'a crate there gives it too: nobody has to kill for it');
   assert.equal(out[4].k, 44);
+});
+
+test('the work of a quest-only item: the kills by Wowhead\'s rates where those are higher, and the text names them', () => {
+  const out = json(`
+    local QH, R = ns.QuestHelp, ns.Route
+    local n = R.NeedOf(QH:Needs({ 4010 })[4010])
+    local _, k = R.WorkMinutes({ kind = "objective", q = 4010, lvl = 53, rel = 0 }, n, nil, 10, 1, 53)
+    local drops = R.DropWork(n)
+    RESULT = ns.Json.Encode({ kills = k / R.KillXp(53, 53), drops = drops, text = R.DropText(drops[1]) })`, {}, `${TABLES}${WORLD}
+    DROPPER(70011, 30); DROPPER(70012, 10)
+    ITEMS[80010] = { name = "Lion Blood", npcDrops = { 70011, 70012 } }
+    QUEST(4010, "Blood Errand", { nil, nil, { { 80010 } } }, "Bring 10 Lion Blood.")`);
+  // (30 x 29.5% + 10 x 22.5%) / 40 = 27.75%: 3.6 kills each. By the flat 15%: 67 in all.
+  near(out.kills, 36.04, 0.1);
+  assert.deepEqual(out.drops, [{ n: 'Lion Blood', c: 10, k: 36, lo: 22.5, hi: 29.5 }]);
+  assert.equal(out.text, 'about 36 kills for 10 Lion Blood (drops 23 to 30% of the time)');
 });
 
 test('the mix: creatures that drop it over three times less often than the one that gives the most there are left out; a rare creature is not the measure', () => {

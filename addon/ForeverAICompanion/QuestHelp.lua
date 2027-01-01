@@ -3806,8 +3806,13 @@ end
 --     Wowhead's, -2 the next one);
 --   items that drop only for a player on their quest (from cmangos);
 --   Wowhead's, of every kill anyone reported.
--- An item in the second table is never read from Wowhead's: there the kills
--- of players not on the quest count too, and the number is far too low.
+-- For an item in the second table Wowhead's number is too low, if anything:
+-- there the kills of players not on the quest count too. So where Wowhead's
+-- is the higher one, the second table's is wrong (often a round number typed
+-- in by hand: Mountain Lion Blood has 15% there, 29.5 and 22.5% on Wowhead),
+-- and the higher of the two is used. A creature the second table doesn't
+-- list for the item has no rate, whatever Wowhead says. (Questie itself takes
+-- the second table's number, so its tooltip may show the lower one.)
 -- Questie has them as tables once it has started (DropDB.tableWowhead...);
 -- QuestieDB keeps two of them as text ("return { [22527] = { -- Core of
 -- Elements [8519] = 5.0848, ... } }", over half a megabyte), of which only the
@@ -3852,7 +3857,10 @@ function QuestHelp.DropRows(item)
   return out
 end
 
--- The percent of the time creature npc drops item `item`, or nil when no table says.
+-- The percent of the time creature npc drops item `item`, or nil when no
+-- table says. For an item in the quest-only table (rows.quest): the higher of
+-- its number and Wowhead's, nil for a creature it doesn't list. A correction
+-- that names that table (-2) is someone's choice: its number as it is.
 function QuestHelp.DropRate(item, npc)
   local rows = QuestHelp.DropRows(item)
   if not rows then return nil end
@@ -3863,7 +3871,11 @@ function QuestHelp.DropRate(item, npc)
   local fix = type(rows.fixed) == "table" and num(rows.fixed[npc])
   if fix and fix > 0 then return math.min(fix, 100) end
   if fix == QuestHelp.WOWHEAD_RATE and of(rows.wowhead) then return of(rows.wowhead) end
-  if type(rows.quest) == "table" then return of(rows.quest) end
+  if type(rows.quest) == "table" then
+    local rate = of(rows.quest)
+    if rate and fix ~= QuestHelp.PSERVER_RATE then rate = math.max(rate, of(rows.wowhead) or 0) end
+    return rate
+  end
   return of(rows.wowhead)
 end
 

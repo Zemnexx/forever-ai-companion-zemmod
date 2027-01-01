@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.37.0 (addon 1.51.1)
+
+### Fixed: some drop quests were planned with far too many kills
+
+Elixir of Pain needs 10 Mountain Lion Blood, and the route planned 67 mountain lions for it. About 37 should do.
+
+- **The higher of two drop rates counts now.** For items that only drop while you are on their quest, Questie's data has a table of its own, often with round numbers typed in by hand, and the route used only that one. Wowhead also counts the kills of players who are not on the quest, so its number can be too low but hardly too high. Where it is the higher one, the route uses it: 22 to 29% for Mountain Lion Blood instead of 15%. This touches 84 quest items.
+- The time and the kill experience of such a quest go down together. From the Crossroads at level 22 the same plan to Hillsbrad takes 132 minutes instead of 145.
+- Tested on the stand-in only. The first plans of 18 test characters are the same as before.
+
 ## 2.37.0 (addon 1.51.0)
 
 ### Fixed: the plan called itself out of date for almost anything you did
